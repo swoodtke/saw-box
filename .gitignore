@@ -1,0 +1,10 @@
+# What Blade and sawc build, and their caches.
+.build/
+# Blade's checkouts of what a package depends on.
+.blade/
+# The pinned sawlang checkout, or a link to one (tools/toolchain.sh).
+.toolchain
+# An agent's own settings and its tracker token.
+.claude/
+*.token
+.DS_Store
