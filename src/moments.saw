@@ -1,0 +1,451 @@
+//! A date and time as people write one: `2020-08-01 12:34`, `@1598476818`,
+//! `Aug 1 2020`, `yesterday`, `3 days ago`.
+
+import calendar.{Civil, DAY, days_in}
+import zones.{Zone}
+
+// No moment is further from 1970 than this many seconds, which is a thousand
+// million years. Nothing below can then pass the range of `Int`.
+static FURTHEST: Int = 1 << 55
+// The most of a unit that can be added, and the most that all of them can make.
+static MOST: Int = 1_000_000_000
+
+enum Token {
+    case Number(text: String),
+    // In small letters.
+    case Word(text: String),
+    case Mark(byte: UInt8),
+    case End
+}
+
+struct Clock {
+    hour: Int
+    minute: Int
+    second: Int
+}
+
+struct Day {
+    // `None` until it is told, and then the current one.
+    year: Int?
+    month: Int
+    day: Int
+}
+
+// So many of a unit, to add.
+struct Added {
+    unit: String
+    count: Int
+    // Whether a sign, `next` or `last` said which way, or `ago` has.
+    is_settled: Bool
+}
+
+struct MomentReader: NoCopy {
+    tokens: Vector<Token>
+    at: Int
+    date: Day?
+    time: Clock?
+    weekday: Int?
+    // A distance from UTC in seconds, or the name of an offset of the zone.
+    ahead: Int?
+    zone_name: String
+    added: Vector<Added>
+}
+
+/// The moment that `text` tells, in seconds since 1970 began, or `None` when it
+/// tells none. `now` is what a part that is not told comes from, and `zone` where
+/// the clock hangs, unless the text begins with `TZ="..."`.
+public func read_moment(text: String, now: Int, zone: &Zone) -> Int? {
+    if text.starts_with("TZ=\"") {
+        let rest = text.substring(4, text.len())
+        guard let end = rest.index_of("\"") else { return None }
+        guard let other = try? Zone.named(rest.substring(0, end)) else { return None }
+        return read_in_zone(rest.substring(end + 1, rest.len()), now, &other)
+    }
+    read_in_zone(text, now, &zone)
+}
+
+func read_in_zone(text: String, now: Int, zone: &Zone) -> Int? {
+    let bare = text.trim()
+    if bare.starts_with("@") {
+        let negative = bare.starts_with("@-")
+        let digits = bare.substring(if negative { 2 } else { 1 }, bare.len())
+        if not is_number(digits) { return None }
+        guard let value = digits.to_int() else { return None }
+        if value > FURTHEST { return None }
+        return if negative { 0 - value } else { value }
+    }
+    if let civil = read_posix(bare, Civil.from(now + zone.offset_at(now).seconds).year) { return zone.moment(civil.seconds()) }
+    guard let tokens = tokens_of(bare) else { return None }
+    var reader = MomentReader(tokens: move tokens, at: 0, date: None, time: None, weekday: None, ahead: None, zone_name: "",
+                              added: [])
+    while not reader.is_at_end() { if not reader.take_part(&zone) { return None } }
+    reader.moment(now, &zone)
+}
+
+func is_number(text: String) -> Bool {
+    for byte in text.bytes() { if byte < 0x30 || byte > 0x39 { return false } }
+    not text.is_empty()
+}
+
+// `MMDDhhmm[[CC]YY][.SS]`, as POSIX has `date` take it. Eight digits that can't be
+// that are `YYYYMMDD`, which `MomentReader` takes.
+func read_posix(text: String, this_year: Int) -> Civil? {
+    let end = text.index_of(".") ?? text.len()
+    let digits = text.substring(0, end)
+    if not is_number(digits) || (digits.len() != 8 && digits.len() != 10 && digits.len() != 12) { return None }
+    var second = 0
+    if end < text.len() {
+        let rest = text.substring(end + 1, text.len())
+        if rest.len() != 2 || not is_number(rest) { return None }
+        second = rest.to_int()!
+    }
+    let year = match digits.len() {
+        case 8 -> this_year,
+        case 10 -> full_year(two(digits, 8)),
+        case _ -> two(digits, 8) * 100 + two(digits, 10)
+    }
+    checked(year, two(digits, 0), two(digits, 2), two(digits, 4), two(digits, 6), second)
+}
+
+func two(digits: String, at: Int) -> Int { digits.substring(at, at + 2).to_int()! }
+
+// The year that two digits stand for, by POSIX.
+func full_year(short: Int) -> Int { if short >= 69 { 1900 + short } else { 2000 + short } }
+
+func checked(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Civil? {
+    if month < 1 || month > 12 || day < 1 || day > days_in(year, month) { return None }
+    if hour > 23 || minute > 59 || second > 60 { return None }
+    Civil(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+}
+
+func tokens_of(text: String) -> Vector<Token>? {
+    var found: Vector<Token> = []
+    var i = 0
+    while i < text.len() {
+        let start = i
+        let kind = kind_of(text.byte_at(i) as UInt8)
+        if kind == 0 { return None }
+        i += 1
+        if kind == 1 { continue }
+        if kind != 4 { while i < text.len() && kind_of(text.byte_at(i) as UInt8) == kind { i += 1 } }
+        let part = text.substring(start, i)
+        try! found.push(if kind == 2 { Token.Number(text: part) } else if kind == 3 { Token.Word(text: part.to_lowercase()) } else { Token.Mark(byte: part.byte_at(0) as UInt8) })
+    }
+    move found
+}
+
+// 1 for a blank, 2 for a digit, 3 for a letter, 4 for a mark, and 0 for what no
+// date has.
+func kind_of(byte: UInt8) -> Int {
+    if byte == 0x20 || (byte >= 0x09 && byte <= 0x0D) { return 1 }
+    if byte >= 0x30 && byte <= 0x39 { return 2 }
+    if (byte | 0x20) >= 0x61 && (byte | 0x20) <= 0x7A { return 3 }
+    if byte == 0x2B || byte == 0x2C || byte == 0x2D || byte == 0x2E || byte == 0x2F || byte == 0x3A { 4 } else { 0 }
+}
+
+extension MomentReader {
+    func is_at_end(&self) -> Bool { self.at >= self.tokens.len() }
+
+    func peek(&self, ahead: Int = 0) -> Token {
+        if self.at + ahead < self.tokens.len() { self.tokens[self.at + ahead] } else { Token.End }
+    }
+
+    func is_mark(&self, byte: UInt8, ahead: Int = 0) -> Bool {
+        match self.peek(ahead) { case Mark(found) -> found == byte, case _ -> false }
+    }
+
+    func takes(&var self, byte: UInt8) -> Bool {
+        if not self.is_mark(byte) { return false }
+        self.at += 1
+        true
+    }
+
+    // The word that comes, or nothing.
+    func word(&self, ahead: Int = 0) -> String {
+        match self.peek(ahead) { case Word(text) -> text, case _ -> "" }
+    }
+
+    // The digits that come, or nothing.
+    func digits(&self, ahead: Int = 0) -> String {
+        match self.peek(ahead) { case Number(text) -> text, case _ -> "" }
+    }
+
+    // Takes a number of so many digits at most.
+    func number(&var self, longest: Int) -> Int? {
+        let text = self.digits()
+        if text.is_empty() || text.len() > longest { return None }
+        self.at += 1
+        text.to_int()
+    }
+
+    // Takes the next part. False when it makes no sense.
+    func take_part(&var self, zone: &Zone) -> Bool {
+        match self.peek() {
+            case Word(text) -> self.take_word(text, &zone),
+            case Number(text) -> self.take_number(text),
+            case Mark(byte) -> {
+                if byte == 0x2C {
+                    self.at += 1
+                    return true
+                }
+                if byte != 0x2B && byte != 0x2D { return false }
+                self.at += 1
+                self.take_signed(if byte == 0x2D { -1 } else { 1 }, is_settled: true)
+            },
+            case End -> false
+        }
+    }
+
+    func take_word(&var self, text: String, zone: &Zone) -> Bool {
+        self.at += 1
+        match text {
+            case "now" -> { return true },
+            case "today" -> { return true },
+            case "yesterday" -> { return self.add("day", -1, is_settled: true) },
+            case "tomorrow" -> { return self.add("day", 1, is_settled: true) },
+            case "next" -> { return self.take_unit(1, is_settled: true) },
+            case "last" -> { return self.take_unit(-1, is_settled: true) },
+            case "ago" -> { return self.turn_back() },
+            case "t" -> { return self.date.is_some() && self.time.is_none() && not self.digits().is_empty() },
+            case "z" -> { return self.set_zone(0) },
+            case "utc" -> { return self.set_zone(0) },
+            case "gmt" -> { return self.set_zone(0) },
+            case _ -> {}
+        }
+        if let month = month_of(text) {
+            guard let day = self.number(2) else { return false }
+            return self.set_date(self.year_after(), month, day)
+        }
+        if let weekday = weekday_of(text) {
+            if self.weekday.is_some() { return false }
+            self.weekday = weekday
+            return true
+        }
+        let name = text.to_uppercase()
+        if not zone.knows(name) || self.ahead.is_some() || not self.zone_name.is_empty() { return false }
+        self.zone_name = name
+        true
+    }
+
+    func take_number(&var self, text: String) -> Bool {
+        if self.is_mark(0x3A, ahead: 1) { return self.take_time() }
+        if self.is_mark(0x2D, ahead: 1) && text.len() == 4 {
+            let year = self.number(4)
+            self.at += 1
+            guard let month = self.number(2) else { return false }
+            if not self.takes(0x2D) { return false }
+            guard let day = self.number(2) else { return false }
+            return self.set_date(year, month, day)
+        }
+        if self.is_mark(0x2F, ahead: 1) {
+            guard let month = self.number(2) else { return false }
+            self.at += 1
+            guard let day = self.number(2) else { return false }
+            if not self.takes(0x2F) { return self.set_date(None, month, day) }
+            let digits = self.digits()
+            guard let year = self.number(4) else { return false }
+            if digits.len() == 2 { return self.set_date(full_year(year), month, day) }
+            return digits.len() == 4 && self.set_date(year, month, day)
+        }
+        if let month = month_of(self.word(ahead: 1)) {
+            guard let day = self.number(2) else { return false }
+            self.at += 1
+            return self.set_date(self.year_after(), month, day)
+        }
+        if is_unit(self.word(ahead: 1)) { return self.take_signed(1, is_settled: false) }
+        if text.len() == 8 && self.date.is_none() {
+            self.at += 1
+            return self.set_date(two(text, 0) * 100 + two(text, 2), two(text, 4), two(text, 6))
+        }
+        // The year that comes last, as `date` itself writes it.
+        guard var date = self.date else { return false }
+        if date.year.is_some() || text.len() != 4 { return false }
+        date.year = self.number(4)
+        self.date = date
+        true
+    }
+
+    // The year after a month and a day, when it is there.
+    func year_after(&var self) -> Int? {
+        let comma = self.is_mark(0x2C)
+        let place = if comma { 1 } else { 0 }
+        if self.digits(ahead: place).len() != 4 { return None }
+        self.at += place
+        self.number(4)
+    }
+
+    // What comes after a sign: so many of a unit, or a zone's distance from UTC.
+    func take_signed(&var self, sign: Int, is_settled: Bool) -> Bool {
+        let digits = self.digits()
+        if is_unit(self.word(ahead: 1)) {
+            guard let count = self.number(10) else { return false }
+            return self.take_unit(sign * count, is_settled: is_settled)
+        }
+        if self.time.is_none() { return false }
+        guard let value = self.number(4) else { return false }
+        var minutes = if digits.len() <= 2 { value * 60 } else { value / 100 * 60 + value % 100 }
+        if digits.len() > 2 && value % 100 > 59 { return false }
+        if digits.len() <= 2 && self.takes(0x3A) {
+            guard let more = self.number(2) else { return false }
+            if more > 59 { return false }
+            minutes += more
+        }
+        minutes <= 24 * 60 && self.set_zone(sign * minutes * 60)
+    }
+
+    // `hh:mm[:ss[.fraction]] [am | pm]`. The fraction is dropped.
+    func take_time(&var self) -> Bool {
+        if self.time.is_some() { return false }
+        guard var hour = self.number(2) else { return false }
+        self.at += 1
+        guard let minute = self.number(2) else { return false }
+        var second = 0
+        if self.takes(0x3A) {
+            guard let value = self.number(2) else { return false }
+            second = value
+            if self.is_mark(0x2E) || (self.is_mark(0x2C) && not self.digits(ahead: 1).is_empty()) {
+                self.at += 1
+                if self.digits().is_empty() { return false }
+                self.at += 1
+            }
+        }
+        let half = self.word()
+        if half == "am" || half == "pm" {
+            self.at += 1
+            if hour < 1 || hour > 12 { return false }
+            hour = hour % 12 + (if half == "pm" { 12 } else { 0 })
+        }
+        if hour > 23 || minute > 59 || second > 60 { return false }
+        self.time = Clock(hour: hour, minute: minute, second: second)
+        true
+    }
+
+    func take_unit(&var self, count: Int, is_settled: Bool) -> Bool {
+        let unit = self.word()
+        self.at += 1
+        is_unit(unit) && self.add(singular(unit), count, is_settled: is_settled)
+    }
+
+    func add(&var self, unit: String, count: Int, is_settled: Bool) -> Bool {
+        if count.abs() > MOST { return false }
+        try! self.added.push(Added(unit: unit, count: count, is_settled: is_settled))
+        true
+    }
+
+    // Has the amounts that come right before an `ago`, all that nothing has
+    // settled, go back: `1 week 2 days ago` is nine days. False without any.
+    func turn_back(&var self) -> Bool {
+        var i = self.added.len()
+        while i > 0 && not self.added[i - 1].is_settled {
+            i -= 1
+            self.added[i].count = 0 - self.added[i].count
+            self.added[i].is_settled = true
+        }
+        i < self.added.len()
+    }
+
+    // What all the amounts make, in months, days and seconds. `None` when it is
+    // too much.
+    func sum(&self) -> (Int, Int, Int)? {
+        var months = 0
+        var days = 0
+        var seconds = 0
+        for i in 0..self.added.len() {
+            let count = self.added[i].count
+            match self.added[i].unit {
+                case "year" -> { months += 12 * count },
+                case "month" -> { months += count },
+                case "week" -> { days += 7 * count },
+                case "fortnight" -> { days += 14 * count },
+                case "day" -> { days += count },
+                case "hour" -> { seconds += 3600 * count },
+                case "minute" -> { seconds += 60 * count },
+                case "min" -> { seconds += 60 * count },
+                case _ -> { seconds += count }
+            }
+        }
+        if months.abs() > 12 * MOST || days.abs() > 14 * MOST || seconds.abs() > 3600 * MOST { return None }
+        (months, days, seconds)
+    }
+
+    func set_zone(&var self, ahead: Int) -> Bool {
+        if self.ahead.is_some() || not self.zone_name.is_empty() { return false }
+        self.ahead = ahead
+        true
+    }
+
+    func set_date(&var self, year: Int?, month: Int, day: Int) -> Bool {
+        if self.date.is_some() { return false }
+        self.date = Day(year: year, month: month, day: day)
+        true
+    }
+
+    // The moment that all the parts make together.
+    func moment(&self, now: Int, zone: &Zone) -> Int? {
+        guard let (months, days, seconds) = self.sum() else { return None }
+        // The day is the one here, wherever a time that is told counts. Without a
+        // time or a weekday it is this very moment, in whichever zone.
+        let is_moment = self.time.is_none() && self.weekday.is_none()
+        // No clock is asked when nothing but a span is told: one that is put back
+        // shows an hour twice, and couldn't tell which of the two it is now.
+        if is_moment && self.date.is_none() && not self.tokens.is_empty() && months == 0 && days == 0 { return now + seconds }
+        let here = zone.offset_at(now).seconds
+        let current = Civil.from(now + (if is_moment { self.ahead ?? here } else { here }))
+        var civil = current
+        if let date = self.date {
+            guard let found = checked(date.year ?? current.year, date.month, date.day, 0, 0, 0) else { return None }
+            civil = found
+        }
+        // Without a date and a time only what is added counts, from now on.
+        if let time = self.time {
+            civil.hour = time.hour
+            civil.minute = time.minute
+            civil.second = time.second
+        } else if self.weekday.is_some() || self.tokens.is_empty() {
+            civil.hour = 0
+            civil.minute = 0
+            civil.second = 0
+        }
+        // The next such day, or today. Beside a date its weekday says nothing.
+        if self.date.is_none() && let weekday = self.weekday { civil.day += (weekday - civil.weekday() + 7) % 7 }
+        civil.month += months
+        civil.day += days
+        let local = civil.seconds()
+        if local.abs() > FURTHEST { return None }
+        if let ahead = self.ahead { return local - ahead + seconds }
+        var found = zone.moment(local, name: self.zone_name)
+        // A time that clocks skip is no time when somebody told it. When nobody
+        // did, it goes on by as much as they skip.
+        if found.is_none() && self.time.is_none() { found = local - zone.offset_at(local - 2 * DAY).seconds }
+        guard let moment = found else { return None }
+        if not self.zone_name.is_empty() && zone.offset_at(moment).name != self.zone_name { return None }
+        moment + seconds
+    }
+}
+
+func singular(unit: String) -> String { if unit.ends_with("s") { unit.substring(0, unit.len() - 1) } else { unit } }
+
+func is_unit(word: String) -> Bool {
+    match singular(word) {
+        case "year" -> true, case "month" -> true, case "week" -> true, case "fortnight" -> true, case "day" -> true,
+        case "hour" -> true, case "minute" -> true, case "min" -> true, case "second" -> true, case "sec" -> true,
+        case _ -> false
+    }
+}
+
+// The number of a month, by its name or the first three letters of it.
+func month_of(word: String) -> Int? {
+    let names = "january february march april may june july august september october november december"
+    guard let place = place_of(word, names) else { return None }
+    place + 1
+}
+
+// 0 for a Sunday, to 6.
+func weekday_of(word: String) -> Int? { place_of(word, "sunday monday tuesday wednesday thursday friday saturday") }
+
+func place_of(word: String, names: String) -> Int? {
+    if word.len() < 3 { return None }
+    let list = try! names.split(" ")
+    for i in 0..list.len() { if list[i] == word || list[i].substring(0, 3) == word { return i } }
+    None
+}

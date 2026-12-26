@@ -1,0 +1,517 @@
+//! `date`, and the calendar, the zones and the reading of dates behind it.
+
+import sawbox.calendar.{Civil, days_in}
+import sawbox.commands.date.{format_time}
+import sawbox.commands.table.{run_command}
+import sawbox.moments.{read_moment}
+import sawbox.streams.{Streams}
+import sawbox.zones.{Zone}
+import std.data.{Data}
+import std.env.{Env}
+import std.file.{File}
+import std.path.{Path}
+import std.process.{Command}
+import std.time.{unix_timestamp}
+
+// Saturday the 26th of December 2026, 13:14:50 in UTC.
+static NOW: Int = 1_798_290_890
+
+// By a rule, so that no file of the system's is needed.
+func berlin() -> Zone { try! Zone.named("CET-1CEST,M3.5.0,M10.5.0/3") }
+
+func main() {
+    calendar()
+    zones()
+    files()
+    conversions()
+    shapes()
+    dates()
+    relative()
+    in_zones()
+    around_changes()
+    no_dates()
+    command()
+}
+
+func calendar() {
+    // Every day of 800 years and some, there and back.
+    var year = 1599
+    var month = 1
+    var day = 1
+    var weekday = 5
+    var seconds = Civil(year: year, month: month, day: day, hour: 0, minute: 0, second: 0).seconds()
+    while year < 2402 {
+        let civil = Civil.from(seconds + 86_399)
+        assert(civil.year == year && civil.month == month && civil.day == day, "{year}-{month}-{day} is {civil.year}-{civil.month}-{civil.day}")
+        assert(civil.hour == 23 && civil.minute == 59 && civil.second == 59, "{year}-{month}-{day}: wrong time")
+        assert(civil.seconds() == seconds + 86_399, "{year}-{month}-{day}: not the way back")
+        assert(civil.weekday() == weekday, "{year}-{month}-{day}: weekday {civil.weekday()}, not {weekday}")
+        seconds += 86_400
+        weekday = (weekday + 1) % 7
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let last = match month { case 2 -> if leap { 29 } else { 28 }, case 4 -> 30, case 6 -> 30, case 9 -> 30, case 11 -> 30, case _ -> 31 }
+        assert(days_in(year, month) == last, "{year}-{month} has {days_in(year, month)} days")
+        day += 1
+        if day > last {
+            day = 1
+            month += 1
+        }
+        if month > 12 {
+            month = 1
+            year += 1
+        }
+    }
+}
+
+// Holds what a zone's clocks show at a moment to what is wanted.
+func shows(zone: &Zone, seconds: Int, want: String) {
+    let got = try! format_time("%F %T %Z %z", seconds, &zone)
+    assert(got == want, "{seconds}: <{got}>, not <{want}>")
+}
+
+func zones() {
+    let here = berlin()
+    shows(&here, 0, "1970-01-01 01:00:00 CET +0100")
+    shows(&here, 1_616_893_199, "2021-03-28 01:59:59 CET +0100")
+    shows(&here, 1_616_893_200, "2021-03-28 03:00:00 CEST +0200")
+    shows(&here, 1_635_641_999, "2021-10-31 02:59:59 CEST +0200")
+    shows(&here, 1_635_642_000, "2021-10-31 02:00:00 CET +0100")
+    // The fifth Sunday of a March that begins on a Thursday would be in April.
+    shows(&here, 1_521_939_599, "2018-03-25 01:59:59 CET +0100")
+    shows(&here, 1_521_939_600, "2018-03-25 03:00:00 CEST +0200")
+    // The year of a rule is that of its own clocks.
+    shows(&(try! Zone.named("AAA-12BBB,J1/0,J100")), 1_609_416_000, "2021-01-01 01:00:00 BBB +1300")
+    // Summer over the turn of the year.
+    let south = try! Zone.named("NZST-12NZDT,M9.5.0,M4.1.0/3")
+    shows(&south, 1_609_459_200, "2021-01-01 13:00:00 NZDT +1300")
+    shows(&south, 1_625_097_600, "2021-07-01 12:00:00 NZST +1200")
+    // The rule there is without one, and summer time by a time of its own.
+    shows(&(try! Zone.named("EST5EDT")), 1_615_705_200, "2021-03-14 03:00:00 EDT -0400")
+    shows(&(try! Zone.named("EST5EDT")), 1_615_705_199, "2021-03-14 01:59:59 EST -0500")
+    shows(&(try! Zone.named("EST5EDT")), 1_636_264_800, "2021-11-07 01:00:00 EST -0500")
+    shows(&(try! Zone.named("AAA3BBB1:30,M1.1.0,M12.5.0")), 1_625_097_600, "2021-06-30 22:30:00 BBB -0130")
+    // The 60th day is the 1st of March by `J`, in every year, and not without it.
+    let counted = try! Zone.named("AAA0BBB,J60/0,300")
+    shows(&counted, 1_582_934_400, "2020-02-29 00:00:00 AAA +0000")
+    shows(&counted, 1_583_020_800, "2020-03-01 01:00:00 BBB +0100")
+    shows(&counted, 1_614_556_800, "2021-03-01 01:00:00 BBB +0100")
+    // And the 59th is the 28th of February.
+    shows(&(try! Zone.named("AAA0BBB,J59/0,300")), 1_582_848_000, "2020-02-28 01:00:00 BBB +0100")
+    let plain = try! Zone.named("AAA0BBB,59/0,300")
+    shows(&plain, 1_582_934_400, "2020-02-29 01:00:00 BBB +0100")
+    shows(&plain, 1_614_556_800, "2021-03-01 01:00:00 BBB +0100")
+    // Times of a change may be negative, or days away.
+    shows(&(try! Zone.named("AAA0BBB,M3.2.0/-1,M11.1.0/26")), 1_615_676_400, "2021-03-14 00:00:00 BBB +0100")
+    shows(&(try! Zone.named("<+0330>-3:30")), 0, "1970-01-01 03:30:00 +0330 +0330")
+    shows(&(try! Zone.named("LMT-0:53:28")), 0, "1970-01-01 00:53:28 LMT +0053")
+    shows(&(try! Zone.named("")), 0, "1970-01-01 00:00:00 UTC +0000")
+    shows(&(try! Zone.named("UTC")), 0, "1970-01-01 00:00:00 UTC +0000")
+    shows(&(try! Zone.named("GMT")), 0, "1970-01-01 00:00:00 GMT +0000")
+    let wrong: Vector<String> = ["Nowhere/X", "AB3", "ABC", "ABC25", "ABC3:60", "ABC3x", "<A+3", "<AB", "ABC3DEF,", "ABC3DEF,M3.2.0", "ABC3DEF,M13.1.0,M11.1.0",
+        "ABC3DEF,M0.1.0,M11.1.0", "ABC3DEF,M3.6.0,M11.1.0", "ABC3DEF,M3.0.0,M11.1.0", "ABC3DEF,M3.2.7,M11.1.0", "ABC3DEF,J0,J5", "ABC3DEF,366,5",
+        "ABC3DEF,M3.2.0/168,M11.1.0", "ABC3DEF,M3.2.0,M11.1.0x", "ABC3é", "é", "/dev/null", "/nowhere"]
+    for name in wrong.iter() {
+        let found = Zone.named(name)
+        match found { case Ok(_) -> assert(false, "TZ={name} is taken"), case Err(error) -> assert(error == "TZ={name}: no such time zone", error) }
+    }
+}
+
+func put(bytes: &var Data, value: Int, width: Int) {
+    for i in 0..width { try! bytes.push(((value >> (8 * (width - 1 - i))) & 0xFF) as UInt8) }
+}
+
+func put_text(bytes: &var Data, text: String) { for byte in text.bytes() { try! bytes.push(byte) } }
+
+func put_header(bytes: &var Data, version: Int, times: Int) {
+    put_header_of(&var bytes, version, [0, 0, 0, times, if times == 0 { 1 } else { 3 }, if times == 0 { 1 } else { 12 }])
+}
+
+func put_header_of(bytes: &var Data, version: Int, counts: Vector<Int>) {
+    put_text(&var bytes, "TZif")
+    put(&var bytes, version, 1)
+    for _ in 0..15 { put(&var bytes, 0, 1) }
+    for count in counts.iter() { put(&var bytes, count, 4) }
+}
+
+// A zone that changes twice, and then goes by `rule`.
+func zone_file(rule: String) -> Data {
+    var bytes = Data()
+    put_header(&var bytes, 0x32, 0)
+    for _ in 0..7 { put(&var bytes, 0, 1) }
+    put_header(&var bytes, 0x32, 3)
+    put(&var bytes, -5_000_000_000, 8)
+    put(&var bytes, 1000, 8)
+    put(&var bytes, 2000, 8)
+    put(&var bytes, 0x01_0201, 3)
+    put(&var bytes, 7200, 4)
+    put(&var bytes, 0x01_00, 2)
+    put(&var bytes, -3600, 4)
+    put(&var bytes, 0x00_04, 2)
+    put(&var bytes, 60, 4)
+    put(&var bytes, 0x01_08, 2)
+    put_text(&var bytes, "SUM")
+    put(&var bytes, 0, 1)
+    put_text(&var bytes, "OLD")
+    put(&var bytes, 0, 1)
+    put_text(&var bytes, "NEW")
+    put(&var bytes, 0, 1)
+    put_text(&var bytes, "\n{rule}\n")
+    bytes
+}
+
+// A file of version 1, which has times of four bytes alone, or one of version 2
+// with `rule`. It changes once.
+func small_zone_file(version: Int, rule: String) -> Data {
+    var bytes = Data()
+    for part in 0..(if version == 0 { 1 } else { 2 }) {
+        put_header_of(&var bytes, version, [0, 0, 0, 1, 2, 8])
+        put(&var bytes, 1000, if part == 0 { 4 } else { 8 })
+        put(&var bytes, 1, 1)
+        put(&var bytes, 3600, 4)
+        put(&var bytes, 0, 2)
+        put(&var bytes, 7200, 4)
+        put(&var bytes, 4, 2)
+        put_text(&var bytes, "ONE")
+        put(&var bytes, 0, 1)
+        put_text(&var bytes, "TWO")
+        put(&var bytes, 0, 1)
+    }
+    if version != 0 { put_text(&var bytes, "\n{rule}\n") }
+    bytes
+}
+
+func save(bytes: Data, name: String) -> String {
+    let path = ".build/test-date/{name}"
+    let file = try! File.create(Path(path))
+    let _ = try! file.write(bytes)
+    "/{(try! Path(path).canonical()).as_string().substring(1, (try! Path(path).canonical()).as_string().len())}"
+}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+func files() {
+    shell("mkdir -p .build/test-date")
+    let whole = zone_file("RUL-5")
+    let zone = try! Zone.named(save(whole, "zone"))
+    // Before the first change it is the first that is no summer time.
+    shows(&zone, -5_000_000_001, "1811-07-23 14:06:39 OLD -0100")
+    shows(&zone, -5_000_000_000, "1811-07-23 14:06:40 OLD -0100")
+    shows(&zone, 999, "1969-12-31 23:16:39 OLD -0100")
+    shows(&zone, 1000, "1970-01-01 00:17:40 NEW +0001")
+    shows(&zone, 1999, "1970-01-01 00:34:19 NEW +0001")
+    shows(&zone, 2000, "1970-01-01 05:33:20 RUL +0500")
+    shows(&(try! Zone.named(":{save(whole, "zone")}")), 999, "1969-12-31 23:16:39 OLD -0100")
+    // Without a rule the last change holds.
+    shows(&(try! Zone.named(save(zone_file(""), "bare"))), 2000, "1969-12-31 23:33:20 OLD -0100")
+    let old = try! Zone.named(save(small_zone_file(0, ""), "old"))
+    shows(&old, 999, "1970-01-01 01:16:39 ONE +0100")
+    shows(&old, 1000, "1970-01-01 02:16:40 TWO +0200")
+    shows(&(try! Zone.named(save(small_zone_file(0x32, "RUL0"), "new"))), 1000, "1970-01-01 00:16:40 RUL +0000")
+    assert(Zone.named(save(small_zone_file(0x32, "RUL"), "wrong")).is_err(), "a file with a wrong rule is taken")
+    // One that is cut off anywhere, or has a wrong byte, is no zone or another
+    // one, and nothing worse.
+    for length in 0..whole.len() - 7 {
+        let cut = Zone.named(save(try! whole.slice(0, length)!.detached(), "cut"))
+        assert(cut.is_err(), "a zone cut to {length} bytes is taken")
+    }
+    for i in 0..whole.len() {
+        var changed = try! whole.detached()
+        changed[i] = 0xFF
+        // Both headers begin with a mark.
+        let is_mark = i < 4 || (i >= 51 && i < 55)
+        if is_mark { assert(Zone.named(save(changed, "cut")).is_err(), "a zone with byte {i} changed is taken") }
+        if let other = try? Zone.named(save(changed, "cut")) { let _ = try! format_time("%c", 1500, &other) }
+    }
+    // One that never ends.
+    assert(Zone.named("/dev/zero").is_err(), "/dev/zero is a zone")
+}
+
+func check(format: String, seconds: Int, want: String) {
+    let got = try! format_time(format, seconds, &berlin())
+    assert(got == want, "{format} of {seconds}: <{got}>, not <{want}>")
+}
+
+func conversions() {
+    let morning = 1_583_042_403
+    check("%a %A %b %B %h", morning, "Sun Sunday Mar March Mar")
+    check("%c|%x|%X", morning, "Sun Mar  1 07:00:03 2020|03/01/20|07:00:03")
+    check("%C %y %Y %G %g %V %U %W", morning, "20 20 2020 2020 20 09 09 08")
+    check("%d|%e|%j|%u|%w|%m|%q", morning, "01| 1|061|7|0|03|1")
+    check("%D|%F|%R|%T|%r", morning, "03/01/20|2020-03-01|07:00|07:00:03|07:00:03 AM")
+    check("%H|%k|%I|%l|%M|%S|%p|%P", morning, "07| 7|07| 7|00|03|AM|am")
+    check("%s|%z|%:z|%::z|%Z", morning, "1583042403|+0100|+01:00|+01:00:00|CET")
+    assert(try! format_time("%::z", 0, &(try! Zone.named("LMT-0:53:28"))) == "+00:53:28", "%::z has no seconds")
+    check("a%nb%tc%%d", morning, "a\nb\tc%d")
+    check("%Ey %Od %EY", morning, "20 01 2020")
+    check("%H %I %k %l %p", 1_583_017_200, "00 12  0 12 AM")
+    check("%H %I %k %l %p", 1_583_060_400, "12 12 12 12 PM")
+    check("%H %I %k %l %P", 1_583_064_000, "13 01 13  1 pm")
+    check("%P", 1_583_060_400, "pm")
+    check("", 0, "")
+    check("né€😀%d", 0, "né€😀01")
+    // One that is cut off stands for itself.
+    check("%", 0, "%")
+    check("a%-", 0, "a%-")
+    check("%5", 0, "%5")
+    check("%:", 0, "%:")
+    // Weeks around the turn of a year.
+    let weeks: Vector<(Int, String)> = [(1_104_534_000, "2005-01-01 2004 04 53 00 00 6"), (1_104_706_800, "2005-01-03 2005 05 01 01 01 1"),
+        (1_230_505_200, "2008-12-29 2009 09 01 52 52 1"), (1_262_473_200, "2010-01-03 2009 09 53 01 00 7"), (1_325_545_200, "2012-01-03 2012 12 01 01 01 2")]
+    for (seconds, want) in weeks.iter() { check("%F %G %g %V %U %W %u", seconds, want) }
+    // Years with fewer digits, and before the first.
+    check("%Y %C %y", -58_000_000_000, "0132 01 32")
+    check("%Y|%C|%y", -65_000_000_000, "-090|-1|10")
+}
+
+func shapes() {
+    let when = 1_583_042_403
+    check("%-d|%_d|%05d|%_5d|%5e|%-e|%-j|%3S", when, "1| 1|00001|    1|    1|1|61|003")
+    check("%^a|%^B|%^Z", when, "SUN|MARCH|CET")
+    check("%^c", when, "SUN MAR  1 07:00:03 2020")
+    check("%5a|%05a|%-5a|%2a", when, "  Sun|00Sun|Sun|Sun")
+    check("%10D|%010R", when, "  03/01/20|0000007:00")
+    check("%6z|%7:z", when, "+00100|+001:00")
+    check("%12F|%8F", when, "002020-03-01|2020-03-01")
+    check("%+Y|%+4Y|%+5Y|%+6Y|%+12F|%+C|%+3C", when, "2020|2020|+2020|+02020|+02020-03-01|20|+20")
+    check("%+Y|%Y", 300_000_000_000, "+11476|11476")
+    // Only a year gets a sign.
+    check("%+s|%+3d|%+5j|%+m", when, "1583042403|001|00061|03")
+    check("%_6Y|%6Y", -65_000_000_000, "   -90|-00090")
+    check("%12s|%_12s", when, "001583042403|  1583042403")
+    let wrong: Vector<(String, String)> = [("%Q", "%Q: no such conversion"), ("x%-5Qy", "%-5Q: no such conversion"), ("%é", "%é: no such conversion"),
+        ("%N", "%N: parts of a second are not supported"), ("%3N", "%N: parts of a second are not supported"), ("%:Y", "%:Y: no such conversion"),
+        ("%:::z", "%:::z: no such conversion"), ("%4097Y", "a field of more than 4096 characters: not supported"),
+        ("%99999999999999999999999Y", "a field of more than 4096 characters: not supported")]
+    for (format, want) in wrong.iter() {
+        match format_time(format, 0, &berlin()) {
+            case Ok(text) -> assert(false, "{format} is taken, as <{text}>"),
+            case Err(error) -> assert(error == want, "{format}: <{error}>, not <{want}>")
+        }
+    }
+}
+
+// Holds the moment that `text` tells to what is wanted, as clocks in Berlin show it.
+func tells(text: String, want: String) { tells_at(text, NOW, &berlin(), want) }
+
+func tells_at(text: String, now: Int, zone: &Zone, want: String) {
+    let got = if let moment = read_moment(text, now, &zone) { try! format_time("%F %T %Z", moment, &zone) } else { "not a date" }
+    assert(got == want, "<{text}> at {now}: <{got}>, not <{want}>")
+}
+
+func dates() {
+    tells("@0", "1970-01-01 01:00:00 CET")
+    tells("@-1", "1970-01-01 00:59:59 CET")
+    tells("2020-02-29", "2020-02-29 00:00:00 CET")
+    tells("2020-2-9", "2020-02-09 00:00:00 CET")
+    tells("2020-08-01 12:34", "2020-08-01 12:34:00 CEST")
+    tells("  2020-08-01T12:34:56  ", "2020-08-01 12:34:56 CEST")
+    tells("2020-08-01T12:34:56.789", "2020-08-01 12:34:56 CEST")
+    tells("2020-08-01T12:34:56,789", "2020-08-01 12:34:56 CEST")
+    tells("12:34 2020-08-01", "2020-08-01 12:34:00 CEST")
+    tells("12:34", "2026-12-26 12:34:00 CET")
+    tells("", "2026-12-26 00:00:00 CET")
+    tells("Aug 1 2020", "2020-08-01 00:00:00 CEST")
+    tells("august 1, 2020", "2020-08-01 00:00:00 CEST")
+    tells("1 AUG 2020 9:05", "2020-08-01 09:05:00 CEST")
+    // The weekday beside a date says nothing, right or wrong.
+    tells("Mon Aug 1 2020", "2020-08-01 00:00:00 CEST")
+    tells("Aug 1", "2026-08-01 00:00:00 CEST")
+    tells("Aug 1 12:34", "2026-08-01 12:34:00 CEST")
+    tells("Aug 1 2020 12:34", "2020-08-01 12:34:00 CEST")
+    tells("12/25/2020", "2020-12-25 00:00:00 CET")
+    tells("12/25/69", "1969-12-25 00:00:00 CET")
+    tells("12/25/68", "2068-12-25 00:00:00 CET")
+    tells("12/25", "2026-12-25 00:00:00 CET")
+    tells("12/25 12:34", "2026-12-25 12:34:00 CET")
+    tells("2020-01-01 12:00 am", "2020-01-01 00:00:00 CET")
+    tells("2020-01-01 12:00 PM", "2020-01-01 12:00:00 CET")
+    tells("2020-01-01 1:30pm", "2020-01-01 13:30:00 CET")
+    tells("2020-01-01 1:30 am", "2020-01-01 01:30:00 CET")
+    // As `date` writes it.
+    tells("Wed Aug 26 23:20:18 CEST 2020", "2020-08-26 23:20:18 CEST")
+    tells("Sat, 01 Aug 2020 12:34:56 +0200", "2020-08-01 12:34:56 CEST")
+    // As POSIX has it.
+    tells("06021234", "2026-06-02 12:34:00 CEST")
+    tells("0602123468", "2068-06-02 12:34:00 CEST")
+    tells("0602123469", "1969-06-02 12:34:00 CEST")
+    tells("060212341982", "1982-06-02 12:34:00 CEST")
+    tells("111014312015.30", "2015-11-10 14:31:30 CET")
+    // The year is the one here, where it has begun.
+    tells_at("06021234", 1_640_991_600, &berlin(), "2022-06-02 12:34:00 CEST")
+    // A leap second.
+    tells("2020-08-01 12:34:60", "2020-08-01 12:35:00 CEST")
+    tells("060212342020.60", "2020-06-02 12:35:00 CEST")
+    tells("20200801", "2020-08-01 00:00:00 CEST")
+    tells("20200801 12:34", "2020-08-01 12:34:00 CEST")
+    tells("12:34 20200801", "2020-08-01 12:34:00 CEST")
+    tells("20200801 UTC", "2020-08-01 02:00:00 CEST")
+}
+
+func relative() {
+    tells("now", "2026-12-26 14:14:50 CET")
+    tells("today", "2026-12-26 14:14:50 CET")
+    tells("yesterday", "2026-12-25 14:14:50 CET")
+    tells("Tomorrow", "2026-12-27 14:14:50 CET")
+    tells("yesterday 12:00", "2026-12-25 12:00:00 CET")
+    tells("3 days ago", "2026-12-23 14:14:50 CET")
+    tells("+3 days", "2026-12-29 14:14:50 CET")
+    tells("-1 day", "2026-12-25 14:14:50 CET")
+    // `ago` is for all the amounts right before it that have no way of their own.
+    tells("1 week 2 days ago", "2026-12-17 14:14:50 CET")
+    tells("2 days ago 1 week", "2026-12-31 14:14:50 CET")
+    tells("25 days ago 12 hours ago", "2026-12-01 02:14:50 CET")
+    tells("+1 week 2 days ago", "2026-12-31 14:14:50 CET")
+    tells("last week 2 days ago", "2026-12-17 14:14:50 CET")
+    tells("tomorrow 2 days ago", "2026-12-25 14:14:50 CET")
+    tells("1 fortnight", "2027-01-09 14:14:50 CET")
+    tells("next week", "2027-01-02 14:14:50 CET")
+    tells("last year", "2025-12-26 14:14:50 CET")
+    tells("2 hours ago", "2026-12-26 12:14:50 CET")
+    tells("90 minutes", "2026-12-26 15:44:50 CET")
+    tells("5 mins 1 sec", "2026-12-26 14:19:51 CET")
+    tells("10 seconds ago", "2026-12-26 14:14:40 CET")
+    tells("2020-01-31 +1 month", "2020-03-02 00:00:00 CET")
+    tells("2020-01-31 13 months ago", "2018-12-31 00:00:00 CET")
+    tells("2020-02-29 1 year", "2021-03-01 00:00:00 CET")
+    // A day is a day of the calendar, and an hour is sixty minutes.
+    tells("2021-03-27 12:00 1 day", "2021-03-28 12:00:00 CEST")
+    tells("2021-03-27 12:00 24 hours", "2021-03-28 13:00:00 CEST")
+    // The next such day, which may be today.
+    tells("sat", "2026-12-26 00:00:00 CET")
+    tells("Friday", "2027-01-01 00:00:00 CET")
+    tells("sun 10:00", "2026-12-27 10:00:00 CET")
+}
+
+func in_zones() {
+    tells("2020-08-01T12:34:56Z", "2020-08-01 14:34:56 CEST")
+    tells("2020-08-01T12:34:56 UTC", "2020-08-01 14:34:56 CEST")
+    tells("2020-08-01 12:34 GMT", "2020-08-01 14:34:00 CEST")
+    tells("2020-08-01T12:34:56-0800", "2020-08-01 22:34:56 CEST")
+    tells("2020-08-01T12:34:56+08:30", "2020-08-01 06:04:56 CEST")
+    tells("2020-08-01T12:34:56 + 8 : 8 ", "2020-08-01 06:26:56 CEST")
+    tells("2020-08-01T12:34:56+8", "2020-08-01 06:34:56 CEST")
+    tells("2020-08-01T12:34:56+008", "2020-08-01 14:26:56 CEST")
+    tells("2020-08-01T12:34:56-1 1 day", "2020-08-02 15:34:56 CEST")
+    // The day is Berlin's, where it is the 26th, and not the zone's.
+    tells("12:34 +14", "2026-12-25 23:34:00 CET")
+    tells("sat 12:34 +14", "2026-12-25 23:34:00 CET")
+    tells("now UTC", "2026-12-26 14:14:50 CET")
+    tells("yesterday UTC", "2026-12-25 14:14:50 CET")
+    tells("Dec 25 UTC", "2026-12-25 01:00:00 CET")
+    // Clocks that show a time twice mean the later one, when nothing is said.
+    tells("2021-10-31 02:30", "2021-10-31 02:30:00 CET")
+    tells("2021-10-31 02:30 CET", "2021-10-31 02:30:00 CET")
+    tells("2021-10-31 02:30 CEST", "2021-10-31 02:30:00 CEST")
+    tells("TZ=\"UTC\" 2020-08-01 12:00", "2020-08-01 14:00:00 CEST")
+    tells("TZ=\"EST5EDT\" 2020-08-01 12:00", "2020-08-01 18:00:00 CEST")
+    tells("TZ=\"UTC\" @0", "1970-01-01 01:00:00 CET")
+}
+
+// On the 31st of October 2021 clocks in Berlin show 02:30 twice, and on the 28th
+// of March they don't show it.
+func around_changes() {
+    let first = 1_635_640_200
+    tells_at("now", first, &berlin(), "2021-10-31 02:30:00 CEST")
+    tells_at("today", first, &berlin(), "2021-10-31 02:30:00 CEST")
+    tells_at("now UTC", first, &berlin(), "2021-10-31 02:30:00 CEST")
+    tells_at("now CET", first, &berlin(), "2021-10-31 02:30:00 CEST")
+    tells_at("5 minutes ago", first, &berlin(), "2021-10-31 02:25:00 CEST")
+    tells_at("+1 hour", first, &berlin(), "2021-10-31 02:30:00 CET")
+    tells_at("now", first + 3600, &berlin(), "2021-10-31 02:30:00 CET")
+    tells_at("", first, &berlin(), "2021-10-31 00:00:00 CEST")
+    // There was a yesterday, though clocks didn't show this time.
+    let after = 1_616_977_800
+    tells_at("yesterday", after, &berlin(), "2021-03-28 03:30:00 CEST")
+    tells_at("1 day ago", after, &berlin(), "2021-03-28 03:30:00 CEST")
+    tells_at("1 day 2 hours ago", after, &berlin(), "2021-03-28 00:30:00 CET")
+    tells_at("yesterday 02:30", after, &berlin(), "not a date")
+    // A day that begins at one.
+    let cairo = try! Zone.named("EET-2EEST,M4.5.5/0,M10.5.4/24")
+    tells_at("2026-04-24", 0, &cairo, "2026-04-24 01:00:00 EEST")
+    tells_at("fri", 1_776_938_400, &cairo, "2026-04-24 01:00:00 EEST")
+    tells_at("2026-04-24 00:00", 0, &cairo, "not a date")
+    // Right after a change, far to the west.
+    let west = try! Zone.named("PST8PDT,M3.2.0,M11.1.0")
+    tells_at("2021-03-14 03:00", 0, &west, "2021-03-14 03:00:00 PDT")
+}
+
+func no_dates() {
+    let wrong: Vector<String> = ["foo", "é", "2020-08-01 é", "2021-02-29", "2020-13-01", "2020-00-01", "2020-01-00", "2020-01-32", "2020-01", "2020-01-",
+        "02020-01-01", "2020-001-01", "@", "@x", "@--1", "@1.5", "@1 day", "@0x10", "@99999999999999999999", "@36028797018963969", "24:00", "12:60", "12:00:61", "12:", "12:3:", "12:00.",
+        "12:00:00.", "0:30 am", "13:00 pm", "10:00 11:00", "2020-01-01 2020-01-02", "2020-01-01 Aug 1", "Aug", "Aug 32", "Aug 1 Aug 2", "sat sun", "2020", "1438053157",
+        "2020-01-01 2021", "02301234", "06022434", "06021260", "0602123", "06021234.6", "06021234.61", "06021234.", "20201301", "-", "+", "5", "5 foo", "+5", "ago", "2020-01-01 ago", "-3 days ago", "last week ago", "3 days ago ago", "yesterday ago", "20201301 12:00", "20200101 20200102", "20200101 2020", "Aug 1 12:34 20", "Aug 1 12:34 202", "next",
+        "next foo", "next friday", "2020-01-01 +1", "T12:00", "2020-01-01T", "12:00 T", "12:00 Z Z", "12:00 CET Z", "12:00 Z CET", "12:00 +1 +2", "12:00 +25", "12:00 +0160",
+        "12:00 +1:60", "12:00 +12345", "2021-01-01 12:00 CEST", "2021-01-01 12:00 PST", "2021-03-28 02:30", "2000000000 days", "99999999999999999999 days",
+        "1000000000 years 1000000000 years 1000000000 years", "12/25/2", "12/25/020", "13/1", "1/2/", "TZ=\"UTC", "TZ=\"Nowhere/X\" 12:00", "TZ=UTC 12:00", "2020/01/01", "1.5"]
+    var many = StringBuilder()
+    for _ in 0..1000 { try! many.append("1000000000 years ") }
+    assert(read_moment(many.build(), NOW, &berlin()) == None, "a million million years are taken")
+    for text in wrong.iter() {
+        if let moment = read_moment(text, NOW, &berlin()) { assert(false, "<{text}> is taken, as {moment}") }
+    }
+}
+
+// Runs `date` with `args`, and holds what it writes, on both streams, and its
+// status to what is wanted.
+func runs(args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("date")
+    let got = run_command(&args[..], &var streams)
+    let line = args.join(" ")
+    assert(streams.out.text() == want, "date {line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "date {line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "date {line}: status {got}, not {status}")
+}
+
+func command() {
+    let usage = "usage: date [-u] [-d WHEN | -r FILE] [-I[SPEC] | -R | +FORMAT]\n"
+    try! Env.set("TZ", "CET-1CEST,M3.5.0,M10.5.0/3")
+    runs(["-d", "@0"], "Thu Jan  1 01:00:00 CET 1970\n")
+    runs(["-ud", "@0"], "Thu Jan  1 00:00:00 UTC 1970\n")
+    runs(["-u", "-d", "2020-08-01 12:00", "+%F %T %z"], "2020-08-01 12:00:00 +0000\n")
+    runs(["--utc", "--date=@0", "+%s"], "0\n")
+    runs(["-d", "@0", "+"], "\n")
+    runs(["-Rd", "@0"], "Thu, 01 Jan 1970 01:00:00 +0100\n")
+    runs(["-I", "-d", "@0"], "1970-01-01\n")
+    let specs: Vector<(String, String)> = [("d", "1970-01-01"), ("date", "1970-01-01"), ("h", "1970-01-01T01+01:00"), ("hours", "1970-01-01T01+01:00"), ("m", "1970-01-01T01:00+01:00"),
+        ("minutes", "1970-01-01T01:00+01:00"), ("s", "1970-01-01T01:00:00+01:00"), ("seconds", "1970-01-01T01:00:00+01:00")]
+    for (spec, want) in specs.iter() {
+        runs(["-I{spec}", "-d", "@0"], "{want}\n")
+        runs(["--iso-8601={spec}", "-d", "@0"], "{want}\n")
+    }
+    runs(["-In"], "", complaint: "date: -I n: must be date, hours, minutes or seconds\n", status: 1)
+    shell("TZ=UTC touch -t 202008011234.56 .build/test-date/file")
+    runs(["-r", ".build/test-date/file"], "Sat Aug  1 14:34:56 CEST 2020\n")
+    // By a link it is the file's own.
+    shell("cd .build/test-date; rm -f link nowhere round; ln -s file link; ln -s none nowhere; ln -s round round")
+    runs(["-r", ".build/test-date/link"], "Sat Aug  1 14:34:56 CEST 2020\n")
+    runs(["-r", ".build/test-date/nowhere"], "", complaint: "date: .build/test-date/nowhere: No such file or directory\n", status: 1)
+    runs(["-r", ".build/test-date/round"], "", complaint: "date: .build/test-date/round: Too many levels of symbolic links\n", status: 1)
+    runs(["-r", ".build/test-date/file/"], "", complaint: "date: .build/test-date/file/: Not a directory\n", status: 1)
+    runs(["-r", ".build/test-date/none"], "", complaint: "date: .build/test-date/none: No such file or directory\n", status: 1)
+    // The time it is.
+    let before = unix_timestamp() as Int
+    var streams = Streams.memory("date")
+    let format: Vector<String> = ["+%s"]
+    assert(run_command(&format[..], &var streams) == 0, "date +%s failed")
+    let got = streams.out.text().trim().to_int()!
+    assert(got >= before && got <= unix_timestamp() as Int, "date +%s: {got}")
+
+    runs(["-d", "foo"], "", complaint: "date: foo: not a date\n", status: 1)
+    runs(["+%Q"], "", complaint: "date: %Q: no such conversion\n", status: 1)
+    runs(["010112342020"], "", complaint: "date: 010112342020: setting the time is not supported\n", status: 1)
+    runs(["+%F", "+%T"], "", complaint: usage, status: 1)
+    runs(["-R", "+%T"], "", complaint: usage, status: 1)
+    runs(["-R", "-I"], "", complaint: usage, status: 1)
+    runs(["-d", "@0", "-r", "x"], "", complaint: usage, status: 1)
+    runs(["-x"], "", complaint: "date: unknown option -x\n{usage}", status: 1)
+    try! Env.set("TZ", "Nowhere/X")
+    runs(["-d", "@0"], "", complaint: "date: TZ=Nowhere/X: no such time zone\n", status: 1)
+    runs(["-ud", "@0", "+%F"], "1970-01-01\n")
+    try! Env.set("TZ", "")
+    runs(["-d", "@0", "+%T %Z"], "00:00:00 UTC\n")
+}

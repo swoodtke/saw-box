@@ -41,6 +41,7 @@ Each of these waits for something in Saw's standard library:
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.
 - `mkdir` can't set a mode, so `-m` is refused, and `-p` fails under a mask that
   takes the owner's own rights away, such as 377.
+- `date` can't set the clock, and knows no part of a second, so it refuses `%N`.
 - `rm` and `mv` don't ask before they remove or replace a file that is
   write-protected, as they should at a terminal: neither can be told. `mv` can't
   go from one file system to another.

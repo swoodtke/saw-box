@@ -1,0 +1,370 @@
+//! Time zones, from the system's files (RFC 9636) or from a rule, as POSIX has
+//! `TZ` hold one.
+
+import std.data.{Data}
+import std.env.{Env}
+import std.file.{File}
+import std.path.{Path}
+import calendar.{Civil, DAY, days_before, days_in, divide}
+
+// The most a file of a zone may have. The largest has a few thousand bytes.
+static LONGEST_FILE: Int = 1 << 20
+
+/// A zone's time: how far it is ahead of UTC, and what it is called.
+public struct Offset {
+    /// In seconds, and negative to the west.
+    seconds: Int
+    /// Such as `CEST`.
+    name: String
+    /// Whether it is summer time.
+    is_summer: Bool
+}
+
+// When a rule changes the time, in a year.
+enum Change {
+    // Week 1 to 5 of a month, 5 being the last, and the day of it.
+    case Week(month: Int, week: Int, weekday: Int),
+    // Day 1 to 365, where the 29th of February is never counted.
+    case Julian(day: Int),
+    // Day 0 to 365.
+    case Day(day: Int)
+}
+
+struct Rule {
+    standard: Offset
+    summer: Offset?
+    start: Change
+    start_time: Int
+    end: Change
+    end_time: Int
+}
+
+struct Transition {
+    at: Int
+    // Which of the offsets counts from then on.
+    offset: Int
+}
+
+/// A time zone.
+public struct Zone: NoCopy {
+    private offsets: Vector<Offset>
+    private transitions: Vector<Transition>
+    // What counts after the last of them.
+    private rule: Rule?
+}
+
+extension Zone {
+    /// UTC, by that name or another.
+    public static func utc(name: String = "UTC") -> Zone {
+        Zone(offsets: [Offset(seconds: 0, name: name, is_summer: false)], transitions: [], rule: None)
+    }
+
+    /// The zone that `TZ` names, or the system's own when there is no `TZ`. An
+    /// error is what is wrong with it.
+    public static func local() -> Result<Zone, String> {
+        guard let name = try? Env.get("TZ") else {
+            guard let zone = read_file("/etc/localtime") else { return Zone.utc() }
+            return move zone
+        }
+        Zone.named(name)
+    }
+
+    /// The zone of a name such as `Europe/Berlin`, of a file, or of a rule such as
+    /// `CET-1CEST,M3.5.0,M10.5.0/3`. An empty name is UTC.
+    public static func named(name: String) -> Result<Zone, String> {
+        let bare = if name.starts_with(":") { name.substring(1, name.len()) } else { name }
+        if bare.is_empty() { return Zone.utc() }
+        // These need no file, so they are there on a system that has none.
+        if bare == "UTC" || bare == "GMT" { return Zone.utc(name: bare) }
+        if let zone = read_file(if bare.starts_with("/") { bare } else { "/usr/share/zoneinfo/{bare}" }) { return move zone }
+        if let rule = read_rule(name) { return Zone(offsets: [], transitions: [], rule: rule) }
+        "TZ={name}: no such time zone"
+    }
+
+    /// The offset at a moment, given in seconds since 1970 began.
+    public func offset_at(&self, seconds: Int) -> Offset {
+        let count = self.transitions.len()
+        if count == 0 || seconds < self.transitions[0].at {
+            if self.offsets.is_empty() { return offset_by(&self.rule!, seconds) }
+            // Before the first change it is the first that is no summer time.
+            for i in 0..self.offsets.len() { if not self.offsets[i].is_summer { return self.offsets[i] } }
+            return self.offsets[0]
+        }
+        if seconds >= self.transitions[count - 1].at {
+            if let rule = self.rule { return offset_by(&rule, seconds) }
+            return self.offsets[self.transitions[count - 1].offset]
+        }
+        var low = 0
+        var high = count - 1
+        while low + 1 < high {
+            let middle = (low + high) / 2
+            if self.transitions[middle].at <= seconds { low = middle } else { high = middle }
+        }
+        self.offsets[self.transitions[low].offset]
+    }
+
+    /// The moment at which clocks here show what `local` says, or `None` when they
+    /// skip it. When they show it twice, it is the one of the offset that is called
+    /// `name`, and without that the later one.
+    public func moment(&self, local: Int, name: String = "") -> Int? {
+        var found: Int? = None
+        // Any change that matters is less than two days away.
+        let before = self.offset_at(local - 2 * DAY)
+        let after = self.offset_at(local + 2 * DAY)
+        for i in 0..2 {
+            let offset = if i == 0 { before } else { after }
+            let moment = local - offset.seconds
+            if self.offset_at(moment).seconds != offset.seconds { continue }
+            if not name.is_empty() && self.offset_at(moment).name == name { return moment }
+            found = moment.max(found ?? moment)
+        }
+        found
+    }
+
+    /// Whether clocks here have ever had an offset of that name, or by the rule
+    /// will.
+    public func knows(&self, name: String) -> Bool {
+        for i in 0..self.offsets.len() { if self.offsets[i].name == name { return true } }
+        if let rule = self.rule {
+            if rule.standard.name == name { return true }
+            if let summer = rule.summer { return summer.name == name }
+        }
+        false
+    }
+}
+
+// --- Rules ---
+
+func offset_by(rule: &Rule, seconds: Int) -> Offset {
+    guard let summer = rule.summer else { return rule.standard }
+    let year = Civil.from(seconds + rule.standard.seconds).year
+    // The start is told by standard time, and the end by summer time.
+    let start = day_of(rule.start, year) * DAY + rule.start_time - rule.standard.seconds
+    let end = day_of(rule.end, year) * DAY + rule.end_time - summer.seconds
+    let is_summer = if start < end { seconds >= start && seconds < end } else { seconds >= start || seconds < end }
+    if is_summer { summer } else { rule.standard }
+}
+
+// The day of a change, counted from 1970.
+func day_of(change: Change, year: Int) -> Int {
+    match change {
+        case Week(month, week, weekday) -> {
+            let first = days_before(year, month)
+            let (_, first_weekday) = divide(first + 4, 7)
+            let (_, wait) = divide(weekday - first_weekday, 7)
+            let day = wait + 7 * (week - 1)
+            first + (if day >= days_in(year, month) { day - 7 } else { day })
+        },
+        case Julian(day) -> {
+            let leaps = days_in(year, 2) == 29 && day >= 60
+            days_before(year, 1) + day - (if leaps { 0 } else { 1 })
+        },
+        case Day(day) -> days_before(year, 1) + day
+    }
+}
+
+// Reads a rule a piece at a time.
+struct RuleReader {
+    text: String
+    at: Int
+}
+
+extension RuleReader {
+    func peek(&self) -> UInt8 { if self.at < self.text.len() { self.text.byte_at(self.at) as UInt8 } else { 0 } }
+
+    func takes(&var self, byte: UInt8) -> Bool {
+        if self.peek() != byte { return false }
+        self.at += 1
+        true
+    }
+
+    // Three letters or more, or anything between `<` and `>`.
+    func name(&var self) -> String? {
+        let quoted = self.takes(0x3C)
+        let start = self.at
+        while {
+            let byte = self.peek()
+            let small = byte | 0x20
+            let is_letter = small >= 0x61 && small <= 0x7A
+            if not is_letter && not (quoted && ((byte >= 0x30 && byte <= 0x39) || byte == 0x2B || byte == 0x2D)) { break }
+            self.at += 1
+        }
+        let name = self.text.substring(start, self.at)
+        if name.len() < 3 || (quoted && not self.takes(0x3E)) { return None }
+        name
+    }
+
+    func number(&var self, most: Int) -> Int? {
+        let start = self.at
+        while self.peek() >= 0x30 && self.peek() <= 0x39 { self.at += 1 }
+        guard let value = self.text.substring(start, self.at).to_int() else { return None }
+        if value > most { None } else { value }
+    }
+
+    // `[+-]hh[:mm[:ss]]`, in seconds.
+    func time(&var self, most_hours: Int) -> Int? {
+        let negative = self.takes(0x2D)
+        if not negative { let _ = self.takes(0x2B) }
+        guard let hours = self.number(most_hours) else { return None }
+        var seconds = hours * 3600
+        if self.takes(0x3A) {
+            guard let minutes = self.number(59) else { return None }
+            seconds += minutes * 60
+            if self.takes(0x3A) {
+                guard let more = self.number(59) else { return None }
+                seconds += more
+            }
+        }
+        if negative { 0 - seconds } else { seconds }
+    }
+
+    func change(&var self) -> Change? {
+        if self.takes(0x4D) {
+            guard let month = self.number(12) else { return None }
+            if month == 0 || not self.takes(0x2E) { return None }
+            guard let week = self.number(5) else { return None }
+            if week == 0 || not self.takes(0x2E) { return None }
+            guard let weekday = self.number(6) else { return None }
+            return Change.Week(month: month, week: week, weekday: weekday)
+        }
+        if self.takes(0x4A) {
+            guard let day = self.number(365) else { return None }
+            return if day == 0 { None } else { Change.Julian(day: day) }
+        }
+        guard let day = self.number(365) else { return None }
+        Change.Day(day: day)
+    }
+}
+
+func read_rule(text: String) -> Rule? {
+    var reader = RuleReader(text: text, at: 0)
+    guard let name = reader.name() else { return None }
+    guard let west = reader.time(24) else { return None }
+    let standard = Offset(seconds: 0 - west, name: name, is_summer: false)
+    // What the United States have, for a rule that doesn't say.
+    var rule = Rule(standard: standard, summer: None, start: Change.Week(month: 3, week: 2, weekday: 0), start_time: 7200,
+                    end: Change.Week(month: 11, week: 1, weekday: 0), end_time: 7200)
+    if reader.at == text.len() { return rule }
+    guard let summer = reader.name() else { return None }
+    var ahead = standard.seconds + 3600
+    if reader.at < text.len() && reader.peek() != 0x2C {
+        guard let given = reader.time(24) else { return None }
+        ahead = 0 - given
+    }
+    rule.summer = Offset(seconds: ahead, name: summer, is_summer: true)
+    if reader.at == text.len() { return rule }
+    if not reader.takes(0x2C) { return None }
+    guard let start = reader.change() else { return None }
+    rule.start = start
+    if reader.takes(0x2F) {
+        guard let time = reader.time(167) else { return None }
+        rule.start_time = time
+    }
+    if not reader.takes(0x2C) { return None }
+    guard let end = reader.change() else { return None }
+    rule.end = end
+    if reader.takes(0x2F) {
+        guard let time = reader.time(167) else { return None }
+        rule.end_time = time
+    }
+    if reader.at == text.len() { rule } else { None }
+}
+
+// --- Files ---
+
+// The zone in a file, or `None` when there is no such file or it holds none.
+func read_file(path: String) -> Zone? {
+    guard var file = try? File.open(Path(path)) else { return None }
+    var data = Data()
+    // A piece at a time, for `TZ` may name a device that never ends.
+    while {
+        guard let piece = try? file.read(1 << 14) else { return None }
+        if piece.is_empty() { break }
+        try! data.append(piece)
+        if data.len() > LONGEST_FILE { return None }
+    }
+    guard let first = read_header(&data, 0) else { return None }
+    if first.version == 0 { return read_body(&data, first.end, &first, 4) }
+    // The same again with eight bytes to a time, and then a rule.
+    let second_at = first.end + first.size(4)
+    guard let second = read_header(&data, second_at) else { return None }
+    read_body(&data, second.end, &second, 8)
+}
+
+struct Header {
+    version: Int
+    end: Int
+    universal: Int
+    standard: Int
+    leaps: Int
+    times: Int
+    types: Int
+    letters: Int
+}
+
+extension Header {
+    // How many bytes come after it, where a time has `width`.
+    func size(&self, width: Int) -> Int {
+        self.times * (width + 1) + self.types * 6 + self.letters + self.leaps * (width + 4) + self.standard + self.universal
+    }
+}
+
+func read_header(data: &Data, at: Int) -> Header? {
+    if data.len() < at + 44 { return None }
+    let mark = "TZif"
+    for i in 0..4 { if data[at + i] != mark.byte_at(i) as UInt8 { return None } }
+    let header = Header(version: data[at + 4] as Int, end: at + 44, universal: number(&data, at + 20, 4), standard: number(&data, at + 24, 4),
+                        leaps: number(&data, at + 28, 4), times: number(&data, at + 32, 4), types: number(&data, at + 36, 4),
+                        letters: number(&data, at + 40, 4))
+    // Nothing negative, so that no sum below can be taken in.
+    if header.universal < 0 || header.standard < 0 || header.leaps < 0 || header.times < 0 || header.types < 1 || header.letters < 0 { return None }
+    header
+}
+
+// A signed number of `width` bytes, the highest first.
+func number(data: &Data, at: Int, width: Int) -> Int {
+    var value = if data[at] >= 0x80 { -1 } else { 0 }
+    for i in 0..width { value = value << 8 | data[at + i] as Int }
+    value
+}
+
+func read_body(data: &Data, at: Int, header: &Header, width: Int) -> Zone? {
+    if at + header.size(width) > data.len() { return None }
+    let places = at + header.times * width
+    let types = places + header.times
+    let letters = types + header.types * 6
+    var zone = Zone(offsets: [], transitions: [], rule: None)
+    for i in 0..header.types {
+        let name_at = data[types + 6 * i + 5] as Int
+        var name = StringBuilder()
+        var j = name_at
+        while j < header.letters && data[letters + j] != 0 {
+            if data[letters + j] >= 0x80 { return None }
+            try! name.append(Byte(data[letters + j]))
+            j += 1
+        }
+        try! zone.offsets.push(Offset(seconds: number(&data, types + 6 * i, 4), name: name.build(),
+                                      is_summer: data[types + 6 * i + 4] != 0))
+    }
+    for i in 0..header.times {
+        let offset = data[places + i] as Int
+        if offset >= header.types { return None }
+        try! zone.transitions.push(Transition(at: number(&data, at + i * width, width), offset: offset))
+    }
+    if width == 8 {
+        let start = at + header.size(width) + 1
+        var text = StringBuilder()
+        var i = start
+        while i < data.len() && data[i] != 0x0A {
+            if data[i] >= 0x80 { return None }
+            try! text.append(Byte(data[i]))
+            i += 1
+        }
+        let rule = text.build()
+        if not rule.is_empty() {
+            zone.rule = read_rule(rule)
+            if zone.rule.is_none() { return None }
+        }
+    }
+    move zone
+}

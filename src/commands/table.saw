@@ -5,6 +5,7 @@ import cat.{run_cat}
 import checksums.{run_checksum}
 import cmp.{CMP_FAILED, run_cmp}
 import cut.{run_cut}
+import date.{run_date}
 import digests.{Algorithm}
 import directories.{run_mkdir, run_pwd, run_rmdir}
 import echo.{run_echo}
@@ -31,8 +32,8 @@ public static UNKNOWN_STATUS: Int = 127
 
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
-    ["[", "basename", "cat", "clear", "cmp", "cut", "dirname", "echo", "false",
-     "head", "md5sum", "mkdir", "mv", "od", "printf", "pwd", "realpath", "rm",
+    ["[", "basename", "cat", "clear", "cmp", "cut", "date", "dirname", "echo",
+     "false", "head", "md5sum", "mkdir", "mv", "od", "printf", "pwd", "realpath", "rm",
      "rmdir", "seq", "sha1sum", "sha256sum", "sleep", "sort", "tail", "tee",
      "test", "tr", "true", "uniq", "wc", "yes"]
 }
@@ -68,6 +69,7 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "clear" -> run_clear(&args, &var streams),
         case "cmp" -> run_cmp(&args, &var streams),
         case "cut" -> run_cut(&args, &var streams),
+        case "date" -> run_date(&args, &var streams),
         case "dirname" -> run_dirname(&args, &var streams),
         case "echo" -> run_echo(&args, &var streams),
         case "false" -> run_false(&args, &var streams),

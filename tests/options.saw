@@ -40,6 +40,13 @@ func main() {
     check("ab:e", names, ["--before"], "option --before needs a value")
     check("ab:e", names, ["--all=1"], "option --all takes no value")
     check("ab:e", names, ["--all="], "option --all takes no value")
+    // A value that may be there, and then in the same argument.
+    check("ab?c", "", ["-b", "x"], "b[] | x")
+    check("ab?c", "", ["-bac", "-a"], "b[ac] a[] | ")
+    check("ab?c", "", ["-abx", "-c"], "a[] b[x] c[] | ")
+    check("ab?c", "be=b", ["--be", "x"], "b[] | x")
+    check("ab?c", "be=b", ["--be=x", "--be="], "b[x] b[] | ")
+    check("ab?", "", ["-?"], "unknown option -?")
     let wrong: Vector<String> = ["bef", "befor", "ll", "al", "all=a be", "a", "before=b be"]
     for name in wrong.iter() {
         let shown = if let end = name.index_of("=") { name.substring(0, end) } else { name }

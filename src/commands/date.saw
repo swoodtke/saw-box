@@ -1,0 +1,309 @@
+//! `date`.
+
+import std.file.{File}
+import std.path.{Path}
+import std.systemerror.{SystemError}
+import std.time.{unix_timestamp}
+import calendar.{Civil}
+import characters.{character_at}
+import input.{reason}
+import moments.{read_moment}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+import zones.{Offset, Zone}
+
+// The widest that a conversion may be made.
+static WIDEST: Int = 4096
+
+/// `date [-u] [-d WHEN | -r FILE] [-I[SPEC] | -R | +FORMAT]`: writes the time it
+/// is, or the one that `-d` tells or that a file was last written at.
+public func run_date(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var universal = false
+    var told: String? = None
+    var file: String? = None
+    var format: String? = None
+    var reader = OptionReader("ud:r:RI?", names: "utc=u universal=u date=d reference=r rfc-email=R iso-8601=I")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return date_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x75 -> { universal = true },
+            case 0x64 -> { told = option.value },
+            case 0x72 -> { file = option.value },
+            case letter -> {
+                if format.is_some() { return date_usage(&var streams) }
+                if letter == 0x52 {
+                    format = "%a, %d %b %Y %H:%M:%S %z"
+                    continue
+                }
+                guard let iso = iso_format(option.value) else {
+                    streams.complain("-I {option.value}: must be date, hours, minutes or seconds")
+                    return 1
+                }
+                format = iso
+            }
+        }
+    }
+    if told.is_some() && file.is_some() { return date_usage(&var streams) }
+    let first = reader.operands()
+    if args.len() - first > 1 { return date_usage(&var streams) }
+    if first < args.len() {
+        if not args[first].starts_with("+") {
+            // `std` can't set the clock.
+            streams.complain("{args[first]}: setting the time is not supported")
+            return 1
+        }
+        if format.is_some() { return date_usage(&var streams) }
+        format = args[first].substring(1, args[first].len())
+    }
+
+    let local = if universal { Result<Zone, String>.Ok(value: Zone.utc()) } else { Zone.local() }
+    let zone = try move local catch {
+        streams.complain(error)
+        return 1
+    }
+    var seconds = unix_timestamp() as Int
+    if let when = told {
+        guard let moment = read_moment(when, seconds, &zone) else {
+            streams.complain("{when}: not a date")
+            return 1
+        }
+        seconds = moment
+    }
+    if let path = file {
+        seconds = try written_at(path) catch {
+            streams.complain("{path}: {reason(error)}")
+            return 1
+        }
+    }
+    let text = try format_time(format ?? "%a %b %e %H:%M:%S %Z %Y", seconds, &zone) catch {
+        streams.complain(error)
+        return 1
+    }
+    try streams.out.write("{text}\n")
+    0
+}
+
+func date_usage(streams: &var Streams) -> Int {
+    streams.show_usage("date [-u] [-d WHEN | -r FILE] [-I[SPEC] | -R | +FORMAT]")
+    1
+}
+
+// When a file was last written, or the one that a link leads to.
+func written_at(path: String) -> Result<Int, SystemError> {
+    // The Mac's `canonical` takes `file/` for a path to the file, and this does not.
+    let _ = try File.metadata(Path(path))
+    (try File.metadata(try Path(path).canonical())).modified as Int
+}
+
+func iso_format(spec: String) -> String? {
+    match spec {
+        case "" -> "%F",
+        case "d" -> "%F",
+        case "date" -> "%F",
+        case "h" -> "%FT%H%:z",
+        case "hours" -> "%FT%H%:z",
+        case "m" -> "%FT%R%:z",
+        case "minutes" -> "%FT%R%:z",
+        case "s" -> "%FT%T%:z",
+        case "seconds" -> "%FT%T%:z",
+        case _ -> None
+    }
+}
+
+// How a conversion is to be filled up.
+struct Shape {
+    // `-`, `_`, `0` or `+`, or 0 for none of them.
+    flag: UInt8
+    width: Int
+    capitals: Bool
+}
+
+/// A moment, in seconds since 1970 began, written as `strftime` has it in the
+/// POSIX locale. An error is what is wrong with the format.
+public func format_time(format: String, seconds: Int, zone: &Zone) -> Result<String, String> {
+    let offset = zone.offset_at(seconds)
+    var out = StringBuilder()
+    try expand(format, &Civil.from(seconds + offset.seconds), seconds, &offset, &var out)
+    Result<String, String>.Ok(value: out.build())
+}
+
+func expand(format: String, at: &Civil, seconds: Int, offset: &Offset, out: &var StringBuilder) -> Result<Void, String> {
+    var i = 0
+    while i < format.len() {
+        let start = i
+        if format.byte_at(i) != 0x25 {
+            while i < format.len() && format.byte_at(i) != 0x25 { i += 1 }
+            try! out.append(format.substring(start, i))
+            continue
+        }
+        i += 1
+        var shape = Shape(flag: 0, width: 0, capitals: false)
+        while i < format.len() {
+            let byte = format.byte_at(i) as UInt8
+            if byte == 0x5E { shape.capitals = true } else if byte == 0x2D || byte == 0x5F || byte == 0x30 || byte == 0x2B { shape.flag = byte } else { break }
+            i += 1
+        }
+        while i < format.len() && format.byte_at(i) >= 0x30 && format.byte_at(i) <= 0x39 {
+            shape.width = shape.width * 10 + (format.byte_at(i) as Int - 0x30)
+            if shape.width > WIDEST { return Result<Void, String>.Err(error: "a field of more than {WIDEST} characters: not supported") }
+            i += 1
+        }
+        // Other digits and other eras, of which this locale has none.
+        if i + 1 < format.len() && (format.byte_at(i) == 0x45 || format.byte_at(i) == 0x4F) { i += 1 }
+        var colons = 0
+        while i < format.len() && format.byte_at(i) == 0x3A {
+            colons += 1
+            i += 1
+        }
+        if i == format.len() {
+            // One that is cut off stands for itself.
+            try! out.append(format.substring(start, i))
+            continue
+        }
+        let letter = character_at(format, i)
+        i += letter.len()
+        if letter == "z" && colons <= 2 {
+            append_offset(offset.seconds, colons, &shape, &var out)
+            continue
+        }
+        if letter == "N" { return Result<Void, String>.Err(error: "%N: parts of a second are not supported") }
+        if colons > 0 || not (try convert(letter, &at, seconds, &offset, &shape, &var out)) {
+            return Result<Void, String>.Err(error: "{format.substring(start, i)}: no such conversion")
+        }
+    }
+    return
+}
+
+// Writes what a conversion stands for. False when there is no such conversion.
+func convert(letter: String, at: &Civil, seconds: Int, offset: &Offset, given: &Shape, out: &var StringBuilder) -> Result<Bool, String> {
+    // Only a year may get a sign. Elsewhere `+` fills up with zeros, as `0` does.
+    let is_signed = given.flag != 0x2B || "CFGY".contains(letter)
+    let shape = Shape(flag: if is_signed { given.flag } else { 0x30 }, width: given.width, capitals: given.capitals)
+    let half = if at.hour % 12 == 0 { 12 } else { at.hour % 12 }
+    let day = at.day_of_year()
+    let weekday = at.weekday()
+    let (week_year, week) = at.iso_week()
+    var inner = ""
+    match letter {
+        case "%" -> { try! out.append("%") },
+        case "n" -> { try! out.append("\n") },
+        case "t" -> { try! out.append("\t") },
+        case "a" -> append_text(day_name(weekday).substring(0, 3), &shape, &var out),
+        case "A" -> append_text(day_name(weekday), &shape, &var out),
+        case "b" -> append_text(month_name(at.month).substring(0, 3), &shape, &var out),
+        case "h" -> append_text(month_name(at.month).substring(0, 3), &shape, &var out),
+        case "B" -> append_text(month_name(at.month), &shape, &var out),
+        case "p" -> append_text(if at.hour < 12 { "AM" } else { "PM" }, &shape, &var out),
+        case "P" -> append_text(if at.hour < 12 { "am" } else { "pm" }, &shape, &var out),
+        case "Z" -> append_text(offset.name, &shape, &var out),
+        case "C" -> append_number(century(at.year), 2, 0x30, &shape, &var out),
+        case "Y" -> append_number(at.year, 4, 0x30, &shape, &var out),
+        case "G" -> append_number(week_year, 4, 0x30, &shape, &var out),
+        case "y" -> append_number(in_century(at.year), 2, 0x30, &shape, &var out),
+        case "g" -> append_number(in_century(week_year), 2, 0x30, &shape, &var out),
+        case "m" -> append_number(at.month, 2, 0x30, &shape, &var out),
+        case "q" -> append_number((at.month + 2) / 3, 1, 0x30, &shape, &var out),
+        case "d" -> append_number(at.day, 2, 0x30, &shape, &var out),
+        case "e" -> append_number(at.day, 2, 0x20, &shape, &var out),
+        case "j" -> append_number(day + 1, 3, 0x30, &shape, &var out),
+        case "H" -> append_number(at.hour, 2, 0x30, &shape, &var out),
+        case "k" -> append_number(at.hour, 2, 0x20, &shape, &var out),
+        case "I" -> append_number(half, 2, 0x30, &shape, &var out),
+        case "l" -> append_number(half, 2, 0x20, &shape, &var out),
+        case "M" -> append_number(at.minute, 2, 0x30, &shape, &var out),
+        case "S" -> append_number(at.second, 2, 0x30, &shape, &var out),
+        case "s" -> append_number(seconds, 1, 0x30, &shape, &var out),
+        case "u" -> append_number(if weekday == 0 { 7 } else { weekday }, 1, 0x30, &shape, &var out),
+        case "w" -> append_number(weekday, 1, 0x30, &shape, &var out),
+        case "U" -> append_number((day + 7 - weekday) / 7, 2, 0x30, &shape, &var out),
+        case "W" -> append_number((day + 7 - (weekday + 6) % 7) / 7, 2, 0x30, &shape, &var out),
+        case "V" -> append_number(week, 2, 0x30, &shape, &var out),
+        case "F" -> {
+            // The width is that of the whole, and the year gets what is left.
+            append_number(at.year, 4, 0x30, &Shape(flag: shape.flag, width: (shape.width - 6).max(0), capitals: false), &var out)
+            try expand("-%m-%d", &at, seconds, &offset, &var out)
+        },
+        case "c" -> { inner = "%a %b %e %H:%M:%S %Y" },
+        case "D" -> { inner = "%m/%d/%y" },
+        case "x" -> { inner = "%m/%d/%y" },
+        case "r" -> { inner = "%I:%M:%S %p" },
+        case "R" -> { inner = "%H:%M" },
+        case "T" -> { inner = "%H:%M:%S" },
+        case "X" -> { inner = "%H:%M:%S" },
+        case _ -> { return Result<Bool, String>.Ok(value: false) }
+    }
+    if not inner.is_empty() {
+        var whole = StringBuilder()
+        try expand(inner, &at, seconds, &offset, &var whole)
+        append_text(whole.build(), &shape, &var out)
+    }
+    Result<Bool, String>.Ok(value: true)
+}
+
+func century(year: Int) -> Int { (year - in_century(year)) / 100 }
+
+func in_century(year: Int) -> Int { (year % 100 + 100) % 100 }
+
+func append_repeated(byte: UInt8, count: Int, out: &var StringBuilder) {
+    for _ in 0..count.max(0) { try! out.append(Byte(byte)) }
+}
+
+func append_text(text: String, shape: &Shape, out: &var StringBuilder) {
+    if shape.flag != 0x2D { append_repeated(if shape.flag == 0x30 { 0x30 } else { 0x20 }, shape.width - text.len(), &var out) }
+    try! out.append(if shape.capitals { text.to_uppercase() } else { text })
+}
+
+// Writes a number that has `usual` digits at least, filled up with `fill`, when
+// `shape` says nothing else.
+func append_number(value: Int, usual: Int, fill: UInt8, shape: &Shape, out: &var StringBuilder) {
+    let digits = if value < 0 { "{value}".substring(1, "{value}".len()) } else { "{value}" }
+    var width = if shape.width > 0 { shape.width } else { usual }
+    var sign = if value < 0 { "-" } else { "" }
+    // A year that has more digits than usual gets a sign, so that it can be told
+    // from what follows it.
+    if shape.flag == 0x2B && value >= 0 && (width > usual || digits.len() > usual) { sign = "+" }
+    if shape.flag == 0x2D { width = 0 }
+    let missing = width - digits.len() - sign.len()
+    let byte = if shape.flag == 0x5F { 0x20 } else if shape.flag == 0x30 || shape.flag == 0x2B { 0x30 } else { fill }
+    if byte == 0x20 { append_repeated(0x20, missing, &var out) }
+    try! out.append(sign)
+    if byte != 0x20 { append_repeated(0x30, missing, &var out) }
+    try! out.append(digits)
+}
+
+// Writes how far a zone is ahead: `+hhmm`, `+hh:mm`, or `+hh:mm:ss` for two colons.
+func append_offset(seconds: Int, colons: Int, shape: &Shape, out: &var StringBuilder) {
+    let ahead = seconds.abs()
+    var text = StringBuilder()
+    let plain = Shape(flag: 0, width: 0, capitals: false)
+    append_number(ahead / 3600, 2, 0x30, &plain, &var text)
+    if colons > 0 { try! text.append(":") }
+    append_number(ahead / 60 % 60, 2, 0x30, &plain, &var text)
+    if colons == 2 {
+        try! text.append(":")
+        append_number(ahead % 60, 2, 0x30, &plain, &var text)
+    }
+    let digits = text.build()
+    try! out.append(if seconds < 0 { "-" } else { "+" })
+    append_repeated(0x30, shape.width - digits.len() - 1, &var out)
+    try! out.append(digits)
+}
+
+func day_name(weekday: Int) -> String {
+    match weekday {
+        case 0 -> "Sunday", case 1 -> "Monday", case 2 -> "Tuesday", case 3 -> "Wednesday",
+        case 4 -> "Thursday", case 5 -> "Friday", case _ -> "Saturday"
+    }
+}
+
+func month_name(month: Int) -> String {
+    match month {
+        case 1 -> "January", case 2 -> "February", case 3 -> "March", case 4 -> "April",
+        case 5 -> "May", case 6 -> "June", case 7 -> "July", case 8 -> "August",
+        case 9 -> "September", case 10 -> "October", case 11 -> "November", case _ -> "December"
+    }
+}

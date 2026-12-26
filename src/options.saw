@@ -61,7 +61,8 @@ public struct OptionReader: NoCopy {
 
 extension OptionReader {
     /// A reader for the options in `letters`, where a `:` follows each letter
-    /// that takes a value. With `negative_numbers`, an argument such as `-5` or
+    /// that takes a value, and a `?` one that may have it, in its own argument
+    /// alone. With `negative_numbers`, an argument such as `-5` or
     /// `-.5` is an operand. With `after_operands`, options may stand among the
     /// operands, up to a `--`; `operands_in` then says what the operands are.
     ///
@@ -98,7 +99,13 @@ extension OptionReader {
             return OptionError.Unknown(option: word.scalar(at: self.offset).to_string())
         }
         self.offset += 1
-        if place + 1 >= self.letters.len() || self.letters.byte_at(place + 1) != 0x3A {
+        let mark = if place + 1 < self.letters.len() { self.letters.byte_at(place + 1) as UInt8 } else { 0 }
+        if mark == 0x3F {
+            let rest = word.substring(self.offset, word.len())
+            self.advance()
+            return FoundOption(letter: letter, value: rest)
+        }
+        if mark != 0x3A {
             if self.offset == word.len() { self.advance() }
             return FoundOption(letter: letter, value: "")
         }
@@ -123,6 +130,9 @@ extension OptionReader {
         }
         let letter = self.names.byte_at(place + name.len() + 1)
         self.index += 1
+        if self.letters.contains("{name_of(letter)}?") {
+            return FoundOption(letter: letter, value: if end < word.len() { word.substring(end + 1, word.len()) } else { "" })
+        }
         let takes_value = self.place_of(letter).is_some() && self.letters.contains("{name_of(letter)}:")
         if not takes_value {
             if end < word.len() { return OptionError.NeedlessValue(option: word.substring(1, end)) }
@@ -151,7 +161,7 @@ extension OptionReader {
     }
 
     func place_of(&self, letter: Byte) -> Int? {
-        if letter == 0x3A { return None }
+        if letter == 0x3A || letter == 0x3F { return None }
         self.letters.index_of(letter as UInt8)
     }
 }

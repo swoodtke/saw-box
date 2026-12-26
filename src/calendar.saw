@@ -1,0 +1,76 @@
+//! Days and dates by the Gregorian calendar, before its time and after.
+
+/// The seconds of a day.
+public static DAY: Int = 86_400
+
+/// A date and a time of day.
+public struct Civil {
+    year: Int
+    /// 1 to 12.
+    month: Int
+    /// 1 to 31.
+    day: Int
+    hour: Int
+    minute: Int
+    second: Int
+}
+
+extension Civil {
+    /// The date and time so many seconds after 1970 began.
+    public static func from(seconds: Int) -> Civil {
+        let (days, rest) = divide(seconds, DAY)
+        // Years that begin in March have their leap day at the end, and 400 of
+        // them always have the same number of days.
+        let (era, in_era) = divide(days + 719_468, 146_097)
+        let year = (in_era - in_era / 1460 + in_era / 36_524 - in_era / 146_096) / 365
+        let in_year = in_era - (365 * year + year / 4 - year / 100)
+        let month = (5 * in_year + 2) / 153
+        Civil(year: year + era * 400 + (if month >= 10 { 1 } else { 0 }), month: if month < 10 { month + 3 } else { month - 9 },
+              day: in_year - (153 * month + 2) / 5 + 1, hour: rest / 3600, minute: rest / 60 % 60, second: rest % 60)
+    }
+
+    /// The seconds since 1970 began. A month past the twelfth is one of a later
+    /// year, and a day past the last one a day of a later month.
+    public func seconds(&self) -> Int {
+        let (years, month) = divide(self.month - 1, 12)
+        (days_before(self.year + years, month + 1) + self.day - 1) * DAY + self.hour * 3600 + self.minute * 60 + self.second
+    }
+
+    /// 0 for a Sunday, to 6.
+    public func weekday(&self) -> Int {
+        let (_, day) = divide(days_before(self.year, self.month) + self.day - 1 + 4, 7)
+        day
+    }
+
+    /// How many days of the year come before this one.
+    public func day_of_year(&self) -> Int {
+        days_before(self.year, self.month) - days_before(self.year, 1) + self.day - 1
+    }
+
+    /// The year and the number of the week by ISO 8601: a week begins on Monday,
+    /// and belongs to the year that has its Thursday.
+    public func iso_week(&self) -> (Int, Int) {
+        let monday = (self.weekday() + 6) % 7
+        let thursday = Civil.from(((days_before(self.year, self.month) + self.day - 1) - monday + 3) * DAY)
+        (thursday.year, thursday.day_of_year() / 7 + 1)
+    }
+}
+
+/// How many days are between 1970 and the first of a month.
+public func days_before(year: Int, month: Int) -> Int {
+    let shifted = if month <= 2 { year - 1 } else { year }
+    let (era, in_era) = divide(shifted, 400)
+    let in_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5
+    era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + in_year - 719_468
+}
+
+/// How many days a month has.
+public func days_in(year: Int, month: Int) -> Int {
+    if month == 12 { 31 } else { days_before(year, month + 1) - days_before(year, month) }
+}
+
+/// The quotient and the rest, which is never negative.
+public func divide(value: Int, by: Int) -> (Int, Int) {
+    let rest = (value % by + by) % by
+    ((value - rest) / by, rest)
+}
