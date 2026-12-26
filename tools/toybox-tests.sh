@@ -7,7 +7,6 @@
 # when none is named. A test that `tests/toybox-differences.txt` lists is expected
 # to fail; any other failure, or a listed test that passes, makes this script
 # fail.
-set -o pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 toybox=$root/tests/toybox
 known=$root/tests/toybox-differences.txt

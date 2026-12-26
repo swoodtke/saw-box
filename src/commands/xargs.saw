@@ -1,0 +1,435 @@
+//! `xargs`.
+
+import std.data.{Data}
+import std.env.{Env}
+import std.process.{Child, Command, ExitStatus}
+import std.systemerror.{SystemError, SystemErrorKind}
+import arguments.{read_count}
+import escapes.{EscapeStyle, read_escape}
+import input.{reason, title}
+import lines.{Lines}
+import options.{OptionReader, name_of}
+import splitting.{Ending, Parting, Splitter}
+import streams.{OutputError, Streams}
+
+// The most bytes that a command and its arguments have, with a NUL after each:
+// what every system takes beside an environment, and as much as Linux's.
+static LONGEST: Int = 1 << 17
+
+// What a run of a command that failed makes of the status.
+static SOME_FAILED: Int = 123
+static SAID_STOP: Int = 124
+static KILLED: Int = 125
+static NOT_RUN: Int = 126
+static NOT_FOUND: Int = 127
+
+struct Request: NoCopy {
+    // The command, and the arguments it has before any that are read.
+    command: Vector<String>
+    // What `-I` has replaced, the string that ends the input, and how many
+    // arguments or lines go into one run.
+    replaced: String?
+    end: String?
+    most: Int?
+    lines: Int?
+    size: Int
+    is_exact: Bool
+    asks: Bool
+    tells: Bool
+    // Whether it runs at all without an argument.
+    runs_empty: Bool
+    at_once: Int
+    // Whether standard input is left to the commands, since `-a` has another.
+    lends_input: Bool
+}
+
+// The runs that go on, and what came of those that ended.
+struct Runs: NoCopy {
+    going: Vector<Child>
+    status: Int
+    // Whether no more are to start.
+    is_over: Bool
+    answers: Lines?
+}
+
+/// `xargs [-prtx] [-0 | -d C | -E END] [-I TEXT | -L N | -n N] [-s N] [-P N]
+/// [-a FILE] [COMMAND [ARG...]]`: runs a command with arguments that it reads, as
+/// many at a time as there may be.
+public func run_xargs(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var parting = Parting.Blanks
+    var is_plain = false
+    var file = "-"
+    var request = Request(command: [], replaced: None, end: None, most: None, lines: None, size: LONGEST, is_exact: false, asks: false,
+                          tells: false, runs_empty: true, at_once: 1, lends_input: false)
+    var reader = OptionReader("0a:d:E:I:L:n:P:prs:tx", names: "null=0 arg-file=a delimiter=d max-lines=L max-args=n max-procs=P interactive=p no-run-if-empty=r max-chars=s verbose=t exit=x")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return xargs_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x30 -> {
+                is_plain = true
+                parting = Parting.Byte(byte: 0)
+            },
+            case 0x64 -> {
+                guard let byte = read_delimiter(option.value) else {
+                    streams.complain("-d {option.value}: must be one character of ASCII, or an escape")
+                    return 1
+                }
+                is_plain = true
+                parting = Parting.Byte(byte: byte)
+            },
+            case 0x61 -> {
+                file = option.value
+                request.lends_input = option.value != "-"
+            },
+            case 0x45 -> { request.end = if option.value.is_empty() { None } else { option.value } },
+            case 0x49 -> {
+                if option.value.is_empty() {
+                    streams.complain("-I needs a text to replace")
+                    return 1
+                }
+                request.replaced = option.value
+            },
+            case 0x70 -> { request.asks = true },
+            case 0x72 -> { request.runs_empty = false },
+            case 0x74 -> { request.tells = true },
+            case 0x78 -> { request.is_exact = true },
+            case letter -> {
+                let count = read_count(option.value) ?? -1
+                if count < 0 || (count == 0 && letter != 0x50) {
+                    streams.complain("-{name_of(option.letter)} {option.value}: not a number above 0")
+                    return 1
+                }
+                match letter {
+                    case 0x4C -> { request.lines = count },
+                    case 0x6E -> { request.most = count },
+                    case 0x73 -> { request.size = count.min(LONGEST) },
+                    case _ -> { request.at_once = if count == 0 { Int.max } else { count } }
+                }
+            }
+        }
+    }
+    if request.end.is_some() && is_plain {
+        streams.complain("-E can't go with -0 or -d")
+        return 1
+    }
+    if request.most.is_some() && request.lines.is_some() {
+        streams.complain("-L and -n exclude each other")
+        return 1
+    }
+    if request.replaced.is_some() {
+        // Each run has one argument, so that is all the others may ask for.
+        if (request.most ?? 1) != 1 || (request.lines ?? 1) != 1 {
+            streams.complain("-I takes one argument at a time")
+            return 1
+        }
+        if not is_plain { parting = Parting.Lines }
+        request.runs_empty = false
+    }
+    for i in reader.operands()..args.len() { try! request.command.push(args[i]) }
+    if request.command.is_empty() { try! request.command.push("echo") }
+
+    var runs = Runs(going: [], status: 0, is_over: false, answers: None)
+    if request.replaced.is_none() && size_of(&request.command) > request.size {
+        streams.complain("the command alone is longer than {request.size} bytes")
+        return 1
+    }
+    if let problem = feed(parting, file, &request, &var runs, &var streams) {
+        streams.complain(problem)
+        runs.status = 1
+    }
+    while not runs.going.is_empty() { wait_for_one(&request, &var runs, &var streams) }
+    runs.status
+}
+
+func xargs_usage(streams: &var Streams) -> Int {
+    streams.show_usage("xargs [-prtx] [-0 | -d C | -E END] [-I TEXT | -L N | -n N] [-s N] [-P N] [-a FILE] [COMMAND [ARG...]]")
+    1
+}
+
+func read_delimiter(text: String) -> UInt8? {
+    if text.len() == 1 { return text.byte_at(0) as UInt8 }
+    if text.len() < 2 || text.byte_at(0) != 0x5C { return None }
+    match read_escape(&text, 0, EscapeStyle.Format) {
+        case Byte(value, next) -> if next == text.len() { value } else { None },
+        case _ -> None
+    }
+}
+
+// Reads the input to its end, or to where nothing more is to run, and starts a
+// run whenever there is enough for one. Returns what went wrong, if it was not a
+// command.
+func feed(parting: Parting, file: String, request: &Request, runs: &var Runs, streams: &var Streams) -> String? {
+    let opened = streams.open(file)
+    guard var input = move opened else {
+        runs.status = 1
+        return None
+    }
+    var splitter = Splitter(parting)
+    var words: Vector<String> = []
+    let base = size_of(&request.command)
+    var size = base
+    var lines = 0
+    var has_run = false
+    var is_last = false
+    while not is_last && not runs.is_over {
+        let piece = try input.read() catch { return "{title(file)}: {reason(error)}" }
+        is_last = piece.is_empty()
+        // The end of the input ends an argument as a byte may.
+        for i in 0..piece.len().max(1) {
+            let ending = try (if is_last { splitter.finish() } else { splitter.take(piece[i]) }) catch { return error }
+            if ending == Ending.Nothing { continue }
+            let word = try splitter.taken().to_string() catch { return "an argument that is not UTF-8 text: not supported" }
+            if word.contains("\0") { return "an argument with a NUL in it can't be handed on" }
+            if let end = request.end && end == word {
+                is_last = true
+                break
+            }
+            if let replaced = request.replaced {
+                let command = filled(&request.command, replaced, word)
+                if size_of(&command) > request.size { return "an argument makes a command longer than {request.size} bytes" }
+                let _ = start(&command, false, &request, &var runs, &var streams)
+                if runs.is_over { return None }
+                continue
+            }
+            let more = word.len() + 1
+            let never_fits = base + more > request.size
+            if size + more > request.size {
+                if request.is_exact && not words.is_empty() && (request.most ?? request.lines).is_some() {
+                    return "the arguments of one run make a command longer than {request.size} bytes"
+                }
+                if not words.is_empty() {
+                    run_with(&var words, &request, &var runs, &var streams)
+                    if runs.is_over { return None }
+                }
+                if never_fits { return "an argument makes a command longer than {request.size} bytes" }
+                size = base
+                lines = 0
+            }
+            try! words.push(word)
+            size += more
+            let is_line = ending == Ending.ArgumentAndLine
+            if is_line { lines += 1 }
+            if words.len() == (request.most ?? 0) || (is_line && lines == (request.lines ?? 0)) {
+                run_with(&var words, &request, &var runs, &var streams)
+                has_run = true
+                if runs.is_over { return None }
+                size = base
+                lines = 0
+            }
+        }
+    }
+    if not words.is_empty() || (not has_run && request.runs_empty) { run_with(&var words, &request, &var runs, &var streams) }
+    None
+}
+
+// How many bytes a command takes, with a NUL after each part of it.
+func size_of(command: &Vector<String>) -> Int {
+    var size = 0
+    for part in command.iter() { size += part.len() + 1 }
+    size
+}
+
+// The command with `word` for every `replaced` in its arguments.
+func filled(command: &Vector<String>, replaced: String, word: String) -> Vector<String> {
+    var made: Vector<String> = [command[0]]
+    for i in 1..command.len() { try! made.push(command[i].replace(replaced, word)) }
+    move made
+}
+
+// Starts a run with the arguments gathered, and leaves none of them.
+func run_with(words: &var Vector<String>, request: &Request, runs: &var Runs, streams: &var Streams) {
+    run_part(&words, 0, words.len(), &request, &var runs, &var streams)
+    words.clear()
+}
+
+// Starts a run with some of `words`. How long a command may be depends on the
+// system, on the environment and on how many arguments there are, so when it is
+// too long it goes in two halves.
+func run_part(words: &Vector<String>, from: Int, end: Int, request: &Request, runs: &var Runs, streams: &var Streams) {
+    var command: Vector<String> = []
+    for part in request.command.iter() { try! command.push(part) }
+    for i in from..end { try! command.push(words[i]) }
+    let can_part = end - from > 1 && not request.is_exact
+    if start(&command, can_part, &request, &var runs, &var streams) { return }
+    let middle = (from + end) / 2
+    run_part(&words, from, middle, &request, &var runs, &var streams)
+    if not runs.is_over { run_part(&words, middle, end, &request, &var runs, &var streams) }
+}
+
+// Starts a command. False when it is too long for the system and `can_part` says
+// that it need not be whole.
+func start(command: &Vector<String>, can_part: Bool, request: &Request, runs: &var Runs, streams: &var Streams) -> Bool {
+    if request.asks && not can_ask(&var runs, &var streams) { return true }
+    if request.tells || request.asks {
+        let _ = streams.err.write("{shown(&command)}{if request.asks { "?..." } else { "\n" }}")
+        let _ = streams.err.flush()
+    }
+    if request.asks && not is_agreed(&var runs, &var streams) { return true }
+    while runs.going.len() >= request.at_once { wait_for_one(&request, &var runs, &var streams) }
+    if runs.is_over { return true }
+    while {
+        let started = launch(&command, &request)
+        match move started {
+            case Ok(child) -> {
+                try! runs.going.push(move child)
+                break
+            },
+            case Err(error) -> {
+                if is_too_long(error) && can_part { return false }
+                // There may be room for one more once another has ended.
+                let is_full = error.kind() == SystemErrorKind.WouldBlock || error.kind() == SystemErrorKind.ResourcesExhausted
+                if is_full && not runs.going.is_empty() {
+                    wait_for_one(&request, &var runs, &var streams)
+                    if runs.is_over { return true }
+                    continue
+                }
+                streams.complain("{command[0]}: {reason(error)}")
+                runs.status = if error.kind() == SystemErrorKind.NotFound { NOT_FOUND } else { NOT_RUN }
+                runs.is_over = true
+                return true
+            }
+        }
+    }
+    // Nothing to do meanwhile when only one may run.
+    if request.at_once == 1 { wait_for_one(&request, &var runs, &var streams) }
+    true
+}
+
+// Starts a command, or the shell with it when it is a script that doesn't say
+// what is to run it.
+func launch(command: &Vector<String>, request: &Request) -> Result<Child, SystemError> {
+    let name = command[0]
+    let started = spawn(name, None, &command, &request)
+    match move started {
+        case Ok(child) -> { return move child },
+        case Err(error) -> {
+            if error.kind() != SystemErrorKind.NotExecutable { return error }
+            if name.contains("/") { return spawn("/bin/sh", name, &command, &request) }
+            // The shell needs the path of it, which is the first on `PATH` that the
+            // system says the same of: it could start none before that.
+            let path = (try? Env.get("PATH")) ?? ""
+            let places = try! path.split(":")
+            for place in places.iter() {
+                let candidate = if place.is_empty() { "./{name}" } else { "{place}/{name}" }
+                let again = spawn(candidate, None, &command, &request)
+                match move again {
+                    case Ok(child) -> { return move child },
+                    case Err(other) -> {
+                        if other.kind() == SystemErrorKind.NotExecutable { return spawn("/bin/sh", candidate, &command, &request) }
+                    }
+                }
+            }
+            return error
+        }
+    }
+}
+
+// Starts `program` with `script`, if there is one, and the command's arguments.
+func spawn(program: String, script: String?, command: &Vector<String>, request: &Request) -> Result<Child, SystemError> {
+    var process = Command(program: program)
+    if let path = script { try! process.arg(path) }
+    for i in 1..command.len() { try! process.arg(command[i]) }
+    // The input is `xargs`'s own, and a command that read it would take what is
+    // to be an argument.
+    if not request.lends_input { process.discard_stdin() }
+    process.spawn()
+}
+
+// Whether a command has more arguments than the system takes. Its number is the
+// same everywhere.
+func is_too_long(error: SystemError) -> Bool { error.kind() == SystemErrorKind.Unknown && error.code() == 7 }
+
+// Waits until one of the runs that go on has ended, and takes in how it did.
+func wait_for_one(request: &Request, runs: &var Runs, streams: &var Streams) {
+    var i = 0
+    while {
+        // `std` can't wait for whichever ends first, so each is asked in turn, and
+        // only the first of them is waited for a little.
+        let limit = Duration.ms(if runs.going.len() == 1 { 60_000 } else if i == 0 { 5 } else { 0 })
+        var ended: ExitStatus? = None
+        match runs.going[i].wait(timeout: limit) {
+            case Ok(Value(status)) -> { ended = status },
+            case Ok(TimedOut) -> {},
+            case Err(error) -> {
+                streams.complain("{request.command[0]}: {reason(error)}")
+                ended = ExitStatus.Exited(code: 1)
+            }
+        }
+        if let status = ended {
+            let _ = runs.going.remove(i)
+            take_in(status, request.command[0], &var runs, &var streams)
+            return
+        }
+        i = (i + 1) % runs.going.len()
+    }
+}
+
+func take_in(status: ExitStatus, name: String, runs: &var Runs, streams: &var Streams) {
+    match status {
+        case Exited(code) -> {
+            if code == 0 { return }
+            if code != 255 {
+                if runs.status == 0 { runs.status = SOME_FAILED }
+                return
+            }
+            streams.complain("{name}: exited with status 255; aborting")
+            runs.status = SAID_STOP
+        },
+        case Signaled(number) -> {
+            streams.complain("{name}: terminated by signal {number}")
+            runs.status = KILLED
+        }
+    }
+    runs.is_over = true
+}
+
+// Whether there is a terminal to answer from, since standard input has the
+// arguments. Without one nothing more is to run.
+func can_ask(runs: &var Runs, streams: &var Streams) -> Bool {
+    if runs.answers.is_some() { return true }
+    let opened = streams.open("/dev/tty", quiet: true)
+    guard let input = move opened else {
+        streams.complain("-p: there is no terminal to ask at")
+        runs.status = 1
+        runs.is_over = true
+        return false
+    }
+    runs.answers = Lines(move input)
+    true
+}
+
+func is_agreed(runs: &var Runs, streams: &var Streams) -> Bool {
+    var answer: Data? = None
+    if &var lines = runs.answers {
+        answer = try lines.next(&var streams.out) catch {
+            streams.complain("/dev/tty: {reason(error)}")
+            None
+        }
+    }
+    guard let line = answer else { return false }
+    line.len() > 0 && (line[0] | 0x20) == 0x79
+}
+
+// The command as a shell would take it.
+func shown(command: &Vector<String>) -> String {
+    var line = StringBuilder()
+    for i in 0..command.len() {
+        if i > 0 { try! line.append(" ") }
+        try! line.append(quoted(command[i]))
+    }
+    line.build()
+}
+
+func quoted(text: String) -> String {
+    var is_safe = not text.is_empty()
+    for byte in text.bytes() {
+        let small = byte as UInt8 | 0x20
+        let is_letter = (small >= 0x61 && small <= 0x7A) || (byte >= 0x30 && byte <= 0x39) || byte >= 0x80
+        if not is_letter && not "%+,-./:=@_".index_of(byte as UInt8).is_some() { is_safe = false }
+    }
+    if is_safe { text } else { "'{text.replace("'", "'\\''")}'" }
+}

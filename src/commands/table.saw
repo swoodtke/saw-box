@@ -26,6 +26,7 @@ import test.{run_bracket, run_test}
 import tr.{run_tr}
 import uniq.{run_uniq}
 import wc.{run_wc}
+import xargs.{run_xargs}
 
 /// The status of a command that is not there, as a shell gives it.
 public static UNKNOWN_STATUS: Int = 127
@@ -35,7 +36,7 @@ public func command_names() -> Vector<String> {
     ["[", "basename", "cat", "clear", "cmp", "cut", "date", "dirname", "echo",
      "false", "head", "md5sum", "mkdir", "mv", "od", "printf", "pwd", "realpath", "rm",
      "rmdir", "seq", "sha1sum", "sha256sum", "sleep", "sort", "tail", "tee",
-     "test", "tr", "true", "uniq", "wc", "yes"]
+     "test", "tr", "true", "uniq", "wc", "xargs", "yes"]
 }
 
 /// Whether there is a command called `name`.
@@ -95,6 +96,7 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "true" -> run_true(&args, &var streams),
         case "uniq" -> run_uniq(&args, &var streams),
         case "wc" -> run_wc(&args, &var streams),
+        case "xargs" -> run_xargs(&args, &var streams),
         case "yes" -> run_yes(&args, &var streams),
         case _ -> {
             streams.complain("no such command")

@@ -113,11 +113,13 @@ public func reason(error: SystemError) -> String {
         case DirectoryNotEmpty -> "Directory not empty",
         case DifferentFileSystem -> "Invalid cross-device link",
         case ReadOnlyFileSystem -> "Read-only file system",
+        case NotExecutable -> "Exec format error",
         case StorageFull -> "No space left on device",
         case FileTooLarge -> "File too large",
-        // `std` has no kind for these. Linux has the first number of each two, and
-        // the Mac the other.
+        // `std` has no kind for these. The first number is the same everywhere. Of
+        // each two after it Linux has the first, and the Mac the other.
         case Unknown -> match error.code() {
+            case 7 -> "Argument list too long",
             case 36 -> "File name too long",
             case 63 -> "File name too long",
             case 40 -> "Too many levels of symbolic links",

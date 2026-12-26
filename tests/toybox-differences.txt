@@ -38,3 +38,5 @@ date %2N	`std` gives a file's time in whole seconds, so parts of one are refused
 date %8N	`std` gives a file's time in whole seconds, so parts of one are refused.
 date %9N	`std` gives a file's time in whole seconds, so parts of one are refused.
 date -In	`std` gives a file's time in whole seconds, so parts of one are refused.
+xargs -t	It writes a blank at the end of the line. POSIX wants the command as it will run.
+xargs --process-slot-var	It is GNU's own, and refused.

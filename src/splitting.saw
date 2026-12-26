@@ -1,0 +1,107 @@
+//! How `xargs` takes its input apart.
+
+import std.data.{Data}
+
+/// How arguments are parted.
+public enum Parting {
+    /// By blanks and newlines, with quotes and backslashes that keep them.
+    case Blanks,
+    /// By newlines alone, with the same quotes, and without the blanks that a
+    /// line begins with.
+    case Lines,
+    /// By one byte, where no other has a meaning.
+    case Byte(byte: UInt8)
+}
+
+/// What a byte of the input brought to its end.
+public enum Ending {
+    /// Nothing.
+    case Nothing,
+    /// An argument, which `taken` has.
+    case Argument,
+    /// An argument, and the line it is in. A line that ends with a blank ends
+    /// none: it goes on in the next one that has an argument.
+    case ArgumentAndLine
+}
+
+/// Takes input apart, a byte at a time.
+public struct Splitter: NoCopy {
+    private parting: Parting
+    // What there is of an argument, and whether one has begun: it may be empty.
+    private text: Data
+    private has_begun: Bool
+    // The quote that is open, or 0.
+    private quote: UInt8
+    private is_escaped: Bool
+}
+
+extension Splitter {
+    /// One at the beginning of its input.
+    public init(parting: Parting) -> Splitter {
+        Splitter(parting: parting, text: Data(), has_begun: false, quote: 0, is_escaped: false)
+    }
+
+    /// Takes the next byte. An error is what is wrong with the input.
+    public func take(&var self, byte: UInt8) -> Result<Ending, String> {
+        var is_line = false
+        match self.parting {
+            case Byte(end) -> {
+                if byte == end { return .Ok(value: Ending.ArgumentAndLine) }
+                self.add(byte)
+                return .Ok(value: Ending.Nothing)
+            },
+            case Lines -> { is_line = true },
+            case Blanks -> {}
+        }
+        if self.is_escaped {
+            self.is_escaped = false
+            self.add(byte)
+            return .Ok(value: Ending.Nothing)
+        }
+        if self.quote != 0 {
+            if byte == 0x0A { return .Err(error: "a quote has no end in its line") }
+            if byte == self.quote { self.quote = 0 } else { self.add(byte) }
+            return .Ok(value: Ending.Nothing)
+        }
+        match byte {
+            case 0x0A -> { return .Ok(value: if self.has_begun { Ending.ArgumentAndLine } else { Ending.Nothing }) },
+            case 0x5C -> { self.is_escaped = true },
+            case 0x22 -> self.open(byte),
+            case 0x27 -> self.open(byte),
+            case _ -> {
+                if byte != 0x20 && byte != 0x09 {
+                    self.add(byte)
+                } else if is_line {
+                    if self.has_begun { self.add(byte) }
+                } else if self.has_begun {
+                    return .Ok(value: Ending.Argument)
+                }
+            }
+        }
+        .Ok(value: Ending.Nothing)
+    }
+
+    /// Ends the input, whether its last line has an end or not.
+    public func finish(&var self) -> Result<Ending, String> {
+        if self.quote != 0 { return .Err(error: "a quote has no end") }
+        .Ok(value: if self.has_begun { Ending.ArgumentAndLine } else { Ending.Nothing })
+    }
+
+    /// The argument that has just ended.
+    public func taken(&var self) -> Data {
+        let text = self.text
+        self.text = Data()
+        self.has_begun = false
+        text
+    }
+
+    func add(&var self, byte: UInt8) {
+        try! self.text.push(byte)
+        self.has_begun = true
+    }
+
+    func open(&var self, byte: UInt8) {
+        self.quote = byte
+        self.has_begun = true
+    }
+}
