@@ -344,7 +344,7 @@ func follow(files: &var Vector<Followed>, request: &Request, titled: Bool, last_
             let i = (begin + turn) % files.len()
             let operand = files[i].operand
             let found = try read_more(&var files[i], &var streams) catch {
-                streams.complain("{title(operand)}: {reason(error)}")
+                complain_of_end(&var files[i].cut, title(operand), reason(error), &var streams)
                 files[i].input = None
                 None
             }
