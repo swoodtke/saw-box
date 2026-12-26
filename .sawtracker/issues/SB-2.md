@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":20,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798259158"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":10,"sequence":21,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798259383"}
 ---
 
 
@@ -83,4 +83,13 @@ Requested test re-run for SB-2.p1 (revision 2)
 
 <!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798259158","id":"c8"} -->
 Tests passed for SB-2.p1 (revision 2)
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":554,"created":"1798259383","id":"c9"} -->
+Approved patch SB-2.p1 (revision 2)
+
+**Approved.** r2 is r1 with the toolchain mended as I asked: its real path in `tools/env.sh` and `tools/toolchain.sh`, and a new place for the shared ones.
+
+- Three checkouts over one new toolchain, each removed before the next, all build and pass here (`share.py`), and the server passed r2 twice, in two worktrees.
+- The vendored files are those of r1, toybox 0.8.15 byte for byte.
+- The old `~/.cache/sawbox/toolchain` on the server is of no use now, about half a gigabyte (545 MB here); whoever may can remove it.
 
