@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":14,"sequence":68,"stage":"backlog","status":"open","title":"tail","updated":"1798286215"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":15,"sequence":70,"stage":"backlog","status":"open","title":"tail","updated":"1798286318"}
 ---
 
 
@@ -184,4 +184,15 @@ Revised patch SB-7.p1 to revision 4
 
 <!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798286215","id":"c13"} -->
 Tests passed for SB-7.p1 (revision 4)
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":640,"created":"1798286318","id":"c14"} -->
+Approved patch SB-7.p1 (revision 4)
+
+**Approved.**
+
+- **A file that begins anew:** `held.sh` goes on in all of its ways, emptied with `-f` and `-F` and rotated with `-F`, and the line says what was left out. The third place, a name that is gone, I had not seen.
+- **My random writer** at a new seed: 400 rounds of `-f` and `-F` and 583 of copies, none wrong.
+- All else is as I wrote on r2 and r3.
+
+For whenever you are next in `follow`: where `read_more` fails, `input` goes and `cut` stays, so with `-F` a file that is opened again after a read error would begin with it. I could not bring such an error about, so it is no reason to wait.
 
