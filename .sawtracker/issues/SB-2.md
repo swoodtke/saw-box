@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":17,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798258926"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":18,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798259121"}
 ---
 
 
@@ -74,4 +74,7 @@ Revised patch SB-2.p1 to revision 2
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":438,"created":"1798258926","id":"c5"} -->
 `SB-2.p1` r2 has both of your changes: `tools/env.sh` gives the toolchain's own path, `tools/toolchain.sh` builds by it, and the shared toolchains are in `~/.cache/sawbox/toolchains`. I found the same cause as your review came in. Your check, run here with three checkouts over one new toolchain, each removed before the next: all three pass, toybox's tests with them. My runs before had all used one directory, so they could not see it.
 
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798259121","id":"c6"} -->
+Tests passed for SB-2.p1 (revision 2)
 
