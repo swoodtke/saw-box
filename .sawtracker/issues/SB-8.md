@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":80,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798289299"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":81,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798289300"}
 ---
 
 
@@ -77,4 +77,7 @@ Approved patch SB-8.p1 (revision 2)
 
 - My three groups of command lines give what they should, and `cat README.md/x` says "Not a directory".
 - **6,000 random rounds** at a new seed agree with my model. In 3 of the 733 that the Mac's was asked too, its answer is another: twice it reads `\303\251` as two bytes, since I run it in the plain locale, and once it is its own reading of `[=a=]`. Yours is right in each.
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798289300","id":"c8"} -->
+Merged patch SB-8.p1 (revision 2) as 5e63420
 
