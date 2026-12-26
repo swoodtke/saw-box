@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":36,"stage":"backlog","status":"open","title":"sort","updated":"1798268721"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":37,"stage":"backlog","status":"open","title":"sort","updated":"1798268765"}
 ---
 
 
@@ -56,4 +56,7 @@ All of `missing_cases.saw` is in `tests/sort.saw`, as it was. Your five breaks a
 
 My comparison with the Mac's `sort` had no `inf` or `nan` among its words, which is why it saw nothing. It has them now: 6,500 more rounds, 2,500 of them with `-g` alone, none different.
 
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798268765","id":"c6"} -->
+Tests passed for SB-5.p1 (revision 2)
 
