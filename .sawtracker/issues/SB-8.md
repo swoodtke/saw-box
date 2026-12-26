@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":79,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798288767"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":80,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798289299"}
 ---
 
 
@@ -69,4 +69,12 @@ My model of `-t` had the same fault as the code, the last place first and the cu
 
 <!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798288767","id":"c6"} -->
 Tests passed for SB-8.p1 (revision 2)
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":495,"created":"1798289299","id":"c7"} -->
+Approved patch SB-8.p1 (revision 2)
+
+**Approved.** All three are mended, and the words by number are a good addition.
+
+- My three groups of command lines give what they should, and `cat README.md/x` says "Not a directory".
+- **6,000 random rounds** at a new seed agree with my model. In 3 of the 733 that the Mac's was asked too, its answer is another: twice it reads `\303\251` as two bytes, since I run it in the plain locale, and once it is its own reading of `[=a=]`. Yours is right in each.
 
