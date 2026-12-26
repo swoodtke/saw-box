@@ -110,6 +110,10 @@ func floats() {
     check("printf", ["%g", "1.5x"], "1.5", complaint: "printf: 1.5x: not a number\n", status: 1)
     check("printf", ["%g", "2e"], "2", complaint: "printf: 2e: not a number\n", status: 1)
     check("printf", ["%g", "x"], "0", complaint: "printf: x: not a number\n", status: 1)
+    check("printf", ["%f", "-infx"], "-inf", complaint: "printf: -infx: not a number\n", status: 1)
+    check("printf", ["%f", "INFINIT"], "inf", complaint: "printf: INFINIT: not a number\n", status: 1)
+    check("printf", ["%f", "Nan1"], "nan", complaint: "printf: Nan1: not a number\n", status: 1)
+    check("printf", ["%f", "in"], "0.000000", complaint: "printf: in: not a number\n", status: 1)
     check("printf", ["%g", "1e400"], "inf", complaint: "printf: 1e400: number out of range\n", status: 1)
 }
 

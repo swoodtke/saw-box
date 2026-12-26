@@ -1,0 +1,254 @@
+//! The orders `sort` can put texts in. Each function compares two parts of the
+//! same bytes, given as where they begin and end, and returns a number below 0,
+//! 0 or above 0.
+
+import arguments.{read_float}
+
+/// What a text is compared as.
+public enum Kind {
+    /// Bytes.
+    case Text,
+    /// `-n`: a decimal number of any length.
+    case Number,
+    /// `-g`: a floating-point number.
+    case General,
+    /// `-h`: a number with a suffix, such as `2K` or `1G`.
+    case Human,
+    /// `-M`: the English name of a month.
+    case Month,
+    /// `-V`: text in which each run of digits is a number, first without file
+    /// endings such as `.tar.gz`, so that `a-1.2.tar` comes before `a-1.2.1.tar`.
+    case Version
+}
+
+@synthesize
+extension Kind: Equatable {}
+
+/// Compares byte by byte, and a text comes before one that goes on after it.
+public func compare_plain(bytes: &[UInt8], a: (Int, Int), b: (Int, Int)) -> Int {
+    let (a_start, a_end) = a
+    let (b_start, b_end) = b
+    let common = (a_end - a_start).min(b_end - b_start)
+    for i in 0..common {
+        let first = bytes[a_start + i]
+        let second = bytes[b_start + i]
+        if first != second { return first as Int - second as Int }
+    }
+    (a_end - a_start) - (b_end - b_start)
+}
+
+/// Compares only what counts: with `dictionary` letters, digits and blanks, with
+/// `printable` what can be seen, and with `fold` small letters as capitals.
+public func compare_text(bytes: &[UInt8], a: (Int, Int), b: (Int, Int), dictionary: Bool, printable: Bool,
+                         fold: Bool) -> Int {
+    let (a_start, a_end) = a
+    let (b_start, b_end) = b
+    var i = a_start
+    var j = b_start
+    while {
+        while i < a_end && not counts(bytes[i], dictionary, printable) { i += 1 }
+        while j < b_end && not counts(bytes[j], dictionary, printable) { j += 1 }
+        if i == a_end || j == b_end { return (if i < a_end { 1 } else { 0 }) - (if j < b_end { 1 } else { 0 }) }
+        let first = if fold { capital(bytes[i]) } else { bytes[i] }
+        let second = if fold { capital(bytes[j]) } else { bytes[j] }
+        if first != second { return first as Int - second as Int }
+        i += 1
+        j += 1
+    }
+}
+
+func counts(byte: UInt8, dictionary: Bool, printable: Bool) -> Bool {
+    if byte >= 0x80 { return true }
+    if printable && (byte < 0x20 || byte == 0x7F) { return false }
+    if not dictionary { return true }
+    byte == 0x20 || byte == 0x09 || is_digit(byte) || is_letter(byte)
+}
+
+func capital(byte: UInt8) -> UInt8 { if byte >= 0x61 && byte <= 0x7A { byte - 0x20 } else { byte } }
+
+func is_digit(byte: UInt8) -> Bool { byte >= 0x30 && byte <= 0x39 }
+
+/// The first place from `from` on that has no blank, or `end`.
+public func skip_blanks(bytes: &[UInt8], from: Int, end: Int) -> Int {
+    var at = from
+    while at < end && (bytes[at] == 0x20 || bytes[at] == 0x09) { at += 1 }
+    at
+}
+
+// A decimal number, by where its digits are.
+struct Number {
+    // -1, 0 or 1.
+    sign: Int
+    // Without the zeros in front.
+    whole_start: Int
+    whole_end: Int
+    part_start: Int
+    part_end: Int
+    // How large its suffix makes it: 1 for K, 2 for M, and so on.
+    rank: Int
+}
+
+// Reads blanks, a minus sign, digits, and a point with more of them. Without a
+// digit it is zero.
+func read_number(bytes: &[UInt8], text: (Int, Int), suffixed: Bool) -> Number {
+    let (start, end) = text
+    var at = skip_blanks(&bytes, start, end)
+    let negative = at < end && bytes[at] == 0x2D
+    if negative { at += 1 }
+    while at < end && bytes[at] == 0x30 { at += 1 }
+    let whole_start = at
+    while at < end && is_digit(bytes[at]) { at += 1 }
+    let whole_end = at
+    var part_start = at
+    var zero = whole_start == whole_end
+    if at < end && bytes[at] == 0x2E {
+        at += 1
+        part_start = at
+        while at < end && is_digit(bytes[at]) {
+            if bytes[at] != 0x30 { zero = false }
+            at += 1
+        }
+    }
+    Number(sign: if zero { 0 } else if negative { -1 } else { 1 }, whole_start: whole_start, whole_end: whole_end,
+           part_start: part_start, part_end: at, rank: if suffixed && at < end { rank_of(bytes[at]) } else { 0 })
+}
+
+func rank_of(suffix: UInt8) -> Int {
+    match suffix {
+        case 0x6B -> 1, case 0x4B -> 1, case 0x4D -> 2, case 0x47 -> 3, case 0x54 -> 4, case 0x50 -> 5,
+        case 0x45 -> 6, case 0x5A -> 7, case 0x59 -> 8,
+        case _ -> 0
+    }
+}
+
+/// Compares decimal numbers digit by digit, so that none is too long. With
+/// `suffixed` a larger suffix makes a larger number, whatever the digits.
+public func compare_numbers(bytes: &[UInt8], a: (Int, Int), b: (Int, Int), suffixed: Bool) -> Int {
+    let first = read_number(&bytes, a, suffixed)
+    let second = read_number(&bytes, b, suffixed)
+    if first.sign != second.sign { return first.sign - second.sign }
+    if first.sign == 0 { return 0 }
+    first.sign * compare_sizes(&bytes, &first, &second)
+}
+
+func compare_sizes(bytes: &[UInt8], a: &Number, b: &Number) -> Int {
+    if a.rank != b.rank { return a.rank - b.rank }
+    let digits = (a.whole_end - a.whole_start) - (b.whole_end - b.whole_start)
+    if digits != 0 { return digits }
+    let whole = compare_plain(&bytes, (a.whole_start, a.whole_end), (b.whole_start, b.whole_end))
+    if whole != 0 { return whole }
+    for i in 0..(a.part_end - a.part_start).max(b.part_end - b.part_start) {
+        let first = if a.part_start + i < a.part_end { bytes[a.part_start + i] } else { 0x30 }
+        let second = if b.part_start + i < b.part_end { bytes[b.part_start + i] } else { 0x30 }
+        if first != second { return first as Int - second as Int }
+    }
+    0
+}
+
+/// The floating-point number a text begins with, or `None`.
+public func read_general(bytes: &[UInt8], text: (Int, Int)) -> Float? {
+    let (start, end) = text
+    var word = StringBuilder()
+    for at in skip_blanks(&bytes, start, end)..end {
+        // Every number is ASCII, and none has a blank or a quote in it.
+        if bytes[at] <= 0x22 || bytes[at] == 0x27 || bytes[at] >= 0x7F { break }
+        try! word.append(Byte(bytes[at]))
+    }
+    let number = read_float(word.build())
+    if number.found { number.value } else { None }
+}
+
+/// Orders what is no number first, then NaN, then the numbers.
+public func compare_general(a: Float?, b: Float?) -> Int {
+    let first = general_rank(a)
+    let second = general_rank(b)
+    if first != second || first < 2 { return first - second }
+    if a! < b! { -1 } else if a! > b! { 1 } else { 0 }
+}
+
+func general_rank(value: Float?) -> Int {
+    guard let number = value else { return 0 }
+    if number.is_nan() { 1 } else { 2 }
+}
+
+/// Orders by month, and what names none comes first.
+public func compare_months(bytes: &[UInt8], a: (Int, Int), b: (Int, Int)) -> Int {
+    month_of(&bytes, a) - month_of(&bytes, b)
+}
+
+// 1 to 12, or 0 for no month.
+func month_of(bytes: &[UInt8], text: (Int, Int)) -> Int {
+    let (start, end) = text
+    let at = skip_blanks(&bytes, start, end)
+    if end - at < 3 { return 0 }
+    let names = "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC"
+    for month in 0..12 {
+        var same = true
+        for i in 0..3 {
+            if capital(bytes[at + i]) != names.byte_at(month * 3 + i) as UInt8 { same = false }
+        }
+        if same { return month + 1 }
+    }
+    0
+}
+
+/// Compares as `Kind.Version` says.
+public func compare_versions(bytes: &[UInt8], a: (Int, Int), b: (Int, Int)) -> Int {
+    let result = compare_runs(&bytes, without_endings(&bytes, a), without_endings(&bytes, b))
+    if result != 0 { result } else { compare_runs(&bytes, a, b) }
+}
+
+// Takes away each ending: a point, a letter, and letters and digits.
+func without_endings(bytes: &[UInt8], text: (Int, Int)) -> (Int, Int) {
+    let (start, end) = text
+    var kept = end
+    var at = end
+    while at > start {
+        at -= 1
+        if bytes[at] == 0x2E {
+            if at + 1 == kept || not is_letter(bytes[at + 1]) { break }
+            kept = at
+        } else if not is_letter(bytes[at]) && not is_digit(bytes[at]) {
+            break
+        }
+    }
+    (start, kept)
+}
+
+func is_letter(byte: UInt8) -> Bool { capital(byte) >= 0x41 && capital(byte) <= 0x5A }
+
+// Compares byte by byte, but for a run of digits in both, which are numbers.
+func compare_runs(bytes: &[UInt8], a: (Int, Int), b: (Int, Int)) -> Int {
+    let (a_start, a_end) = a
+    let (b_start, b_end) = b
+    var i = a_start
+    var j = b_start
+    while i < a_end && j < b_end {
+        if is_digit(bytes[i]) && is_digit(bytes[j]) {
+            let first = digits_from(&bytes, i, a_end)
+            let second = digits_from(&bytes, j, b_end)
+            let (first_start, first_end) = first
+            let (second_start, second_end) = second
+            let longer = (first_end - first_start) - (second_end - second_start)
+            if longer != 0 { return longer }
+            let result = compare_plain(&bytes, first, second)
+            if result != 0 { return result }
+            i = first_end
+            j = second_end
+            continue
+        }
+        if bytes[i] != bytes[j] { return bytes[i] as Int - bytes[j] as Int }
+        i += 1
+        j += 1
+    }
+    (if i < a_end { 1 } else { 0 }) - (if j < b_end { 1 } else { 0 })
+}
+
+// The run of digits at `from`, without the zeros in front.
+func digits_from(bytes: &[UInt8], from: Int, end: Int) -> (Int, Int) {
+    var start = from
+    while start < end && bytes[start] == 0x30 { start += 1 }
+    var at = start
+    while at < end && is_digit(bytes[at]) { at += 1 }
+    (start, at)
+}

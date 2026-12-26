@@ -1,0 +1,240 @@
+//! `sort`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `sort` with `options`, parted by blanks, and `input` as standard input,
+// and holds what it writes, on both streams, and its status to what is wanted.
+func check(options: String, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var args: Vector<String> = []
+    let words = try! options.split(" ")
+    for word in words.iter() { if not word.is_empty() { try! args.push(word) } }
+    check_args(move args, input, want, complaint: complaint, status: status)
+}
+
+func check_args(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("sort", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "sort {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func main() {
+    check("", "", "")
+    check("", "b\nc\na", "a\nb\nc\n")
+    check("", "b\n\nab\na\n", "\na\nab\nb\n")
+    // Bytes decide: capitals first, then small letters, then the rest.
+    check("", "é\nz\nB\na\n10\n9\n", "10\n9\nB\na\nz\né\n")
+    check("-r", "a\nc\nb\n", "c\nb\na\n")
+    check("-z", "b\0a\nx\0", "a\nx\0b\0")
+    check("-m", "a\nc\n", "a\nc\n")
+    for count in 0..20 { every_length(count) }
+    numbers()
+    texts()
+    other_orders()
+    keys()
+    letters()
+    alike()
+    checking()
+    files()
+    mistakes()
+}
+
+// Holds the order of `count` lines, begun in the reverse one, to what is wanted.
+func every_length(count: Int) {
+    var input = StringBuilder()
+    var want = StringBuilder()
+    for i in 0..count {
+        try! input.append("{100 + count - 1 - i}\n")
+        try! want.append("{100 + i}\n")
+    }
+    check("", input.build(), want.build())
+}
+
+func numbers() {
+    check("-n", "10\n9\n-1\n-10\n0.5\n.25\n", "-10\n-1\n.25\n0.5\n9\n10\n")
+    check("-ns", "007\n7\n7.0\n07.\n", "007\n7\n7.0\n07.\n")
+    // None is too long, and digits after the point count from its left.
+    check("-n", "100000000000000000001\n100000000000000000000\n99999999999999999999\n",
+          "99999999999999999999\n100000000000000000000\n100000000000000000001\n")
+    check("-n", "1.5\n1.45\n1.05\n1.055\n", "1.05\n1.055\n1.45\n1.5\n")
+    // What is no number is zero, and so is a zero with a sign.
+    check("-ns", "x\n-0\n0\n\n+3\n-.0\n-1\n1\n", "-1\nx\n-0\n0\n\n+3\n-.0\n1\n")
+    check("-ns", "0.5\n0\n1.55\n1.5\n", "0\n0.5\n1.5\n1.55\n")
+    // A digit that isn't there is a zero, on either side.
+    check("-nu", "1.50\n1.5\n", "1.50\n")
+    check("-nu", "1.5\n1.50\n", "1.5\n")
+    check("-n", "\t 2\n 1\n", " 1\n\t 2\n")
+    check("-nr", "1\n3\n2\n", "3\n2\n1\n")
+    check("-h", "1G\n2K\n1023\n1M\n3k\n0G\n-1K\n-5\n1T\n1P\n1E\n1Z\n1Y\n", "-1K\n-5\n0G\n1023\n2K\n3k\n1M\n1G\n1T\n1P\n1E\n1Z\n1Y\n")
+    check("-h", "1.5K\n1.25K\n", "1.25K\n1.5K\n")
+}
+
+func texts() {
+    check("-fs", "b\nB\na\nA\n", "a\nA\nb\nB\n")
+    // Alike but for their capitals: then the bytes decide.
+    check("-f", "b\nB\na\nA\n", "A\na\nB\nb\n")
+    check("-f", "a\n_\nB\n", "a\nB\n_\n")
+    check("-ds", "a-c\nab\n(aa\n", "(aa\nab\na-c\n")
+    check("-ds", "a c\na-b\na\tb\n1\n", "1\na\tb\na c\na-b\n")
+    check("-ds", "b2\nb1\n", "b1\nb2\n")
+    check("-ds", "aé\n-az\n", "-az\naé\n")
+    check("-is", "a\u{1}c\nab\n\u{7F}aa\n", "\u{7F}aa\nab\na\u{1}c\n")
+    check("-df", "-B\na\nc\n", "a\n-B\nc\n")
+    check("-ds", "ab-\nab\na\n--\n", "--\na\nab-\nab\n")
+}
+
+func other_orders() {
+    check("-g", "1e3\n5\nx\nnan\n-inf\ninf\n0x10\n1e-3\n", "x\nnan\n-inf\n1e-3\n5\n0x10\n1e3\ninf\n")
+    check("-g", "2x\n10y\n'a\n\"b\n", "\"b\n'a\n2x\n10y\n")
+    // A number is one whatever follows it, `inf` and `nan` too.
+    check("-t: -k1g", "x:1\ninf:2\n5:3\nnan:4\n-inf:5\n", "x:1\nnan:4\n-inf:5\n5:3\ninf:2\n")
+    check("-t: -k1g -u", "x:1\ninf:2\n5:3\n", "x:1\n5:3\ninf:2\n")
+    check("-g", "inf 1\n5 2\nx 3\n", "x 3\n5 2\ninf 1\n")
+    check("-gr", "1\n1e1\n", "1e1\n1\n")
+    check("-k1,1 -k2g", "a 1e2\na 5\na é\n", "a é\na 5\na 1e2\n")
+    check("-M", "Dec\n feb\nxx\nJANUARY\nmar\nja\napr\nmay\njun\njul\naug\nsep\noct\nnov\n",
+          "ja\nxx\nJANUARY\n feb\nmar\napr\nmay\njun\njul\naug\nsep\noct\nnov\nDec\n")
+    // No more than the key counts.
+    check("-k1.1,1.2M -s", "jan\nxxx\n", "jan\nxxx\n")
+    check("-V", "a10\na9\na1b10\na1b9\na\nb1\n", "a\na1b9\na1b10\na9\na10\nb1\n")
+    check("-V", "f-1.10.tar.gz\nf-1.2.1.tar.gz\nf-1.2.tar.gz\nf-1.2\n", "f-1.2\nf-1.2.tar.gz\nf-1.2.1.tar.gz\nf-1.10.tar.gz\n")
+    check("-V", "a.b_1\na.b_0\na.x9\na.x10\na.\n", "a.x9\na.x10\na.\na.b_0\na.b_1\n")
+    check("-Vs", "a01\na1\na001\n", "a01\na1\na001\n")
+    check("-V", "a11\na10\na12\n", "a10\na11\na12\n")
+}
+
+func keys() {
+    // A field has the blanks before it.
+    check("-k2", "a  y\nb x\n", "a  y\nb x\n")
+    check("-k2b", "a  y\nb x\n", "b x\na  y\n")
+    check("-b -k2", "a  y\nb x\n", "b x\na  y\n")
+    check("-b", "  b\n a\n", " a\n  b\n")
+    check("-k2", "a\ty\nb\tx\n", "b\tx\na\ty\n")
+    check("-b -k1,2.1 -s", "a  yc\na  xb\n", "a  xb\na  yc\n")
+    check("-k2,2 -s", "a x 2\nb x 1\nc w 3\n", "c w 3\na x 2\nb x 1\n")
+    check("-k2 -s", "a x 2\nb x 1\nc w 3\n", "c w 3\nb x 1\na x 2\n")
+    // A field that isn't there is empty.
+    check("-k3", "a b c\na b\n", "a b\na b c\n")
+    // With a separator, each one counts.
+    check("-t, -k2,2", "a,,z\nb,a,y\n", "a,,z\nb,a,y\n")
+    check("-t, -k3", "a,,z\nb,a,y\n", "b,a,y\na,,z\n")
+    check("-t, -k2,2 -s", "a,b,1\nb,b,0\nc,,2\nd\n", "c,,2\nd\na,b,1\nb,b,0\n")
+    // One that is empty and one that isn't there are the same.
+    check("-t, -k2 -s", "a,\nb\n", "a,\nb\n")
+    check("-t é -k2n", "aèz1é10\nbé9\n", "bé9\naèz1é10\n")
+    check("-t 𝄞 -k2,2", "ab𝄞2\nab𝄞1\n", "ab𝄞1\nab𝄞2\n")
+    check("-t é -k2n", "aé10\nbé9\n", "bé9\naé10\n")
+    check("-t \\0 -k2", "a\0c\nb\0b\n", "b\0b\na\0c\n")
+    // Characters, which may have more than one byte, within a field.
+    check("-k1.2", "ab\nba\n", "ba\nab\n")
+    check("-k1.2,1.2 -s", "ab2\nbb1\nca0\n", "ca0\nab2\nbb1\n")
+    check("-k1.3,1.3", "xy5\néa1\n", "éa1\nxy5\n")
+    check("-k1.3,1.3", "éa2\nbb1\n", "bb1\néa2\n")
+    check("-k2.2,2.2 -s", "a xb\nb ya\n", "a xb\nb ya\n")
+    check("-k2.2b,2.2b -s", "a  xb\nb ya\n", "b ya\na  xb\n")
+    // `b` on one end of a key says nothing of the other.
+    check("-k1b,2.1 -s", "a y\na x\n", "a y\na x\n")
+    check("-k2,2.1b -s", "a  y\nb x\n", "a  y\nb x\n")
+    check("-k1.1,2.1b -s", "a  xc\na  xb\n", "a  xc\na  xb\n")
+    check("-k1,2.0 -s", "a b 2\na b 1\n", "a b 2\na b 1\n")
+    check("-k1.9", "ab\naa\n", "aa\nab\n")
+    // A key that ends before it begins is empty.
+    check("-k2,1 -s", "a b\na a\n", "a b\na a\n")
+    check("-k3,1 -s", "a b c\na bb c\n", "a b c\na bb c\n")
+    check("-k2.2,1 -s", "a b\na a\n", "a b\na a\n")
+    // The second key tells apart what the first one doesn't.
+    check("-k2,2 -k1,1r", "a x\nb x\nc w\n", "c w\nb x\na x\n")
+}
+
+func letters() {
+    // A key with a letter of its own takes none of the options'.
+    check("-n -k1,1", "10\n9\n", "9\n10\n")
+    check("-n -k1,1f", "10\n9\n", "10\n9\n")
+    check("-r -k1,1n -s", "9\n10\n", "9\n10\n")
+    check("-b -k2f -s", "a  y\nb x\n", "a  y\nb x\n")
+    check("-n -k1b", "10\n9\n", "10\n9\n")
+    check("-k1,1n", "10\n9\n", "9\n10\n")
+    check("-k1n,1", "10\n9\n", "9\n10\n")
+    check("-k1,1rn", "9\n10\n", "10\n9\n")
+    // But the last look at the whole line does go by `-r`.
+    check("-r -k1,1n", "1 a\n1 b\n", "1 b\n1 a\n")
+    check("-k1,1nr", "1 b\n1 a\n", "1 a\n1 b\n")
+}
+
+func alike() {
+    check("-u", "b\na\nb\na\n", "a\nb\n")
+    // The first of each is the one that stays.
+    check("-uf", "b\nB\nA\na\n", "A\nb\n")
+    check("-u -k2,2n", "zero 1\none 1\nfour 3\ntwo 1\nthree 2\nalso 1\n", "zero 1\nthree 2\nfour 3\n")
+    check("-ru", "a\nb\na\n", "b\na\n")
+}
+
+func checking() {
+    check("-c", "", "")
+    check("-c", "a\na\nb\n", "")
+    check("-c", "a\nc\nb\nz\na\n", "", complaint: "sort: standard input:3: out of order: b\n", status: 1)
+    check("-C", "a\nc\nb\n", "", status: 1)
+    check("-C", "a\nb\n", "")
+    check("-cu", "a\nb\nb\n", "", complaint: "sort: standard input:3: repeated: b\n", status: 1)
+    check("-cn", "9\n10\n", "")
+    check("-cr", "a\nb\n", "", complaint: "sort: standard input:2: out of order: b\n", status: 1)
+    check("-c -k1,1", "a b\na a\n", "", complaint: "sort: standard input:2: out of order: a a\n", status: 1)
+    check("-cs -k1,1", "a b\na a\n", "")
+}
+
+func files() {
+    let scratch = Path(".build/test-sort")
+    let _ = Directory.create_all(scratch)
+    let one = scratch.join("one").as_string()
+    let two = scratch.join("two").as_string()
+    // The first has no newline at its end.
+    let _ = try! (try! File.create(Path(one))).write(try! "c\na".to_data())
+    let _ = try! (try! File.create(Path(two))).write(try! "b\n".to_data())
+
+    check("{one} {two}", "x\n", "a\nb\nc\n")
+    check("{one} - {two}", "aa\n", "a\naa\nb\nc\n")
+    // Options may come after the files, but not after `--`.
+    check("{one} -r {two}", "", "c\nb\na\n")
+    check("{one} -- -r", "", "", complaint: "sort: -r: not found\n", status: 2)
+    check("-- {one}", "", "a\nc\n")
+    check("{one} {two} -o {one}", "", "")
+    check(one, "", "a\nb\nc\n")
+    // Nothing is written when a file can't be read.
+    check("{one} {one}x", "", "", complaint: "sort: {one}x: not found\n", status: 2)
+    check("-c {one}x", "", "", complaint: "sort: {one}x: not found\n", status: 2)
+    check("-c {two}", "", "")
+
+    try! File.remove(Path(one))
+    try! File.remove(Path(two))
+    try! Directory.remove(scratch)
+}
+
+func mistakes() {
+    let usage = "usage: sort [-bcCdfghimMnrsuVz] [-k KEY]... [-o OUTPUT] [-t CHARACTER] [FILE...]\n"
+    check("-x", "", "", complaint: "sort: unknown option -x\n{usage}", status: 2)
+    check("--oops", "", "", complaint: "sort: unknown option --\n{usage}", status: 2)
+    check("-k", "", "", complaint: "sort: option -k needs a value\n{usage}", status: 2)
+    check("-t ab", "", "", complaint: "sort: -t ab: not one character\n", status: 2)
+    check_args(["-t", ""], "", "", complaint: "sort: -t : not one character\n", status: 2)
+    check("-k0", "", "", complaint: "sort: -k 0: fields and characters count from 1\n", status: 2)
+    check("-k1.0", "", "", complaint: "sort: -k 1.0: fields and characters count from 1\n", status: 2)
+    check("-k1,0", "", "", complaint: "sort: -k 1,0: fields and characters count from 1\n", status: 2)
+    check("-kx", "", "", complaint: "sort: -k x: a number is missing or too large\n", status: 2)
+    check("-k1,", "", "", complaint: "sort: -k 1,: a number is missing or too large\n", status: 2)
+    check("-k1x", "", "", complaint: "sort: -k 1x: unknown order\n", status: 2)
+    check("-k1,2,3", "", "", complaint: "sort: -k 1,2,3: not a key\n", status: 2)
+    check("-ng", "", "", complaint: "sort: -g: two orders exclude each other\n", status: 2)
+    check("-nd", "", "", complaint: "sort: -d: -d and -i are for text\n", status: 2)
+    check("-iV", "", "", complaint: "sort: -V: -d and -i are for text\n", status: 2)
+    let alone = "sort: -c and -C take one file, and neither -m nor -o\n"
+    check("-c a b", "", "", complaint: alone, status: 2)
+    check("-cm", "", "", complaint: alone, status: 2)
+    check("-C -o x", "", "", complaint: alone, status: 2)
+}

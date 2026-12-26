@@ -7,6 +7,7 @@ import paths.{run_basename, run_dirname}
 import printf.{run_printf}
 import seq.{run_seq}
 import sleep.{run_sleep}
+import sort.{SORT_FAILED, run_sort}
 import streams.{OutputError, Streams}
 import test.{run_bracket, run_test}
 import wc.{run_wc}
@@ -16,7 +17,7 @@ public static UNKNOWN_STATUS: Int = 127
 
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
-    ["[", "basename", "clear", "dirname", "echo", "false", "head", "printf", "seq", "sleep", "test", "true", "wc",
+    ["[", "basename", "clear", "dirname", "echo", "false", "head", "printf", "seq", "sleep", "sort", "test", "true", "wc",
      "yes"]
 }
 
@@ -28,14 +29,18 @@ public func is_command(name: String) -> Bool { command_names().contains(&name) }
 public func run_command(args: &[String], streams: &var Streams) -> Int {
     let status = try start(&args, &var streams) catch {
         streams.complain("standard output: {error}")
-        return 1
+        return output_failed(streams.name)
     }
     try streams.out.flush() catch {
         streams.complain("standard output: {error}")
-        return 1
+        return output_failed(streams.name)
     }
     status
 }
+
+// The status for output that can't be written. A command whose 1 is an answer
+// has another for it.
+func output_failed(name: String) -> Int { if name == "sort" { SORT_FAILED } else { 1 } }
 
 func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
     match streams.name {
@@ -49,6 +54,7 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "printf" -> run_printf(&args, &var streams),
         case "seq" -> run_seq(&args, &var streams),
         case "sleep" -> run_sleep(&args, &var streams),
+        case "sort" -> run_sort(&args, &var streams),
         case "test" -> run_test(&args, &var streams),
         case "true" -> run_true(&args, &var streams),
         case "wc" -> run_wc(&args, &var streams),

@@ -1,0 +1,452 @@
+//! `sort`.
+//!
+//! Everything is read before anything is written, so the output may go to a
+//! file that was read. Text is compared by its bytes, which for UTF-8 is the
+//! order of the characters' numbers. Only ASCII has capitals here, and the
+//! bytes of any other character count as letters.
+
+import std.data.{Data}
+import input.{reason, title}
+import options.{OptionReader, name_of}
+import ordering.{Kind, compare_general, compare_months, compare_numbers, compare_plain, compare_text, compare_versions, read_general, skip_blanks}
+import streams.{Output, OutputError, Streams}
+
+static ORDERED: Int = 0
+static DISORDERED: Int = 1
+/// The status of a `sort` that failed; 1 says that `-c` found disorder.
+public static SORT_FAILED: Int = 2
+
+// How two keys are compared.
+struct Order {
+    kind: Kind
+    // `-d`, `-i` and `-f`: what of a text counts.
+    dictionary: Bool
+    printable: Bool
+    fold: Bool
+    reverse: Bool
+}
+
+extension Order {
+    static func plain() -> Order {
+        Order(kind: Kind.Text, dictionary: false, printable: false, fold: false, reverse: false)
+    }
+
+    // Takes the letter of an ordering option. An error is what is wrong.
+    func take(&var self, letter: UInt8) -> Result<Void, String> {
+        match letter {
+            case 0x64 -> { self.dictionary = true },
+            case 0x69 -> { self.printable = true },
+            case 0x66 -> { self.fold = true },
+            case 0x72 -> { self.reverse = true },
+            case _ -> {
+                guard let kind = kind_of(letter) else { return "unknown order" }
+                if self.kind != Kind.Text && self.kind != kind { return "two orders exclude each other" }
+                self.kind = kind
+            }
+        }
+        if self.kind != Kind.Text && (self.dictionary || self.printable) {
+            return "-d and -i are for text"
+        }
+        return
+    }
+}
+
+func kind_of(letter: UInt8) -> Kind? {
+    match letter {
+        case 0x6E -> Kind.Number,
+        case 0x67 -> Kind.General,
+        case 0x68 -> Kind.Human,
+        case 0x4D -> Kind.Month,
+        case 0x56 -> Kind.Version,
+        case _ -> None
+    }
+}
+
+// A part of each line to compare by, as `-k` gives it. Fields and characters
+// are numbered from 1.
+struct Key {
+    first_field: Int
+    first_character: Int
+    // 0 for the end of the line.
+    last_field: Int
+    // 0 for the end of the field.
+    last_character: Int
+    // `b`: whether the blanks a field begins with don't count.
+    skip_first: Bool
+    skip_last: Bool
+    order: Order
+    // Whether it has a letter of its own, and so none of the options' orders.
+    own_order: Bool
+}
+
+// One line, by its place in all that was read, with where its first key lies.
+struct Line {
+    start: Int
+    end: Int
+    key_start: Int
+    key_end: Int
+    // The first key as a number, for `-g`, which is dear to read.
+    general: Float?
+}
+
+struct Sorter: NoCopy {
+    keys: Vector<Key>
+    // `-t`, or empty.
+    separator: Vector<UInt8>
+    unique: Bool
+    stable: Bool
+    reverse: Bool
+}
+
+extension Sorter {
+    // Where field `number` of `line` begins.
+    func field_start(&self, bytes: &[UInt8], line: &Line, number: Int) -> Int {
+        var at = line.start
+        for _ in 1..number {
+            at = self.field_end(&bytes, &line, at)
+            if at == line.end { return at }
+            at += self.separator.len()
+        }
+        at
+    }
+
+    // Where the field that begins at `from` ends.
+    func field_end(&self, bytes: &[UInt8], line: &Line, from: Int) -> Int {
+        let length = self.separator.len()
+        if length == 0 {
+            var at = skip_blanks(&bytes, from, line.end)
+            while at < line.end && not is_blank(bytes[at]) { at += 1 }
+            return at
+        }
+        for at in from..(line.end - length + 1).max(from) {
+            var same = true
+            for i in 0..length { if bytes[at + i] != self.separator[i] { same = false } }
+            if same { return at }
+        }
+        line.end
+    }
+
+    // Where `key` begins and ends in `line`.
+    func bounds(&self, bytes: &[UInt8], line: &Line, key: &Key) -> (Int, Int) {
+        var start = self.field_start(&bytes, &line, key.first_field)
+        if key.skip_first { start = skip_blanks(&bytes, start, line.end) }
+        start = skip_characters(&bytes, start, line.end, key.first_character - 1)
+        if key.last_field == 0 { return (start, line.end) }
+        var end = self.field_start(&bytes, &line, key.last_field)
+        if key.last_character == 0 {
+            end = self.field_end(&bytes, &line, end)
+        } else {
+            if key.skip_last { end = skip_blanks(&bytes, end, line.end) }
+            end = skip_characters(&bytes, end, line.end, key.last_character)
+        }
+        (start, end.max(start))
+    }
+
+    // Below 0 when `a` comes before `b`, above when after, and 0 when nothing
+    // that was asked for tells them apart.
+    func compare(&self, bytes: &[UInt8], a: &Line, b: &Line) -> Int {
+        for i in 0..self.keys.len() {
+            let result = self.compare_key(&bytes, &a, &b, i)
+            if result != 0 { return result }
+        }
+        if self.unique || self.stable { return 0 }
+        let result = compare_plain(&bytes, (a.start, a.end), (b.start, b.end))
+        if self.reverse { 0 - result } else { result }
+    }
+
+    func compare_key(&self, bytes: &[UInt8], a: &Line, b: &Line, index: Int) -> Int {
+        let order = self.keys[index].order
+        if index == 0 && order.kind == Kind.General {
+            let result = compare_general(a.general, b.general)
+            return if order.reverse { 0 - result } else { result }
+        }
+        let first = if index == 0 { (a.key_start, a.key_end) } else { self.bounds(&bytes, &a, &self.keys[index]) }
+        let second = if index == 0 { (b.key_start, b.key_end) } else { self.bounds(&bytes, &b, &self.keys[index]) }
+        let result = match order.kind {
+            case Text -> if order.dictionary || order.printable || order.fold {
+                compare_text(&bytes, first, second, order.dictionary, order.printable, order.fold)
+            } else {
+                compare_plain(&bytes, first, second)
+            },
+            case Number -> compare_numbers(&bytes, first, second, false),
+            case Human -> compare_numbers(&bytes, first, second, true),
+            case General -> compare_general(read_general(&bytes, first), read_general(&bytes, second)),
+            case Month -> compare_months(&bytes, first, second),
+            case Version -> compare_versions(&bytes, first, second)
+        }
+        if order.reverse { 0 - result } else { result }
+    }
+
+    // The lines of `bytes`, each of which `ending` ends.
+    func lines(&self, bytes: &[UInt8], ending: UInt8) -> Vector<Line> {
+        var lines: Vector<Line> = []
+        var start = 0
+        for at in 0..bytes.len() {
+            if bytes[at] != ending { continue }
+            var line = Line(start: start, end: at, key_start: 0, key_end: 0, general: None)
+            let (from, to) = self.bounds(&bytes, &line, &self.keys[0])
+            line.key_start = from
+            line.key_end = to
+            if self.keys[0].order.kind == Kind.General { line.general = read_general(&bytes, (from, to)) }
+            try! lines.push(line)
+            start = at + 1
+        }
+        move lines
+    }
+
+    // Puts `lines` in order. Those that compare equal stay as they were.
+    //
+    // Runs of 1, 2, 4 and so on lines are merged from one vector to another and
+    // back, which moves each line once for a doubling.
+    func sort(&self, bytes: &[UInt8], lines: &var Vector<Line>) {
+        var other = lines.copy()
+        var run = 1
+        while run < lines.len() {
+            self.merge_runs(&bytes, &lines, &var other, run)
+            self.merge_runs(&bytes, &other, &var lines, run * 2)
+            run *= 4
+        }
+    }
+
+    // Merges each two neighbours of the runs of `run` lines in `source`.
+    func merge_runs(&self, bytes: &[UInt8], source: &Vector<Line>, target: &var Vector<Line>, run: Int) {
+        let count = source.len()
+        var from = 0
+        while from < count {
+            let middle = (from + run).min(count)
+            let to = (middle + run).min(count)
+            var left = from
+            var right = middle
+            for i in from..to {
+                if left == middle || (right < to && self.compare(&bytes, &source[right], &source[left]) < 0) {
+                    target[i] = source[right]
+                    right += 1
+                } else {
+                    target[i] = source[left]
+                    left += 1
+                }
+            }
+            from = to
+        }
+    }
+}
+
+func is_blank(byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 }
+
+// `count` characters on from `from`, or `end` when there are fewer.
+func skip_characters(bytes: &[UInt8], from: Int, end: Int, count: Int) -> Int {
+    var at = from
+    var left = count
+    while left > 0 && at < end {
+        at += 1
+        while at < end && (bytes[at] & 0xC0) == 0x80 { at += 1 }
+        left -= 1
+    }
+    at
+}
+
+// What the options ask for beside the order.
+struct Request {
+    check: Bool
+    // `-C`: check and say nothing.
+    quiet: Bool
+    output: String?
+    ending: UInt8
+}
+
+/// `sort [-bcCdfghimMnrsuVz] [-k KEY]... [-o OUTPUT] [-t CHARACTER] [FILE...]`:
+/// writes the lines of all the files in order.
+public func run_sort(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var sorter = Sorter(keys: [], separator: [], unique: false, stable: false, reverse: false)
+    var request = Request(check: false, quiet: false, output: None, ending: 0x0A)
+    var order = Order.plain()
+    var skip_all = false
+    var merge = false
+    var reader = OptionReader("bcCdfghimMnrsuVzk:o:t:", after_operands: true)
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            streams.show_usage("sort [-bcCdfghimMnrsuVz] [-k KEY]... [-o OUTPUT] [-t CHARACTER] [FILE...]")
+            return SORT_FAILED
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x62 -> { skip_all = true },
+            case 0x63 -> { request.check = true },
+            case 0x43 -> {
+                request.check = true
+                request.quiet = true
+            },
+            // Files in order are merged by sorting them again: the result is
+            // the same.
+            case 0x6D -> { merge = true },
+            case 0x73 -> { sorter.stable = true },
+            case 0x75 -> { sorter.unique = true },
+            case 0x7A -> { request.ending = 0 },
+            case 0x6F -> { request.output = option.value },
+            case 0x74 -> {
+                guard let separator = read_separator(option.value) else {
+                    streams.complain("-t {option.value}: not one character")
+                    return SORT_FAILED
+                }
+                sorter.separator = move separator
+            },
+            case 0x6B -> {
+                let key = try read_key(option.value) catch {
+                    streams.complain("-k {option.value}: {error}")
+                    return SORT_FAILED
+                }
+                try! sorter.keys.push(key)
+            },
+            case letter -> {
+                try order.take(letter) catch {
+                    streams.complain("-{name_of(option.letter)}: {error}")
+                    return SORT_FAILED
+                }
+            }
+        }
+    }
+    let files = reader.operands_in(&args)
+    if request.check && (merge || request.output != None || files.len() > 1) {
+        streams.complain("-c and -C take one file, and neither -m nor -o")
+        return SORT_FAILED
+    }
+    sorter.reverse = order.reverse
+    if sorter.keys.is_empty() {
+        try! sorter.keys.push(Key(first_field: 1, first_character: 1, last_field: 0, last_character: 0, skip_first: false,
+                                  skip_last: false, order: Order.plain(), own_order: false))
+    }
+    for i in 0..sorter.keys.len() {
+        if sorter.keys[i].own_order { continue }
+        sorter.keys[i].order = order
+        sorter.keys[i].skip_first = skip_all
+        sorter.keys[i].skip_last = skip_all
+    }
+    guard let all = read_files(&files, request.ending, &var streams) else { return SORT_FAILED }
+    var lines = sorter.lines(&all[..], request.ending)
+    if request.check { return check(&sorter, all, &lines, if files.is_empty() { "-" } else { files[0] }, request.quiet, &var streams) }
+    sorter.sort(&all[..], &var lines)
+    guard let path = request.output else {
+        try write_lines(&sorter, all, &lines, &var streams.out)
+        return ORDERED
+    }
+    var output = try Output.create(path) catch {
+        streams.complain("{path}: {reason(error)}")
+        return SORT_FAILED
+    }
+    try write_file(&sorter, all, &lines, &var output) catch {
+        streams.complain("{path}: {error}")
+        return SORT_FAILED
+    }
+    ORDERED
+}
+
+// The bytes of every file, each of which ends with `ending`, or `None` after a
+// complaint.
+func read_files(files: &Vector<String>, ending: UInt8, streams: &var Streams) -> Data? {
+    var all = Data()
+    for i in 0..files.len().max(1) {
+        let operand = if files.is_empty() { "-" } else { files[i] }
+        guard var input = streams.open(operand) else { return None }
+        let before = all.len()
+        while {
+            let piece = try input.read() catch {
+                streams.complain("{title(operand)}: {reason(error)}")
+                return None
+            }
+            if piece.is_empty() { break }
+            try! all.append(piece)
+        }
+        if all.len() > before && all[all.len() - 1] != ending { try! all.push(ending) }
+    }
+    all
+}
+
+// `-c`: whether the lines are in order as they are.
+func check(sorter: &Sorter, all: Data, lines: &Vector<Line>, operand: String, quiet: Bool,
+           streams: &var Streams) -> Int {
+    for i in 1..lines.len().max(1) {
+        let result = sorter.compare(&all[..], &lines[i - 1], &lines[i])
+        if result < 0 || (result == 0 && not sorter.unique) { continue }
+        if not quiet {
+            let text = all.slice(lines[i].start, lines[i].end)!.to_string()
+            let shown = match text { case Ok(line) -> ": {line}", case Err(_) -> "" }
+            streams.complain("{title(operand)}:{i + 1}: {if result == 0 { "repeated" } else { "out of order" }}{shown}")
+        }
+        return DISORDERED
+    }
+    ORDERED
+}
+
+func write_file(sorter: &Sorter, all: Data, lines: &Vector<Line>, output: &var Output) -> Result<Void, OutputError> {
+    try write_lines(&sorter, all, &lines, &var output)
+    output.flush()
+}
+
+// Writes the lines, or with `-u` the first of each that compare equal.
+func write_lines(sorter: &Sorter, all: Data, lines: &Vector<Line>, output: &var Output) -> Result<Void, OutputError> {
+    var last = 0
+    for i in 0..lines.len() {
+        if sorter.unique && i > 0 {
+            if sorter.compare(&all[..], &lines[last], &lines[i]) == 0 { continue }
+            last = i
+        }
+        try output.write_bytes(all.slice(lines[i].start, lines[i].end + 1)!)
+    }
+    return
+}
+
+// The bytes of the one character that `-t` gives, where `\0` is a NUL.
+func read_separator(text: String) -> Vector<UInt8>? {
+    if text == "\\0" { return [0u8] }
+    if text.is_empty() || text.scalar(at: 0).to_string().len() != text.len() { return None }
+    var bytes: Vector<UInt8> = []
+    for byte in text.bytes() { try! bytes.push(byte as UInt8) }
+    move bytes
+}
+
+// Reads `FIELD[.CHARACTER][LETTERS][,FIELD[.CHARACTER][LETTERS]]`.
+func read_key(text: String) -> Result<Key, String> {
+    var key = Key(first_field: 0, first_character: 1, last_field: 0, last_character: 0, skip_first: false,
+                  skip_last: false, order: Order.plain(), own_order: false)
+    var at = 0
+    key.first_field = try read_position(&text, &var at, 1)
+    if at < text.len() && text.byte_at(at) == 0x2E {
+        at += 1
+        key.first_character = try read_position(&text, &var at, 1)
+    }
+    let skip_first = try read_letters(&text, &var at, &var key)
+    key.skip_first = skip_first
+    if at < text.len() && text.byte_at(at) == 0x2C {
+        at += 1
+        key.last_field = try read_position(&text, &var at, 1)
+        if at < text.len() && text.byte_at(at) == 0x2E {
+            at += 1
+            key.last_character = try read_position(&text, &var at, 0)
+        }
+        let skip_last = try read_letters(&text, &var at, &var key)
+        key.skip_last = skip_last
+    }
+    if at < text.len() { return "not a key" }
+    key
+}
+
+func read_position(text: &String, at: &var Int, least: Int) -> Result<Int, String> {
+    let start = at
+    while at < text.len() && text.byte_at(at) >= 0x30 && text.byte_at(at) <= 0x39 { at += 1 }
+    guard let value = text.substring(start, at).to_int() else { return "a number is missing or too large" }
+    if value < least { return "fields and characters count from 1" }
+    value
+}
+
+// Reads a key's letters, and returns whether `b` was among them.
+func read_letters(text: &String, at: &var Int, key: &var Key) -> Result<Bool, String> {
+    var skip = false
+    while at < text.len() && text.byte_at(at) != 0x2C {
+        let letter = text.byte_at(at) as UInt8
+        if letter == 0x62 { skip = true } else { try key.order.take(letter) }
+        key.own_order = true
+        at += 1
+    }
+    skip
+}

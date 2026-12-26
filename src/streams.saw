@@ -6,7 +6,9 @@
 
 import std.data.{Data}
 import std.directory.{Directory}
+import std.file.{File}
 import std.path.{Path}
+import std.systemerror.{SystemError}
 import input.{Input, reason, title}
 
 // How much is gathered before it is written.
@@ -20,14 +22,17 @@ public enum OutputError {
     /// The bytes are not UTF-8 text, and `print` writes nothing else.
     case NotText,
     /// The place it goes to has no room left.
-    case Full
+    case Full,
+    /// The system refused, for this reason.
+    case Failed(reason: String)
 }
 
 extension OutputError: Error {
     func format(&self, into: &var StringBuilder) {
         let text = match self {
             case NotText -> "cannot write bytes that are not UTF-8 text",
-            case Full -> "no space left"
+            case Full -> "no space left",
+            case Failed(reason) -> reason
         }
         try! into.append(text)
     }
@@ -36,6 +41,8 @@ extension OutputError: Error {
 enum Target {
     case StandardOutput,
     case StandardError,
+    // The file in `Output.file`.
+    case File,
     // Keeps `room` bytes, for a test to look at, and refuses the next, as a
     // full disk does.
     case Limited(room: Int)
@@ -48,6 +55,7 @@ public struct Output: NoCopy {
     // The first error in writing out what was gathered. Those bytes are gone, so
     // every later `flush` answers it, whoever ignored it before.
     private failure: OutputError?
+    private file: File?
 }
 
 extension Output {
@@ -57,11 +65,18 @@ extension Output {
 
     /// Output that is kept until it passes `room` bytes, and then fails.
     public static func limited(room: Int) -> Output {
-        Output(pending: Data(), target: Target.Limited(room: room), failure: None)
+        Output(pending: Data(), target: Target.Limited(room: room), failure: None, file: None)
     }
 
     static func standard(target: Target) -> Output {
-        Output(pending: Data(), target: target, failure: None)
+        Output(pending: Data(), target: target, failure: None, file: None)
+    }
+
+    /// Output to the file at `path`, which is made, or emptied when it is there.
+    /// What is gathered at the end is written by `flush` alone.
+    public static func create(path: String) -> Result<Output, SystemError> {
+        let file = try File.create(Path(path))
+        Output(pending: Data(), target: Target.File, failure: None, file: move file)
     }
 
     /// Adds `text`.
@@ -114,19 +129,30 @@ extension Output {
 
     // Writes the first `count` bytes gathered and keeps the rest.
     func send(&var self, count: Int) -> Result<Void, OutputError> {
-        let to_error = match self.target {
-            case StandardOutput -> false,
-            case StandardError -> true,
-            case _ -> { return }
-        }
         if count == 0 { return }
+        match self.target {
+            case Limited(_) -> { return },
+            case _ -> {}
+        }
         let bytes = self.pending.slice(0, count)!
         self.pending = try! self.pending.slice(count, self.pending.len())!.detached()
-        let text = try bytes.to_string() catch {
-            if self.failure.is_none() { self.failure = OutputError.NotText }
-            return OutputError.NotText
+        try self.write_out(bytes) catch {
+            if self.failure.is_none() { self.failure = error }
+            return error
         }
-        if to_error { print_error(text, terminator: "") } else { print(text, terminator: "") }
+        return
+    }
+
+    func write_out(&self, bytes: Data) -> Result<Void, OutputError> {
+        if let file = self.file {
+            let _ = try file.write(bytes) catch { return OutputError.Failed(reason: reason(error)) }
+            return
+        }
+        let text = try bytes.to_string() catch { return OutputError.NotText }
+        match self.target {
+            case StandardError -> print_error(text, terminator: ""),
+            case _ -> print(text, terminator: "")
+        }
         return
     }
 

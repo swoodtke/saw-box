@@ -1,8 +1,8 @@
 //! Options as POSIX's Utility Syntax Guidelines have them.
 //!
 //! `-abc` is `-a -b -c`, an option's value is the rest of its argument or the
-//! next one, `--` ends the options, and so does the first operand. `-` alone is
-//! an operand.
+//! next one, `--` ends the options, and so does the first operand, but for a
+//! command that POSIX lets take options after it. `-` alone is an operand.
 
 /// One option a command line held.
 public struct FoundOption {
@@ -43,22 +43,31 @@ public struct OptionReader: NoCopy {
     index: Int
     // Where the next letter is in `args[index]`, or 0 between arguments.
     offset: Int
+    after_operands: Bool
+    // The operands that options came after.
+    passed: Vector<Int>
 }
 
 extension OptionReader {
     /// A reader for the options in `letters`, where a `:` follows each letter
     /// that takes a value. With `negative_numbers`, an argument such as `-5` or
-    /// `-.5` is an operand.
-    public init(letters: String, negative_numbers: Bool = false) -> OptionReader {
-        OptionReader(letters: letters, negative_numbers: negative_numbers, index: 0, offset: 0)
+    /// `-.5` is an operand. With `after_operands`, options may stand among the
+    /// operands, up to a `--`; `operands_in` then says what the operands are.
+    public init(letters: String, negative_numbers: Bool = false, after_operands: Bool = false) -> OptionReader {
+        OptionReader(letters: letters, negative_numbers: negative_numbers, index: 0, offset: 0,
+                     after_operands: after_operands, passed: [])
     }
 
     /// The next option of `args`, or `None` when the operands begin.
     public func next(&var self, args: &[String]) -> Result<FoundOption?, OptionError> {
         if self.offset == 0 {
+            while self.after_operands && self.index < args.len() && is_operand(args[self.index]) {
+                try! self.passed.push(self.index)
+                self.index += 1
+            }
             if self.index >= args.len() { return None }
             let word = args[self.index]
-            if word.len() < 2 || word.byte_at(0) != 0x2D { return None }
+            if is_operand(word) { return None }
             if word == "--" {
                 self.index += 1
                 return None
@@ -90,6 +99,14 @@ extension OptionReader {
     /// The index of the first operand, once `next` has returned `None`.
     public func operands(&self) -> Int { self.index }
 
+    /// The operands, once `next` has returned `None`, wherever they stand.
+    public func operands_in(&self, args: &[String]) -> Vector<String> {
+        var found: Vector<String> = []
+        for i in 0..self.passed.len() { try! found.push(args[self.passed[i]]) }
+        for i in self.index..args.len() { try! found.push(args[i]) }
+        move found
+    }
+
     func advance(&var self) {
         self.index += 1
         self.offset = 0
@@ -100,6 +117,15 @@ extension OptionReader {
         self.letters.index_of(letter as UInt8)
     }
 }
+
+/// An option's letter as text.
+public func name_of(letter: Byte) -> String {
+    var text = StringBuilder()
+    try! text.append(letter)
+    text.build()
+}
+
+func is_operand(word: String) -> Bool { word.len() < 2 || word.byte_at(0) != 0x2D }
 
 // Whether `word`, which begins with `-`, goes on as a number does.
 func begins_number(word: String) -> Bool {

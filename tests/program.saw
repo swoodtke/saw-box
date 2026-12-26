@@ -11,7 +11,7 @@ import std.process.{Command, CommandOutput}
 func shell(line: String) -> CommandOutput {
     var command = Command(program: "/bin/sh")
     try! command.arg("-c")
-    try! command.arg("b=.build/test-links; {line}")
+    try! command.arg("b=.build/test-links; exec </dev/null; {line}")
     try! command.output()
 }
 
@@ -28,6 +28,7 @@ func main() {
     errors()
     long_output()
     standard_input()
+    output_file()
     let _ = shell("rm -r $b")
 }
 
@@ -97,4 +98,21 @@ func standard_input() {
     check("$b/wc <&- 2>&1", "wc: standard input: invalid descriptor\n", status: 1)
     check("$b/wc <src 2>/dev/null", "", status: 1)
     check("$b/head <src 2>/dev/null", "", status: 1)
+}
+
+func output_file() {
+    // The output may be the input.
+    check("printf 'b\\na\\n' >$b/lines; $b/sort -o $b/lines $b/lines; cat $b/lines", "a\nb\n")
+    // Bytes that are not text can go to a file.
+    check("printf '\\377\\na\\n' | $b/sort -o $b/lines && od -An -tx1 $b/lines | tr -d ' \\n'", "610aff0a")
+    check("echo a | $b/sort -o $b/none/x 2>&1 | sed \"s,$b,B,g\"", "sort: B/none/x: not found\n")
+    check("echo a | $b/sort -o $b/none/x 2>/dev/null", "", status: 2)
+    // A file that takes no more: here by a limit, as a full disk would.
+    check("trap '' XFSZ; ulimit -f 1; $b/seq 20000 | $b/sort -o $b/lines 2>/dev/null", "", status: 2)
+    // A number may have bytes after it that are not text.
+    check("printf '1\\377\\n2\\n' | $b/sort -gc", "")
+    // 1 would say that the lines are not in order.
+    check("printf '\\377\\n' | $b/sort 2>/dev/null", "", status: 2)
+    // More than is written at once.
+    check("$b/seq 20000 | $b/sort -rn -o $b/lines; $b/head -n 1 $b/lines; $b/wc -l <$b/lines", "20000\n20000\n")
 }

@@ -29,6 +29,8 @@ public struct FloatArgument {
     complete: Bool
     /// Whether the number is too large for a float, and `value` infinite.
     overflowed: Bool
+    /// Whether the text begins with a number at all.
+    found: Bool
 }
 
 // A text and how far it has been read.
@@ -72,6 +74,16 @@ extension Scanner {
         let digit_at = if point_allowed && self.peek(2) == 0x2E { 3 } else { 2 }
         if digit_value(Byte(self.peek(digit_at))) >= 16 { return false }
         self.at += 2
+        true
+    }
+
+    // Moves past `word`, which is in small letters, when it comes next in letters
+    // of either size, whatever follows it.
+    func take_word(&var self, word: String) -> Bool {
+        for i in 0..word.len() {
+            if (self.peek(i) | 0x20) != word.byte_at(i) as UInt8 { return false }
+        }
+        self.at += word.len()
         true
     }
 
@@ -129,13 +141,16 @@ public func read_float(text: String) -> FloatArgument {
     let negative = scanner.take_sign()
     let magnitude = read_magnitude(&var scanner)
     FloatArgument(value: if negative { -magnitude.value } else { magnitude.value },
-                  complete: magnitude.complete, overflowed: magnitude.overflowed)
+                  complete: magnitude.complete, overflowed: magnitude.overflowed, found: magnitude.found)
 }
 
 func read_magnitude(scanner: &var Scanner) -> FloatArgument {
-    let rest = scanner.text.substring(scanner.at, scanner.text.len()).to_lowercase()
-    if rest == "inf" || rest == "infinity" { return FloatArgument(value: 1.0 / 0.0, complete: true, overflowed: false) }
-    if rest == "nan" { return FloatArgument(value: 0.0 / 0.0, complete: true, overflowed: false) }
+    if scanner.take_word("infinity") || scanner.take_word("inf") {
+        return FloatArgument(value: 1.0 / 0.0, complete: scanner.at_end(), overflowed: false, found: true)
+    }
+    if scanner.take_word("nan") {
+        return FloatArgument(value: 0.0 / 0.0, complete: scanner.at_end(), overflowed: false, found: true)
+    }
     if scanner.take_hex_prefix(point_allowed: true) {
         let value = read_hexadecimal(&var scanner)
         return finite(value, scanner.at_end())
@@ -146,7 +161,7 @@ func read_magnitude(scanner: &var Scanner) -> FloatArgument {
         scanner.at += 1
         digits += scanner.skip_digits()
     }
-    if digits == 0 { return finite(0.0, false) }
+    if digits == 0 { return FloatArgument(value: 0.0, complete: false, overflowed: false, found: false) }
     scanner.skip_exponent(0x65)
     // A zero in front lets a number begin with its point.
     let number = "0{scanner.text.substring(start, scanner.at)}"
@@ -155,7 +170,7 @@ func read_magnitude(scanner: &var Scanner) -> FloatArgument {
 
 // A number that was written with digits, so an infinity is one too large.
 func finite(value: Float, complete: Bool) -> FloatArgument {
-    FloatArgument(value: value, complete: complete, overflowed: not value.is_finite())
+    FloatArgument(value: value, complete: complete, overflowed: not value.is_finite(), found: true)
 }
 
 // The number after a `0x`.
