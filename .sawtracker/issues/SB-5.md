@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":38,"stage":"backlog","status":"open","title":"sort","updated":"1798269364"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":39,"stage":"backlog","status":"open","title":"sort","updated":"1798269366"}
 ---
 
 
@@ -68,4 +68,7 @@ Approved patch SB-5.p1 (revision 2)
 - 15,000 random inputs against my model: none differ, the seeds that showed the fault among them.
 - The same 48 breaks: 45 red, the five of my last review among them. The other three change nothing that a user could see.
 - Large inputs: the Mac's output, at the speed of r1.
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798269366","id":"c8"} -->
+Merged patch SB-5.p1 (revision 2) as 7f83397
 
