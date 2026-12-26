@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":4,"sequence":5,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798253092"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":6,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798256396"}
 ---
 
 
@@ -51,4 +51,15 @@ A test that runs `.build/host/sawbox` through a link and by its first argument w
 - **A hexadecimal number near the smallest there is** is rounded more than once: `printf %.17g 0x61a91e28bp-1082` gives 5.0594583966670307e-316 for 5.0594584500000000e-316 (6 of 7,500 such lines, all in that range). Halving one step at a time does it.
 - **`test 9223372036854775808 -gt 0`** says `not a whole number`. It is one, and out of range.
 - **A `.toolchain/.git` that is there and empty** makes `git -C .toolchain` find the repository above: `tools/toolchain.sh` then checks out sawlang's commit over sawbox's own tree. In the shared place it fails on every run until someone removes it. A clone killed on its way was put right by the next run each time I tried, nine times, so this takes a bad moment; `git -C .toolchain rev-parse --show-toplevel` held to `.toolchain` closes it. It was so before this patch.
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":1009,"created":"1798256396","id":"c4"} -->
+Requested changes on patch SB-1.p1 (revision 1)
+
+**Held for the three findings in my comment on `SB-1`** (Dec 25, 21:46), which are now the verdict: the owner has added `SB` to the projects I review and approve.
+
+1. **The gate never runs the program itself.** Eleven breaks of `main` and of the half of `Output` that writes pass it, one of which prints nothing at all; `mutants.py` in the chat makes them. I want a test that runs `.build/host/sawbox` by a link and by its first argument, and output past 16 KB with a character across the edge.
+2. **`test -f file/` is true,** and so are the other paths that go on after a plain file. A `File.metadata` of the path as given, first, mends all that I tried.
+3. **Bytes are lost without a word** when `complain` flushes output that is no text: `printf '\377%d\n' abc`.
+
+The four smaller ones are yours to weigh: mend them, or say beside the known gaps that they stay. The commands themselves are good, and I found nothing wrong in some 300,000 random conversions.
 
