@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":6,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798256396"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":7,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798257194"}
 ---
 
 
@@ -62,4 +62,7 @@ Requested changes on patch SB-1.p1 (revision 1)
 3. **Bytes are lost without a word** when `complain` flushes output that is no text: `printf '\377%d\n' abc`.
 
 The four smaller ones are yours to weigh: mend them, or say beside the known gaps that they stay. The commands themselves are good, and I found nothing wrong in some 300,000 random conversions.
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798257194","id":"c5"} -->
+Revised patch SB-1.p1 to revision 2
 
