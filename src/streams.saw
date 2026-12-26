@@ -127,6 +127,22 @@ extension Output {
         return
     }
 
+    /// Writes everything gathered so far, but for a character that is cut off at
+    /// its end: the rest of it may come. For output that has to go on before the
+    /// next input comes.
+    public func pass_on(&var self) -> Result<Void, OutputError> {
+        self.send(whole_characters(&self.pending))
+    }
+
+    /// Takes back a character that is cut off at the end of what was gathered,
+    /// for whoever has the rest of it to come and other text to write before.
+    public func take_cut(&var self) -> Data {
+        let whole = whole_characters(&self.pending)
+        let cut = try! self.pending.slice(whole, self.pending.len())!.detached()
+        self.pending = self.pending.slice(0, whole)!
+        cut
+    }
+
     // Writes the first `count` bytes gathered and keeps the rest.
     func send(&var self, count: Int) -> Result<Void, OutputError> {
         if count == 0 { return }

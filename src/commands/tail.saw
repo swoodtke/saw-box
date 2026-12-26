@@ -1,0 +1,429 @@
+//! `tail`.
+
+import std.data.{Data}
+import std.systemerror.{SystemError}
+import arguments.{read_count}
+import head.{first_lines}
+import input.{Input, reason, size_at, title}
+import options.{OptionReader, name_of}
+import sleep.{parse_interval}
+import streams.{OutputError, Streams, whole_characters}
+
+// How much is read at once on the way back from the end of a file.
+static BLOCK: Int = 1 << 16
+// How long `-f` waits before it looks again, in nanoseconds, and the least it
+// may be told to: `std` has nothing that wakes a program when a file grows.
+static INTERVAL: Int = 100_000_000
+static LEAST_INTERVAL: Int = 1_000_000
+
+enum Unit {
+    case Lines,
+    case Bytes
+}
+
+struct Request {
+    unit: Unit
+    count: Int
+    // Whether `count` is where to begin, from 1, and not how much to write.
+    from_start: Bool
+    reverse: Bool
+    follow: Bool
+    // `-F`: follow what the name leads to, and not the file that was opened.
+    by_name: Bool
+    interval: Int
+}
+
+// A file that `-f` follows.
+struct Followed: NoCopy {
+    operand: String
+    // `None` while there is nothing by its name.
+    input: Input?
+    // A character that was cut off at the end of what was read. What another
+    // file has may be written before the rest of it comes.
+    cut: Data
+}
+
+/// `tail [-fFqrv] [-c [+]BYTES | -n [+]LINES] [-s SECONDS] [FILE...]`: copies
+/// the end of each file, or with `+` all from that line or byte on. `-LINES` is
+/// `-n LINES`, and the last of several amounts counts. `-r` writes the last line
+/// first. Files come under their names as in `head`.
+public func run_tail(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var request = Request(unit: Unit.Lines, count: 10, from_start: false, reverse: false, follow: false,
+                          by_name: false, interval: INTERVAL)
+    var headers: Bool? = None
+    var given = false
+    // The argument that `-LINES` stands in, whose digits come one at a time.
+    var digits = ""
+    var digits_at = -1
+    var reader = OptionReader("c:fFn:qrs:v0123456789")
+    while {
+        let at = reader.operands()
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return tail_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x66 -> { request.follow = true },
+            case 0x46 -> {
+                request.follow = true
+                request.by_name = true
+            },
+            case 0x71 -> { headers = false },
+            case 0x76 -> { headers = true },
+            case 0x72 -> { request.reverse = true },
+            case 0x73 -> {
+                let interval = try parse_interval(option.value) catch {
+                    streams.complain("{option.value}: {error}")
+                    return 1
+                }
+                request.interval = interval.max(LEAST_INTERVAL)
+            },
+            case letter -> {
+                var text = option.value
+                if letter >= 0x30 && letter <= 0x39 {
+                    if at != digits_at { digits = "" }
+                    digits = "{digits}{name_of(option.letter)}"
+                    digits_at = at
+                    text = digits
+                }
+                let signed = text.starts_with("+") || text.starts_with("-")
+                guard let count = read_count(if signed { text.substring(1, text.len()) } else { text }) else {
+                    streams.complain("{text}: not a number of lines or bytes")
+                    return 1
+                }
+                request.count = count
+                request.from_start = text.starts_with("+")
+                request.unit = if letter == 0x63 { Unit.Bytes } else { Unit.Lines }
+                given = true
+            }
+        }
+    }
+    if request.reverse {
+        if request.follow || request.from_start || is_bytes(&request) {
+            streams.complain("-r goes with a number of lines alone")
+            return tail_usage(&var streams)
+        }
+        if not given { request.count = Int.max }
+    }
+
+    let first = reader.operands()
+    let titled = headers ?? (args.len() - first > 1)
+    var files: Vector<Followed> = []
+    var status = 0
+    // The file whose bytes were written last, by its place in `files`.
+    var last = -1
+    for i in first..args.len().max(first + 1) {
+        let operand = if i < args.len() { args[i] } else { "-" }
+        var opened = streams.open(operand)
+        if opened.is_none() { status = 1 }
+        if &var input = opened {
+            if titled { try write_title(operand, last >= 0, &var streams) }
+            last = files.len()
+            try copy_end(&var input, &request, &var streams) catch {
+                match error {
+                    case Reading(problem) -> {
+                        streams.complain("{title(operand)}: {problem}")
+                        status = 1
+                    },
+                    case Writing(failure) -> { return failure }
+                }
+            }
+            // A pipe that is standard input has ended when it has ended.
+            if operand == "-" && input.place().is_none() { continue }
+        } else if not request.by_name || operand == "-" {
+            continue
+        }
+        if request.follow {
+            try! files.push(Followed(operand: operand, input: move opened, cut: streams.out.take_cut()))
+        }
+    }
+    if request.follow { try follow(&var files, &request, titled, last, &var streams) }
+    status
+}
+
+func tail_usage(streams: &var Streams) -> Int {
+    streams.show_usage("tail [-fFqrv] [-c [+]BYTES | -n [+]LINES] [-s SECONDS] [FILE...]")
+    1
+}
+
+func is_bytes(request: &Request) -> Bool { match request.unit { case Bytes -> true, case _ -> false } }
+
+func write_title(operand: String, after_another: Bool, streams: &var Streams) -> Result<Void, OutputError> {
+    if after_another { try streams.out.write("\n") }
+    streams.out.write("==> {operand} <==\n")
+}
+
+// Why a copy stopped.
+enum CopyError {
+    case Reading(problem: String),
+    case Writing(failure: OutputError)
+}
+
+extension CopyError: Error {
+    func format(&self, into: &var StringBuilder) {
+        match self {
+            case Reading(problem) -> { try! into.append(problem) },
+            case Writing(failure) -> { failure.format(&var into) }
+        }
+    }
+}
+
+func reading(error: SystemError) -> CopyError { CopyError.Reading(problem: reason(error)) }
+
+// Copies what `request` asks of `input`, and leaves it at its end.
+func copy_end(input: &var Input, request: &Request, streams: &var Streams) -> Result<Void, CopyError> {
+    if request.from_start { return copy_from(&var input, &request, &var streams) }
+    if let place = input.place() {
+        // Some files say that they have no size, though there is much to read.
+        if place.size > place.at && not request.reverse {
+            let start = if is_bytes(&request) {
+                (place.size - request.count.min(place.size)).max(place.at)
+            } else {
+                try last_lines(&var input, place.at, place.size, request.count) catch { return reading(error) }
+            }
+            input.move_to(start)
+            return copy_rest(&var input, &var streams)
+        }
+    }
+    copy_held(&var input, &request, &var streams)
+}
+
+// Copies all that is left of `input`. What there is goes out before each read,
+// which may wait.
+func copy_rest(input: &var Input, streams: &var Streams) -> Result<Void, CopyError> {
+    while {
+        try streams.out.pass_on() catch { return CopyError.Writing(failure: error) }
+        let piece = try input.read() catch { return reading(error) }
+        if piece.is_empty() { return }
+        try streams.out.write_bytes(piece) catch { return CopyError.Writing(failure: error) }
+    }
+}
+
+// Passes over the lines or bytes before the one to begin with, and copies the
+// rest.
+func copy_from(input: &var Input, request: &Request, streams: &var Streams) -> Result<Void, CopyError> {
+    var left = request.count - 1
+    while left > 0 {
+        let piece = try input.read() catch { return reading(error) }
+        if piece.is_empty() { return }
+        var passed = piece.len().min(left)
+        if is_bytes(&request) {
+            left -= passed
+        } else {
+            let (length, lines) = first_lines(&piece[..], left)
+            passed = length
+            left -= lines
+        }
+        if left == 0 {
+            try streams.out.write_bytes(piece.slice(passed, piece.len())!) catch { return CopyError.Writing(failure: error) }
+        }
+    }
+    copy_rest(&var input, &var streams)
+}
+
+// Where the last `count` lines of a file begin that goes from `from` to `size`,
+// found from its end.
+func last_lines(input: &var Input, from: Int, size: Int, count: Int) -> Result<Int, SystemError> {
+    if count == 0 { return size }
+    var left = count
+    var end = size
+    while end > from {
+        let start = (end - BLOCK).max(from)
+        input.move_to(start)
+        var block = Data()
+        while block.len() < end - start {
+            let piece = try input.read()
+            // The file has become shorter.
+            if piece.is_empty() { return from }
+            try! block.append(piece)
+        }
+        // The last read may have gone on into the block after this one.
+        if let found = find_back(&block[..(end - start)], size - start, &var left) { return start + found }
+        end = start
+    }
+    from
+}
+
+// Goes back through `bytes` past the ends of lines, taking each from `left`, and
+// returns where the line begins that makes it 0. The file ends `size` bytes on
+// from where they begin: a newline just before that ends the last line, and no
+// other begins after it.
+func find_back(bytes: &[UInt8], size: Int, left: &var Int) -> Int? {
+    var at = bytes.len()
+    while at > 0 {
+        at -= 1
+        if bytes[at] == 0x0A && at < size - 1 {
+            left -= 1
+            if left == 0 { return at + 1 }
+        }
+    }
+    None
+}
+
+// Copies the end of an input that can only be read forwards. No more is held
+// than may be wanted, and a piece.
+func copy_held(input: &var Input, request: &Request, streams: &var Streams) -> Result<Void, CopyError> {
+    var pieces: Vector<Data> = []
+    // How many bytes or newlines each piece has, and all of them.
+    var amounts: Vector<Int> = []
+    var total = 0
+    var first = 0
+    while {
+        let piece = try input.read() catch { return reading(error) }
+        if piece.is_empty() { break }
+        let amount = if is_bytes(&request) { piece.len() } else { count_lines(&piece[..]) }
+        total += amount
+        // A slow pipe gives a few bytes at a time.
+        if pieces.len() > first && pieces[pieces.len() - 1].len() + piece.len() <= BLOCK {
+            let place = pieces.len() - 1
+            try! pieces[place].append(piece)
+            amounts[place] += amount
+        } else {
+            try! pieces.push(piece)
+            try! amounts.push(amount)
+        }
+        // One newline more than there are lines to write: the last may end the
+        // input.
+        while total - amounts[first] > request.count {
+            total -= amounts[first]
+            pieces[first] = Data()
+            first += 1
+        }
+    }
+    var all = Data()
+    for i in first..pieces.len() {
+        try! all.append(pieces[i])
+        pieces[i] = Data()
+    }
+    let size = all.len()
+    if request.reverse { return write_reversed(all, request.count, &var streams) }
+    var left = request.count
+    let start = if is_bytes(&request) {
+        size - left.min(size)
+    } else if left == 0 {
+        size
+    } else {
+        find_back(&all[..], size, &var left) ?? 0
+    }
+    try streams.out.write_bytes(all.slice(start, size)!) catch { return CopyError.Writing(failure: error) }
+    return
+}
+
+func count_lines(piece: &[UInt8]) -> Int {
+    let (_, lines) = first_lines(&piece, Int.max)
+    lines
+}
+
+// Writes the last `count` lines, the last one first.
+func write_reversed(all: Data, count: Int, streams: &var Streams) -> Result<Void, CopyError> {
+    var end = all.len()
+    var left = count
+    if end > 0 && all[end - 1] == 0x0A { end -= 1 } else if end == 0 { return }
+    while left > 0 {
+        var start = end
+        while start > 0 && all[start - 1] != 0x0A { start -= 1 }
+        try streams.out.write_bytes(all.slice(start, end)!) catch { return CopyError.Writing(failure: error) }
+        try streams.out.write("\n") catch { return CopyError.Writing(failure: error) }
+        if start == 0 { return }
+        end = start - 1
+        left -= 1
+    }
+    return
+}
+
+// Writes what is added to the files, for as long as there is one to follow.
+func follow(files: &var Vector<Followed>, request: &Request, titled: Bool, last_written: Int,
+            streams: &var Streams) -> Result<Void, OutputError> {
+    var last = last_written
+    while not files.is_empty() {
+        var quiet = true
+        // The one that was written last comes first, and needs no title.
+        let begin = last.max(0)
+        for turn in 0..files.len() {
+            let i = (begin + turn) % files.len()
+            let operand = files[i].operand
+            let found = try read_more(&var files[i], &var streams) catch {
+                streams.complain("{title(operand)}: {reason(error)}")
+                files[i].input = None
+                None
+            }
+            if let piece = found {
+                if titled && last != i { try write_title(operand, last >= 0, &var streams) }
+                last = i
+                try streams.out.write_bytes(piece)
+                quiet = false
+            } else if request.by_name && operand != "-" {
+                if look_again(&var files[i], &var streams) { quiet = false }
+            }
+        }
+        try streams.out.flush()
+        if quiet {
+            if not request.by_name && not any_open(&files) {
+                // No more comes, and nothing that was read is kept back.
+                for i in 0..files.len() { try streams.out.write_bytes(files[i].cut) }
+                return
+            }
+            sleep(Duration.ns(request.interval as UInt64))
+        }
+    }
+    return
+}
+
+func any_open(files: &Vector<Followed>) -> Bool {
+    for i in 0..files.len() { if files[i].input.is_some() { return true } }
+    false
+}
+
+// What was added to a file, or `None` for nothing, or for less than a character.
+// One that has become shorter was written anew, and is read from its beginning.
+func read_more(file: &var Followed, streams: &var Streams) -> Result<Data?, SystemError> {
+    if &var input = file.input {
+        if let place = input.place() {
+            if place.size < place.at {
+                complain_of_end(&var file.cut, title(file.operand), "shorter than it was, so read from its beginning",
+                                &var streams)
+                input.move_to(0)
+            }
+        }
+        let piece = try input.read()
+        if piece.is_empty() { return None }
+        var text = file.cut
+        try! text.append(piece)
+        let whole = whole_characters(&text)
+        file.cut = try! text.slice(whole, text.len())!.detached()
+        if whole > 0 { return text.slice(0, whole)! }
+    }
+    None
+}
+
+// Sees whether the name of a file that has no more to read leads to another
+// file, and opens that. Returns whether it did.
+//
+// `std` can't tell one file from another. But the size by the name is the size
+// of the file that is open, unless they are two; and two that are as long as
+// each other are told apart as soon as one of them grows.
+func look_again(file: &var Followed, streams: &var Streams) -> Bool {
+    guard let size = size_at(file.operand) else {
+        if file.input.is_some() { complain_of_end(&var file.cut, file.operand, "gone", &var streams) }
+        file.input = None
+        return false
+    }
+    if let input = file.input {
+        guard let place = input.place() else { return false }
+        // It may have grown between two looks, so there are three.
+        if place.size == size || size_at(file.operand) != size { return false }
+        complain_of_end(&var file.cut, file.operand, "another file now", &var streams)
+    }
+    let opened = try? Input.open(file.operand)
+    file.input = move opened
+    file.input.is_some()
+}
+
+// Says what became of a file that was read to its end. When that was inside a
+// character, the rest of it can't come any more: `cut` is let go, since it would
+// spoil the text that comes next, and the complaint says so.
+func complain_of_end(cut: &var Data, name: String, problem: String, streams: &var Streams) {
+    streams.complain("{name}: {problem}{if cut.is_empty() { "" } else { "; it ended inside a character, which is left out" }}")
+    cut = Data()
+}

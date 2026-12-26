@@ -30,6 +30,8 @@ Each of these waits for something in Saw's standard library:
 - An argument that is not UTF-8 text is an error, with status 2.
 - Standard input is read through `/dev/stdin`. Where there is no such file, it
   is read to its end before a command begins.
+- `tail -f` looks for more ten times a second, since nothing tells it of a
+  change. `tail -F` notices a new file of the same size only when it grows.
 - `test` can't tell a file's mode, owner or kind of device, nor a terminal, nor
   which of two files changed first within a second. It says so, with status 2.
 

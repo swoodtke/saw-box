@@ -31,6 +31,7 @@ func main() {
     standard_input()
     output_file()
     line_by_line()
+    following()
     let _ = shell("rm -r $b")
 }
 
@@ -96,6 +97,9 @@ func standard_input() {
     // What `head` didn't copy of an open file is the next reader's.
     check("printf '1\\n2\\n3\\n4\\n' >$b/lines; (read a; echo =$a; $b/head -n 1; $b/head -c 1; cat) <$b/lines",
           "=1\n2\n3\n4\n")
+    // `tail` begins no earlier than the reader before it ended.
+    check("(read a; $b/tail -n 9) <$b/lines; (read a; $b/tail -c 99) <$b/lines", "2\n3\n4\n2\n3\n4\n")
+    check("(read a; $b/tail -n 2; echo 5 >>$b/lines; cat) <$b/lines", "3\n4\n5\n")
     // An input that can't be read.
     check("$b/wc <&- 2>&1", "wc: standard input: invalid descriptor\n", status: 1)
     check("$b/wc <src 2>/dev/null", "", status: 1)
@@ -124,6 +128,10 @@ func line_by_line() {
     // it for five seconds.
     let writer = "echo ab; for i in 0 1 2 3 4 5 6 7 8 9; do [ -s $b/out ] && exit; sleep 0.5; done; echo late >$b/later"
     check("({writer}) | $b/cut -c1 >$b/out; cat $b/out $b/later 2>/dev/null; true", "a\n")
+    check("rm $b/out; ({writer}) | $b/tail -n +1 >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
+    check("rm $b/out; ({writer}) | $b/head >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
+    // Lines that come one by one.
+    check("(for i in 1 2 3 4 5; do echo $i; sleep 0.1; done) | $b/tail -n 2", "4\n5\n")
     // Output that fails ends the reading.
     check("(printf '\\377\\n'; sleep 0.5; echo a) | $b/cut -b1 2>&1",
           "cut: standard output: cannot write bytes that are not UTF-8 text\n", status: 1)
@@ -133,4 +141,71 @@ func line_by_line() {
     check("$b/cut -b1 <src 2>/dev/null", "", status: 1)
     check("$b/uniq <src 2>/dev/null", "", status: 1)
     check("trap '' XFSZ; ulimit -f 1; $b/seq 20000 | $b/uniq - $b/lines 2>/dev/null", "", status: 1)
+}
+
+// Runs `tail` with `options` in the background, writing to `$b/out` and its
+// complaints to `$b/err`, and then `steps`, in which `see TEXT` waits until
+// `$b/out` holds just that, and `told` until there is a complaint, both for ten
+// seconds at most. Then ends `tail`, and holds what the two files have to what
+// is wanted. `before` comes before `tail` begins.
+func follow(options: String, steps: String, want: String, complaints: String = "", before: String = "") {
+    let wait = "wait_until() \{ i=0; while [ $i -lt 200 ]; do eval \"$1\" && return; sleep 0.05; i=$((i + 1)); done; }"
+    let see = "see() \{ want=$1; wait_until '[ \"$(cat out)\" = \"$want\" ]'; }; told() \{ wait_until '[ -s err ]'; }"
+    check("{wait}; {see}; cd $b; rm -f f g h out err; : >out; echo 1 >f; echo 2 >g; {before}\n./tail -s 0.01 {options} >out 2>err & p=$!; {steps}; kill $p; wait $p 2>/dev/null; cat out; echo -; cat err",
+          "{want}-\n{complaints}")
+}
+
+func following() {
+    // What is added comes at once, whole line or not.
+    follow("-f f", "see 1; echo 3 >>f; see '1\n3'; printf 4 >>f; see '1\n3\n4'; echo 5 >>f; see '1\n3\n45'", "1\n3\n45\n")
+    // But for a character that isn't whole.
+    follow("-f f", "see 1; printf '\\342\\202' >>f; sleep 0.2; printf '\\254\\n' >>f; see '1\n€'", "1\n€\n")
+    // Nor does what another file has go into the middle of one.
+    follow("-qf f g", "see '1\n2'; printf 'caf\\303' >>f; see '1\n2\ncaf'; echo x >>g; see '1\n2\ncafx'; printf '\\251\\n' >>f; see '1\n2\ncafx\né'",
+           "1\n2\ncafx\né\n")
+    follow("-qf f g", "see '1\ncaf2'; printf '\\251\\n' >>f; see '1\ncaf2\né'", "1\ncaf2\né\n", before: "printf 'caf\\303' >>f")
+    // A part of a character is no reason for a title.
+    follow("-n0 -f f g", "see '==> f <==\n\n==> g <=='; printf '\\303' >>f; sleep 0.2; echo x >>g; see '==> f <==\n\n==> g <==\nx'; printf '\\251\\n' >>f; see '==> f <==\n\n==> g <==\nx\n\n==> f <==\né'",
+           "==> f <==\n\n==> g <==\nx\n\n==> f <==\né\n")
+    // A file that was written anew is read from its beginning.
+    follow("-f f", "see 1; echo 34567 >>f; see '1\n34567'; echo 8 >f; see '1\n34567\n8'", "1\n34567\n8\n",
+           complaints: "tail: f: shorter than it was, so read from its beginning\n")
+    // Several have titles, when another was written last.
+    follow("-f f g", "see '==> f <==\n1\n\n==> g <==\n2'; echo 3 >>g; see '==> f <==\n1\n\n==> g <==\n2\n3'; echo 4 >>f; see '==> f <==\n1\n\n==> g <==\n2\n3\n\n==> f <==\n4'; echo 5 >>f; see '==> f <==\n1\n\n==> g <==\n2\n3\n\n==> f <==\n4\n5'",
+           "==> f <==\n1\n\n==> g <==\n2\n3\n\n==> f <==\n4\n5\n")
+    // Of two that grew between two looks, the one that was written last is first.
+    follow("-s 0.5 -f f g", "see '==> f <==\n1\n\n==> g <==\n2'; echo 4 >>f; echo 3 >>g; see '==> f <==\n1\n\n==> g <==\n2\n3\n\n==> f <==\n4'",
+           "==> f <==\n1\n\n==> g <==\n2\n3\n\n==> f <==\n4\n")
+    // One that isn't there doesn't stop the other.
+    follow("-qf h f", "see 1; echo 3 >h; echo 4 >>f; see '1\n4'", "1\n4\n", complaints: "tail: h: not found\n")
+    // `-f` stays with the file, whatever becomes of its name.
+    follow("-f f", "see 1; mv f h; echo 3 >f; echo 4 >>h; see '1\n4'", "1\n4\n")
+    begun_anew()
+    by_name()
+}
+
+// The rest of a character can't come when its file begins anew, and what does
+// come is text again.
+func begun_anew() {
+    let half = "see 1; printf 'caf\\303' >>f; see '1\ncaf'"
+    let left_out = "; it ended inside a character, which is left out"
+    follow("-f f", "{half}; echo 2 >f; see '1\ncaf2'", "1\ncaf2\n",
+           complaints: "tail: f: shorter than it was, so read from its beginning{left_out}\n")
+    follow("-F f", "{half}; echo 23456789 >h; mv h f; see '1\ncaf23456789'", "1\ncaf23456789\n",
+           complaints: "tail: f: another file now{left_out}\n")
+    follow("-F f", "{half}; rm f; told; echo 2 >f; see '1\ncaf2'", "1\ncaf2\n", complaints: "tail: f: gone{left_out}\n")
+}
+
+// `-F` goes with the name.
+func by_name() {
+    follow("-F h", "told; echo 3 >h; see 3; echo 4 >>h; see '3\n4'", "3\n4\n", complaints: "tail: h: not found\n")
+    // What was added to the file before it went comes first.
+    follow("-F f", "see 1; echo 3 >>f; mv f h; told; echo 45 >f; see '1\n3\n45'",
+           "1\n3\n45\n", complaints: "tail: f: gone\n")
+    follow("-F f", "see 1; echo 345 >h; mv h f; see '1\n345'", "1\n345\n", complaints: "tail: f: another file now\n")
+    // Another file of the same size is known for one when it grows.
+    follow("-F f", "see 1; echo 3 >h; mv h f; sleep 0.2; echo 4 >>f; see '1\n3\n4'", "1\n3\n4\n",
+           complaints: "tail: f: another file now\n")
+    // A name that is a link leads to the file.
+    follow("-F h", "told; ln -s f h; see 1; echo 3 >>f; see '1\n3'", "1\n3\n", complaints: "tail: h: not found\n")
 }

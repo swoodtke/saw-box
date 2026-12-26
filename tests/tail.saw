@@ -1,0 +1,151 @@
+//! `tail`, but for `-f`, which `program.saw` runs.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `tail` with `args` and `input` as standard input, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("tail", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "tail {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func scratch() -> Path { Path(".build/test-tail") }
+
+func make(name: String, text: String) -> String {
+    let path = scratch().join(name)
+    let _ = try! (try! File.create(path)).write(try! text.to_data())
+    path.as_string()
+}
+
+// The same of a file, which is read from its end, and of standard input, which
+// can't be.
+func both(options: Vector<String>, input: String, want: String) {
+    let path = make("both", input)
+    check(options.copy(), input, want)
+    var args = options.copy()
+    try! args.push(path)
+    check(move args, "", want)
+}
+
+func main() {
+    let _ = Directory.create_all(scratch())
+    both([], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n", "3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n")
+    both(["-n", "2"], "a\nb\nc\n", "b\nc\n")
+    both(["-n", "-2"], "a\nb\nc\n", "b\nc\n")
+    both(["-n2"], "a\nb\nc", "b\nc")
+    both(["-n", "3"], "a\nb\nc\n", "a\nb\nc\n")
+    both(["-n", "9"], "a\nb\n", "a\nb\n")
+    both(["-n", "1"], "\n\n", "\n")
+    both(["-n", "0"], "a\nb\n", "")
+    both(["-n", "1"], "", "")
+    both(["-c", "3"], "one\ntwo", "two")
+    both(["-c", "-9"], "one", "one")
+    both(["-c", "0"], "one", "")
+    both(["-n", "+2"], "a\nb\nc\n", "b\nc\n")
+    both(["-n", "+1"], "a\nb\n", "a\nb\n")
+    both(["-n", "+0"], "a\nb\n", "a\nb\n")
+    both(["-n", "+9"], "a\nb\n", "")
+    both(["-n", "+3"], "a\nb\n", "")
+    both(["-c", "+3"], "abcd", "cd")
+    both(["-c", "+1"], "abcd", "abcd")
+    both(["-c", "+5"], "abcd", "")
+    both(["-2"], "a\nb\nc\n", "b\nc\n")
+    both(["-12"], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n", "2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n")
+    both(["-3", "-1"], "a\nb\n", "b\n")
+    // The last amount counts, with its sign and its unit.
+    both(["-c", "3", "-n", "1"], "one\ntwo\n", "two\n")
+    both(["-n", "+1", "-c", "2"], "one", "ne")
+    reversed()
+    pieces()
+    files()
+    mistakes()
+    try! File.remove(scratch().join("both"))
+    try! Directory.remove(scratch())
+}
+
+func reversed() {
+    both(["-r"], "a\nb\nc\n", "c\nb\na\n")
+    // A line that lacks its newline gets one, or two lines would be one.
+    both(["-r"], "a\nb", "b\na\n")
+    both(["-r"], "\n\na\n", "a\n\n\n")
+    both(["-r"], "", "")
+    both(["-r", "-n", "2"], "a\nb\nc\n", "c\nb\n")
+    both(["-rn9"], "a\nb\n", "b\na\n")
+    both(["-rn0"], "a\nb\n", "")
+    both(["-r"], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n", "12\n11\n10\n9\n8\n7\n6\n5\n4\n3\n2\n1\n")
+}
+
+// Input comes in pieces of 65,536 bytes, and as many are read at once from the
+// end of a file.
+func pieces() {
+    let line = try! "x".repeat(count: 40_000)
+    let text = "1{line}\n2{line}\n3{line}\n4{line}\n"
+    both(["-n", "1"], text, "4{line}\n")
+    both(["-n", "3"], text, "2{line}\n3{line}\n4{line}\n")
+    both(["-n", "9"], text, text)
+    both(["-n", "+3"], text, "3{line}\n4{line}\n")
+    both(["-c", "80004"], text, "3{line}\n4{line}\n")
+    both(["-c", "+80005"], text, "3{line}\n4{line}\n")
+    // Many short lines, with the end of one on either side of each edge.
+    let short = try! "a\n".repeat(count: 50_000)
+    both(["-n", "40000"], short, try! "a\n".repeat(count: 40_000))
+    both(["-n", "40000"], "b{short}", try! "a\n".repeat(count: 40_000))
+    both(["-n", "49999"], short, try! "a\n".repeat(count: 49_999))
+    both(["-n", "49999"], "b{short}", try! "a\n".repeat(count: 49_999))
+    // A line that begins or ends where a piece does.
+    let whole = try! "y".repeat(count: 65_535)
+    both(["-n", "1"], "a\n{whole}\n", "{whole}\n")
+    both(["-n", "2"], "a\n{whole}\n", "a\n{whole}\n")
+    both(["-n", "1"], "a\n{whole}y", "{whole}y")
+    both(["-n", "1"], "a\n{whole}", "{whole}")
+    both(["-n", "+2"], "{whole}\nb\n", "b\n")
+    both(["-n", "2"], "{whole}\nb\nc\n", "b\nc\n")
+    // A character that a piece cuts.
+    let signs = try! "€".repeat(count: 50_000)
+    both(["-n", "+1"], "x{signs}\n", "x{signs}\n")
+    both(["-c", "149997"], "x{signs}", try! "€".repeat(count: 49_999))
+}
+
+func files() {
+    let one = make("one", "a\nb\n")
+    let two = make("two words", "c")
+    check(["-n1", one], "", "b\n")
+    check(["-v", one], "", "==> {one} <==\na\nb\n")
+    check(["-n1", one, two, "-"], "x\ny\n", "==> {one} <==\nb\n\n==> {two} <==\nc\n==> - <==\ny\n")
+    check(["-qn1", one, two], "", "b\nc")
+    // One that can't be read has no name above it, and doesn't stop the rest.
+    check(["-n1", "{one}x", two, one], "", "==> {two} <==\nc\n==> {one} <==\nb\n",
+          complaint: "tail: {one}x: not found\n", status: 1)
+    // Standard input that has ended can't be followed, and nor can a file that
+    // isn't there.
+    check(["-f", "-n1"], "a\nb\n", "b\n")
+    check(["-f", "-n1", "-"], "a\nb\n", "b\n")
+    check(["-F", "-n1"], "a\nb\n", "b\n")
+    check(["-f", "{one}x"], "", "", complaint: "tail: {one}x: not found\n", status: 1)
+    try! File.remove(Path(one))
+    try! File.remove(Path(two))
+}
+
+func mistakes() {
+    let usage = "usage: tail [-fFqrv] [-c [+]BYTES | -n [+]LINES] [-s SECONDS] [FILE...]\n"
+    check(["-x"], "", "", complaint: "tail: unknown option -x\n{usage}", status: 1)
+    let wrong: Vector<String> = ["", "x", "+", "-", "++1", "+-1", "1x", "--1"]
+    for amount in wrong.iter() {
+        check(["-n", amount], "", "", complaint: "tail: {amount}: not a number of lines or bytes\n", status: 1)
+    }
+    check(["-s", "x"], "", "", complaint: "tail: x: not a number\n", status: 1)
+    let alone = "tail: -r goes with a number of lines alone\n{usage}"
+    check(["-rf"], "", "", complaint: alone, status: 1)
+    check(["-rF"], "", "", complaint: alone, status: 1)
+    check(["-r", "-c1"], "", "", complaint: alone, status: 1)
+    check(["-r", "-n+1"], "", "", complaint: alone, status: 1)
+}

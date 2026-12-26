@@ -18,6 +18,15 @@ fi
 work=$(mktemp -d)
 trap 'chmod -R u+rwx "$work"; rm -rf "$work"' EXIT
 "$root/tools/links.sh" "$work/bin" || exit 1
+# Some tests run `md5sum`, which a sandboxed session on a Mac can't reach.
+command -v md5sum >/dev/null || {
+    cat >"$work/bin/md5sum" <<'END'
+#!/usr/bin/env python3
+import hashlib, sys
+print(hashlib.md5(sys.stdin.buffer.read()).hexdigest() + "  -")
+END
+    chmod +x "$work/bin/md5sum"
+}
 # macOS's bash can't read the last function, `txpect`, which holds a
 # conversation with a program. A test that calls it needs a newer bash.
 if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then

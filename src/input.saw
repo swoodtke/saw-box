@@ -55,6 +55,40 @@ extension Input {
     }
 }
 
+/// Where an input is, and how long its file is.
+public struct Place {
+    /// How many bytes come before the next one.
+    at: Int
+    /// How many the file has.
+    size: Int
+}
+
+extension Input {
+    /// The place in a file, or `None` for what can only be read forwards.
+    public func place(&self) -> Place? {
+        if let file = self.file {
+            guard let at = try? file.position() else { return None }
+            guard let size = try? file.seek_end(0) else { return None }
+            let _ = file.seek_start(at)
+            return Place(at: at, size: size)
+        }
+        None
+    }
+
+    /// Goes to the byte that `offset` others come before, in an input that has a
+    /// place.
+    public func move_to(&self, offset: Int) {
+        if let file = self.file { let _ = file.seek_start(offset) }
+    }
+}
+
+/// The size of the file that `path` leads to, or `None` when there is none.
+public func size_at(path: String) -> Int? {
+    guard let target = try? Path(path).canonical() else { return None }
+    guard let data = try? File.metadata(target) else { return None }
+    data.size
+}
+
 /// What a complaint calls the file that `operand` names.
 public func title(operand: String) -> String { if operand == "-" { "standard input" } else { operand } }
 

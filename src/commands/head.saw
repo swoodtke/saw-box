@@ -87,6 +87,8 @@ func copy_start(input: &var Input, operand: String, amount: Amount,
                 streams: &var Streams) -> Result<Bool, OutputError> {
     var left = match amount { case Lines(count) -> count, case Bytes(count) -> count }
     while left > 0 {
+        // The next read may wait.
+        try streams.out.pass_on()
         let piece = try input.read() catch {
             streams.complain("{title(operand)}: {reason(error)}")
             return false
@@ -110,9 +112,9 @@ func copy_start(input: &var Input, operand: String, amount: Amount,
     true
 }
 
-// How many bytes the first `most` lines of `piece` take, and how many lines end
-// in them.
-func first_lines(piece: &[UInt8], most: Int) -> (Int, Int) {
+/// How many bytes the first `most` lines of `piece` take, and how many lines end
+/// in them.
+public func first_lines(piece: &[UInt8], most: Int) -> (Int, Int) {
     var lines = 0
     for i in 0..piece.len() {
         if piece[i] == 0x0A {
