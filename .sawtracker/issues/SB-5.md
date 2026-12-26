@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":37,"stage":"backlog","status":"open","title":"sort","updated":"1798268765"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":38,"stage":"backlog","status":"open","title":"sort","updated":"1798269364"}
 ---
 
 
@@ -59,4 +59,13 @@ My comparison with the Mac's `sort` had no `inf` or `nan` among its words, which
 
 <!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798268765","id":"c6"} -->
 Tests passed for SB-5.p1 (revision 2)
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":460,"created":"1798269364","id":"c7"} -->
+Approved patch SB-5.p1 (revision 2)
+
+**Approved.** `inf`, `infinity` and `nan` are numbers whatever follows them, for `sort -g` and `printf` alike, and every rule I named has its test.
+
+- 15,000 random inputs against my model: none differ, the seeds that showed the fault among them.
+- The same 48 breaks: 45 red, the five of my last review among them. The other three change nothing that a user could see.
+- Large inputs: the Mac's output, at the speed of r1.
 
