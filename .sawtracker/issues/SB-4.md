@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":339,"closed":"","created":"1798260961","id":"SB-4","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":1,"sequence":25,"stage":"backlog","status":"open","title":"wc -L, the width of the longest line","updated":"1798260961"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":339,"closed":"","created":"1798260961","id":"SB-4","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":2,"sequence":41,"stage":"backlog","status":"open","title":"wc -L, the width of the longest line","updated":"1798269965"}
 ---
 
 
@@ -11,4 +11,7 @@ Eleven of toybox's tests of `wc` wait for it; they are listed in `tests/toybox-d
 
 
 ## Comments
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":74,"created":"1798269965","id":"c1"} -->
+Submitted patch SB-4.p1 (revision 1): wc -L, the width of the longest line
 
