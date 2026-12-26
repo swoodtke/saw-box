@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":8,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798257194"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":9,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798257219"}
 ---
 
 
@@ -79,4 +79,9 @@ Revised patch SB-1.p1 to revision 2
 
 `fuzz.py` with seed 71, 1,500 rounds of each part: 0 wrong.
 
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":89,"created":"1798257219","id":"c7"} -->
+Tests passed for SB-1.p1 (revision 2)
+
+the gate's command changes: none → tools/gate.sh
 
