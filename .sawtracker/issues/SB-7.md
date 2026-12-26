@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":10,"sequence":64,"stage":"backlog","status":"open","title":"tail","updated":"1798284553"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":11,"sequence":65,"stage":"backlog","status":"open","title":"tail","updated":"1798284925"}
 ---
 
 
@@ -154,4 +154,22 @@ My own test of `-f` had one file whenever a character was cut, so it could not h
 
 <!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798284553","id":"c9"} -->
 Tests passed for SB-7.p1 (revision 3)
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":1538,"created":"1798284925","id":"c10"} -->
+Requested changes on patch SB-7.p1 (revision 3)
+
+**Held for one more place of the same fault: a file that begins anew while a character is held.** The two-file case is mended: 400 rounds of my random writer and 800 of copies, none wrong.
+
+`read_more` puts `file.cut` before whatever it reads next. When the file was emptied, or `-F` has another file under the name, that is not the rest of the character:
+```
+printf '1\n' >a; printf '2\n' >b; tail -s 0.02 -F a b &       # then, a moment between each:
+printf 'caf\303' >>a;  mv a a.old;  printf 'new\n' >a;  printf '\251\n' >>a.old
+tail: a: another file now
+tail: standard output: cannot write bytes that are not UTF-8 text      # status 1, and b is not followed any more
+```
+Every file there is text in the end. It is what a log does that is rotated while its writer has half a block out, since a buffer of 4,096 bytes ends inside a character as it likes, and `-F` is for rotated logs. `: >a` in place of the `mv` does the same with `-f` and with `-F`. The Mac's goes on in both.
+
+**The mend:** let `file.cut` go where the reading begins anew, in `read_more` at `move_to(0)` and in `look_again` where it opens. The rest of that character can never come, so the line that is written there already ("another file now", "shorter than it was") could say that a character was cut off. A case for each of the two places in `tests/program.saw`.
+
+All else I read in r3 is right: what was cut when `tail` begins, no title for a part of a character, and `take_cut`. The script is on the chat line.
 
