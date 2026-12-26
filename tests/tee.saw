@@ -52,8 +52,15 @@ func main() {
     check([scratch.as_string(), two], "f", "f", complaint: "tee: {scratch.as_string()}: Is a directory\n", status: 1)
     holds(two, "f")
 
-    check(["-x"], "", "", complaint: "tee: unknown option -x\nusage: tee [-a] [FILE...]\n", status: 1)
-    check(["-i"], "a", "", complaint: "tee: -i: not supported\n", status: 1)
+    check(["-x"], "", "", complaint: "tee: unknown option -x\nusage: tee [-ai] [FILE...]\n", status: 1)
+    check(["-i"], "a", "a")
+    check(["-i", one], "g", "g")
+    holds(one, "g")
+    check(["-ai", one], "h", "h")
+    check(["--append", one], "i", "i")
+    holds(one, "ghi")
+    check(["--ignore-interrupts", one], "j", "j")
+    holds(one, "j")
 
     try! File.remove(Path(one))
     try! File.remove(Path(two))

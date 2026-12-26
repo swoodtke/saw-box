@@ -5,7 +5,9 @@
 //! It runs what `blade build` made last, so build before testing.
 
 import sawbox.commands.table.{command_names}
-import std.process.{Command, CommandOutput}
+import std.duration.{Timed}
+import std.process.{Command, CommandOutput, ExitStatus}
+import std.signal.{Signal}
 
 // Runs a line of shell in which `$b` is the directory of links.
 func shell(line: String) -> CommandOutput {
@@ -33,6 +35,7 @@ func main() {
     output_file()
     line_by_line()
     copies()
+    interrupted()
     asking()
     moving_away()
     empty_names()
@@ -285,4 +288,40 @@ func moving_away() {
 func empty_names() {
     check("cd $b; ./rm '' 2>&1", "rm: : No such file or directory\n", status: 1)
     check("cd $b; echo 1 >f1; ./rm -f '' f1 2>&1; ls f1 2>/dev/null", "", status: 1)
+}
+
+// `tee` with an interrupt between two lines. It has shown the first, so that it
+// is reading when the interrupt comes.
+func interrupted() {
+    let kept = interrupt(["-i"])
+    assert(kept == ("a\nb\n", ExitStatus.Exited(code: 0)), "tee -i: wrote <{kept.0}>, {kept.1}")
+    let ended = interrupt([])
+    assert(ended == ("a\n", ExitStatus.Signaled(number: 2)), "tee: wrote <{ended.0}>, {ended.1}")
+}
+
+func interrupt(options: Vector<String>) -> (String, ExitStatus) {
+    let limit = Duration.secs(60)
+    var command = Command(program: ".build/test-links/tee")
+    try! command.args(move options)
+    command.pipe_stdin()
+    command.pipe_stdout()
+    command.kill_on_drop()
+    var child = try! command.spawn()
+    try! child.stdin!.write("a\n")
+    var shown = value(try! child.stdout!.read_until("a\n", timeout: limit))
+    try! child.signal(Signal.Interrupt)
+    // One that it ends is gone before the next line comes.
+    sleep(Duration.ms(100))
+    let _ = child.stdin!.write("b\n")
+    child.stdin!.close()
+    while {
+        let piece = value(try! child.stdout!.read(timeout: limit))
+        if piece.is_empty() { break }
+        try! shown.append(piece)
+    }
+    (try! shown.to_string(), value(try! child.wait(timeout: limit)))
+}
+
+func value<T>(answer: Timed<T>) -> T {
+    match move answer { case Value(found) -> found, case TimedOut -> panic("tee takes too long") }
 }

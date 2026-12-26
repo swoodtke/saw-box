@@ -1,5 +1,6 @@
 //! `tee`.
 
+import std.signal.{Signal, SignalWatch}
 import input.{reason}
 import options.{OptionReader}
 import streams.{Output, OutputError, Streams}
@@ -10,28 +11,32 @@ struct Target: NoCopy {
     output: Output?
 }
 
-/// `tee [-a] [FILE...]`: copies standard input to standard output and to every
-/// file, or with `-a` to the end of every file.
+/// `tee [-ai] [FILE...]`: copies standard input to standard output and to every
+/// file, or with `-a` to the end of every file. With `-i` an interrupt, such as
+/// Ctrl-C, doesn't end it.
 ///
 /// What was read is written before the next read. A file that can't be written
 /// doesn't stop the others, and nor does standard output.
 public func run_tee(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
     var appends = false
-    var reader = OptionReader("ai")
+    var ignores = false
+    var reader = OptionReader("ai", names: "append=a ignore-interrupts=i")
     while {
         let found = try reader.next(&args) catch {
             streams.complain("{error}")
-            streams.show_usage("tee [-a] [FILE...]")
+            streams.show_usage("tee [-ai] [FILE...]")
             return 1
         }
         guard let option = found else { break }
-        if option.letter == 0x69 {
-            // `std` can ignore an interrupt, but a program that uses it for that
-            // can't yet be linked on every system it has to run on.
-            streams.complain("-i: not supported")
+        if option.letter == 0x69 { ignores = true } else { appends = true }
+    }
+    // Nobody asks it whether one came. While it is there none ends the program.
+    var watch: SignalWatch? = None
+    if ignores {
+        watch = try SignalWatch.watch(Signal.Interrupt) catch {
+            streams.complain("-i: {error}")
             return 1
         }
-        appends = true
     }
     var status = 0
     var copies: Vector<Target> = []
