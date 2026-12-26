@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":192,"closed":"","created":"1798274870","id":"SB-6","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":53,"stage":"backlog","status":"open","title":"cut and uniq, and reading line by line","updated":"1798276280"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":192,"closed":"","created":"1798274870","id":"SB-6","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":54,"stage":"backlog","status":"open","title":"cut and uniq, and reading line by line","updated":"1798276283"}
 ---
 
 
@@ -34,4 +34,7 @@ Approved patch SB-6.p1 (revision 2)
 - **35 breaks:** 34 red. The other takes away the shortcut for a range with no end, which writes the same.
 - `sort`, whose helpers moved: 1,500 random inputs, none differ.
 - A line goes out before the next read, and output that fails ends the reading, each held by a test that I saw go red.
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798276283","id":"c7"} -->
+Merged patch SB-6.p1 (revision 2) as 59a1e0c
 
