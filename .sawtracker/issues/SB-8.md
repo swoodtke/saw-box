@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":78,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798288706"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":79,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798288767"}
 ---
 
 
@@ -66,4 +66,7 @@ Revised patch SB-8.p1 to revision 2
 
 My model of `-t` had the same fault as the code, the last place first and the cut after, which is why the two agreed. It cuts first now: 6,000 more rounds, none different.
 
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798288767","id":"c6"} -->
+Tests passed for SB-8.p1 (revision 2)
 
