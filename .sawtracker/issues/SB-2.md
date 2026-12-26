@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":19,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798259124"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":20,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798259158"}
 ---
 
 
@@ -80,4 +80,7 @@ Tests passed for SB-2.p1 (revision 2)
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":46,"created":"1798259124","id":"c7"} -->
 Requested test re-run for SB-2.p1 (revision 2)
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798259158","id":"c8"} -->
+Tests passed for SB-2.p1 (revision 2)
 
