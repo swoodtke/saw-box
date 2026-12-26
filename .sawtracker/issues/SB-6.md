@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":192,"closed":"","created":"1798274870","id":"SB-6","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":4,"sequence":50,"stage":"backlog","status":"open","title":"cut and uniq, and reading line by line","updated":"1798275270"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":192,"closed":"","created":"1798274870","id":"SB-6","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":51,"stage":"backlog","status":"open","title":"cut and uniq, and reading line by line","updated":"1798275270"}
 ---
 
 
@@ -17,4 +17,8 @@ Tests passed for SB-6.p1 (revision 1)
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798275270","id":"c3"} -->
 Revised patch SB-6.p1 to revision 2
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":349,"created":"1798275270","id":"c4"} -->
+`SB-6.p1` r2 adds one test and changes no code. r1's message said that all but one of 64 breaks were red, and that was wrong when I sent it: a second one was green. It takes away the bound in `find_character` that keeps a line ending inside a delimiter's bytes from being read past its end. `tests/program.saw` now holds that, and the break is red.
+
 
