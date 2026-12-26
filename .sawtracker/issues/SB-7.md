@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":61,"stage":"backlog","status":"open","title":"tail","updated":"1798282059"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":62,"stage":"backlog","status":"open","title":"tail","updated":"1798284501"}
 ---
 
 
@@ -140,4 +140,7 @@ It takes no odd writer: a read is 65,536 bytes, so a burst longer than that can 
 - **33 breaks:** 28 red and one that hangs. Four are green, and none shows in what is written: a short read of a file, memory given back, the wait of `-s 0`, and `-f` when the last file can no longer be read.
 - 1.5 GB through a pipe takes 4 MB of memory, for `-n`, `-c` and `-r -n`, and about half a second.
 - `head`'s output goes out before the next read now, held by a test. toybox's 26 pass.
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798284501","id":"c7"} -->
+Revised patch SB-7.p1 to revision 3
 
