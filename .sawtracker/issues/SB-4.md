@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":339,"closed":"","created":"1798260961","id":"SB-4","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":44,"stage":"backlog","status":"open","title":"wc -L, the width of the longest line","updated":"1798270372"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":339,"closed":"1798274870","created":"1798260961","id":"SB-4","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":45,"stage":"backlog","status":"closed","title":"wc -L, the width of the longest line","updated":"1798274870"}
 ---
 
 
@@ -32,4 +32,7 @@ Approved patch SB-4.p1 (revision 1)
 
 <!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798270372","id":"c4"} -->
 Merged patch SB-4.p1 (revision 1) as f10700d
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":84,"created":"1798274870","id":"c5","kind":"landing"} -->
+Landed as f10700d (`SB-4.p1` r1): `wc -L`, and `src/width.saw`, which `ls` will use.
 
