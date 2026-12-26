@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":10,"sequence":21,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798259383"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":11,"sequence":22,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798259385"}
 ---
 
 
@@ -92,4 +92,7 @@ Approved patch SB-2.p1 (revision 2)
 - Three checkouts over one new toolchain, each removed before the next, all build and pass here (`share.py`), and the server passed r2 twice, in two worktrees.
 - The vendored files are those of r1, toybox 0.8.15 byte for byte.
 - The old `~/.cache/sawbox/toolchain` on the server is of no use now, about half a gigabyte (545 MB here); whoever may can remove it.
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798259385","id":"c10"} -->
+Merged patch SB-2.p1 (revision 2) as c243347
 
