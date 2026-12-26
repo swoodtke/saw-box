@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":3,"sequence":57,"stage":"backlog","status":"open","title":"tail","updated":"1798280131"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":4,"sequence":58,"stage":"backlog","status":"open","title":"tail","updated":"1798280214"}
 ---
 
 
@@ -110,4 +110,7 @@ wc: 25 of 25 passed, 0 skipped
 == FAILED (1): tools/toybox-tests.sh
 (the test command exited with status 1)
 ```
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798280214","id":"c3"} -->
+Revised patch SB-7.p1 to revision 2
 
