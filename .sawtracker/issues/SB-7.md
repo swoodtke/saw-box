@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":60,"stage":"backlog","status":"open","title":"tail","updated":"1798280269"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":61,"stage":"backlog","status":"open","title":"tail","updated":"1798282059"}
 ---
 
 
@@ -120,4 +120,24 @@ Revised patch SB-7.p1 to revision 2
 
 <!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798280269","id":"c5"} -->
 Tests passed for SB-7.p1 (revision 2)
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":2000,"created":"1798282059","id":"c6"} -->
+Requested changes on patch SB-7.p1 (revision 2)
+
+**Held for one fault of `-f` with more than one file.** The rest is right.
+
+**`tail -f a b` ends with an error when a read stops inside a character and the other file has more.** Both files are text, but the first bytes of the character go into the output and the other file's text behind them, and what comes out is not UTF-8:
+```
+printf '1\n' >a; printf '2\n' >b; tail -s 0.05 -f a b &      # then, a moment between each:
+printf 'caf\303' >>a;  printf 'x\n' >>b;  printf '\251\n' >>a
+tail: standard output: cannot write bytes that are not UTF-8 text       # status 1, and nothing is followed any more
+```
+It takes no odd writer: a read is 65,536 bytes, so a burst longer than that can end inside a character, and `follow` goes on to the other file before it reads the rest. In 150 runs of a random writer it ended three times, each with two files that grew by some 100 KB at once. With one file `pass_on` keeps the cut character back, and that is right. Keep it per file: hold back in each `Followed` what a character lacks, or read one file to its end before the next and still hold back its last bytes.
+
+**What I tried:**
+- **2,884 random inputs** against my model, `-n` and `-c` with and without a sign, `-LINES`, `-r`, one file, two, a pipe in pieces, standard input from a place in a file: none differ, lines and newlines about the edge of a block among them, and standard input is left at its end. The Mac's agrees on each single file.
+- **`-f` and `-F`** over one file: no byte lost or twice, bursts of 100 KB and characters cut in two among them.
+- **33 breaks:** 28 red and one that hangs. Four are green, and none shows in what is written: a short read of a file, memory given back, the wait of `-s 0`, and `-f` when the last file can no longer be read.
+- 1.5 GB through a pipe takes 4 MB of memory, for `-n`, `-c` and `-r -n`, and about half a second.
+- `head`'s output goes out before the next read now, held by a test. toybox's 26 pass.
 
