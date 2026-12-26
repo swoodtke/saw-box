@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":4,"sequence":34,"stage":"backlog","status":"open","title":"sort","updated":"1798267863"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":35,"stage":"backlog","status":"open","title":"sort","updated":"1798268721"}
 ---
 
 
@@ -45,4 +45,7 @@ The cases for both are in the file I send in chat: with the mend all pass, each 
 - The command's other errors, a file that can't be written among them, end with 2 and leave the old file.
 
 **No change asked:** with `-d` and `-i` together the Mac's `sort` still counts a tab, and this one does not.
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798268721","id":"c4"} -->
+Revised patch SB-5.p1 to revision 2
 
