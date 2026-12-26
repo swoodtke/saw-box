@@ -1,0 +1,197 @@
+//! `md5sum`, `sha1sum` and `sha256sum`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.digests.{Algorithm, Digest}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `name` with `args` and `input` as standard input, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(name: String, args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory(name, input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "{name} {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+// The digests of `count` bytes, given in pieces of `piece`.
+func digests(count: Int, piece: Int) -> String {
+    var shown = StringBuilder()
+    for i in 0..3 {
+        var digest = Digest(if i == 0 { Algorithm.Md5 } else if i == 1 { Algorithm.Sha1 } else { Algorithm.Sha256 })
+        var at = 0
+        while at < count {
+            var bytes = Data()
+            for j in at..(at + piece).min(count) { try! bytes.push((j * 7 % 251) as UInt8) }
+            at += bytes.len()
+            digest.update(bytes)
+        }
+        try! shown.append("{digest.finish()} ")
+    }
+    shown.build()
+}
+
+func lengths(count: Int, want: String) {
+    let pieces: Vector<Int> = [1, 7, 63, 64, 65, 1000]
+    for piece in pieces.iter() {
+        assert(digests(count, piece) == want, "{count} bytes by {piece}: {digests(count, piece)}")
+    }
+}
+
+func scratch() -> Path { Path(".build/test-checksums") }
+
+func make(name: String, text: String) -> String {
+    let path = scratch().join(name)
+    let _ = try! (try! File.create(path)).write(try! text.to_data())
+    path.as_string()
+}
+
+func main() {
+    let _ = Directory.create_all(scratch())
+    // The examples of the standards.
+    check("md5sum", [], "", "d41d8cd98f00b204e9800998ecf8427e  -\n")
+    check("md5sum", [], "abc", "{md5_abc()}  -\n")
+    check("sha1sum", [], "abc", "a9993e364706816aba3e25717850c26c9cd0d89d  -\n")
+    check("sha256sum", [], "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\n")
+    // About the edges of a block, whatever the pieces it comes in.
+    lengths(1, "93b885adfe0da089cdf634904fd59f71 5ba93c9db0cff93f52b521d7420e43f6eda2784f 6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d ")
+    lengths(55, "a3c81137436036ad8b477da25301a150 a83f94113f5292bb7ed9d7df07178ad7d931341a 8af594de0e003fdee5c8bb088216c824349b4137070f559574f4a4bddd27b714 ")
+    lengths(56, "64c7901679c62fee89dae9fdc90f6cdc 372e1b20329e0b2862472089ac00c55505116275 db81bc2bfd43620591df192139062da77d4c376f1888ea3d2190bd07c8d901f9 ")
+    lengths(57, "de3640741df50a25ebfbf7bfad1df856 f5ae9bfabee67dd2d35e5473a943ddb5b7fef1d2 4d95ad65f5ec430c9a97ae9243b87d4d6fa0c474288c93cecfbfe9257e711780 ")
+    lengths(63, "ca2a2c51613f550d77bfa700fa71b2f3 6944938dc131b6453b7d9637cfcbad8a3db28104 bd535b38bf0d0d1a09d370b7e34b2696cea3767801a45d5611a4aaa6954e8527 ")
+    lengths(64, "c1e181645d10867b9810b9ab454f39fd aec4b7f13a2b75ec13bc0c3f13fa55caf97e621d 292be91abe8c0909fe3d26575af5755eee74d23816dc68c3ba41765136967654 ")
+    lengths(65, "8ce7034cd47c2e5766f920d9f6cd25b2 29a20455c2f21fa85c66014ff3b75bfcce5aaba5 ba65aedf7884642499a59ae124894611d986cf429e69f569488048af3a99e25a ")
+    lengths(119, "bbee0fa54927be9cec551823419525d6 43610a35bbf6783ba62fc82d421abc8b2f3e1abf d367ab298e74477421127b0b448667c37c006c636f5738f081c39388756e5fad ")
+    lengths(120, "bec94d18929378fdb98c26a97f1dba72 482b555c1bda1cd10f9bdc34081249810af9fd77 be7beb9c82089eb08da8fe6eb30c13b9d56869014e228a8c3eb0fdfe832efab2 ")
+    lengths(128, "3eba58a155f6aa0ef467626f0e78d53b ddde2e96d57b78eda0da1151110a11eaa1d21d7b cb5311e1d7aa8e11d6af7081f3ffc3e4efa008c7483a1a791fe170bf37546ba7 ")
+    lengths(1000, "4b2f37fc49a134b17c7275fd04a1b7ac 33f233c97a803d84a0db9f3dbc05b63ff2045d92 59425e4412e296fc74736673ce067027f384203f59c0d2c3e6be7b13347b3ffc ")
+    // Longer than its length in bits has room for in two bytes.
+    lengths(200_000, "933a1d4cb15c704ff3ef254fd45ad4fc 659fec6e05b1683ed5833de9dec9c4797a558d1b ff41b7e9cc397e9de1484b9ba8bd73b47c1bdfbc363d738bde401789cca5ef56 ")
+    writing()
+    long_files()
+    checking()
+    unusual_names()
+    mistakes()
+    try! Directory.remove(scratch())
+}
+
+func md5_abc() -> String { "900150983cd24fb0d6963f7d28e17f72" }
+
+func writing() {
+    let one = make("one", "abc")
+    let abc = md5_abc()
+    check("md5sum", [one, "-"], "", "{abc}  {one}\nd41d8cd98f00b204e9800998ecf8427e  -\n")
+    check("md5sum", ["-b", one], "", "{abc} *{one}\n")
+    check("md5sum", ["--binary", one], "", "{abc} *{one}\n")
+    check("md5sum", ["--tag", one], "", "MD5 ({one}) = {abc}\n")
+    check("sha1sum", ["--tag"], "abc", "SHA1 (-) = a9993e364706816aba3e25717850c26c9cd0d89d\n")
+    check("sha256sum", ["--tag"], "abc",
+          "SHA256 (-) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n")
+    check("md5sum", ["{one}x", one], "", "{abc}  {one}\n",
+          complaint: "md5sum: {one}x: No such file or directory\n", status: 1)
+    try! File.remove(Path(one))
+}
+
+// A file that takes several reads.
+func long_files() {
+    var text = StringBuilder()
+    for _ in 0..12_500 { try! text.append("0123456789abcde\n") }
+    let long = make("long", text.build())
+    check("md5sum", [long], "", "58228ec1e9dded060b0697c080028271  {long}\n")
+    check("sha1sum", [long], "", "c2a9ba6e86a9d4a29a2f72e5d038d91130038822  {long}\n")
+    check("sha256sum", [long], "", "27e7fa770d6fcd6234e3027f5bd7c3b120c547282ebcd366d9e5d69fdd24a397  {long}\n")
+    try! File.remove(Path(long))
+}
+
+func checking() {
+    let one = make("one", "abc")
+    let two = make("two words", "")
+    let abc = md5_abc()
+    let none = "d41d8cd98f00b204e9800998ecf8427e"
+    let wrong = "d41d8cd98f00b204e9800998ecf8427f"
+    check("md5sum", ["-c"], "{abc}  {one}\n{none} *{two}\n", "{one}: OK\n{two}: OK\n")
+    // One blank will do, capitals too, and a list may lack its last newline.
+    check("md5sum", ["--check"], "{none} {two}\n{abc.to_uppercase()}  {one}", "{two}: OK\n{one}: OK\n")
+    check("md5sum", ["-c"], "MD5 ({two}) = {none}\n", "{two}: OK\n")
+    check("sha1sum", ["-c"], "a9993e364706816aba3e25717850c26c9cd0d89d  {one}\n", "{one}: OK\n")
+    check("md5sum", ["-c"], "{wrong}  {one}\n{abc}  {one}\n", "{one}: FAILED\n{one}: OK\n",
+          complaint: "md5sum: WARNING: 1 computed checksum did NOT match\n", status: 1)
+    check("md5sum", ["-c"], "{wrong}  {one}\n{wrong}  {two}\n", "{one}: FAILED\n{two}: FAILED\n",
+          complaint: "md5sum: WARNING: 2 computed checksums did NOT match\n", status: 1)
+    check("md5sum", ["-c"], "{abc}  {one}x\n{abc}  {one}\n", "{one}x: FAILED open or read\n{one}: OK\n",
+          complaint: "md5sum: {one}x: No such file or directory\nmd5sum: WARNING: 1 listed file could not be read\n", status: 1)
+    // A line that is no checksum is told of, and fails with `--strict` alone.
+    check("md5sum", ["-c"], "junk\n{abc}  {one}\n", "{one}: OK\n", complaint: "md5sum: WARNING: 1 line is no checksum\n")
+    check("md5sum", ["-c", "--strict"], "junk\n\n{abc}  {one}\n", "{one}: OK\n",
+          complaint: "md5sum: WARNING: 2 lines are no checksums\n", status: 1)
+    check("md5sum", ["-c", "--quiet"], "{abc}  {one}\n{wrong}  {two}\n", "{two}: FAILED\n",
+          complaint: "md5sum: WARNING: 1 computed checksum did NOT match\n", status: 1)
+    check("md5sum", ["-c", "--status"], "junk\n{abc}  {one}\n", "")
+    check("md5sum", ["-cs"], "{wrong}  {one}\n", "", status: 1)
+    check("md5sum", ["-c", "--ignore-missing"], "{abc}  {one}x\n{abc}  {one}\n", "{one}: OK\n")
+    check("md5sum", ["-c", "--ignore-missing"], "{abc}  {one}x\n", "",
+          complaint: "md5sum: standard input: none of its files is there\n", status: 1)
+    check("md5sum", ["-cs", "--ignore-missing"], "{abc}  {one}x\n", "", status: 1)
+    // A directory is there, and can't be read.
+    check("md5sum", ["-c", "--ignore-missing"], "{abc}  {scratch().as_string()}\n", "{scratch().as_string()}: FAILED open or read\n",
+          complaint: "md5sum: {scratch().as_string()}: Is a directory\nmd5sum: WARNING: 1 listed file could not be read\n", status: 1)
+    // Several lists, one of which has nothing.
+    let list = make("list", "{abc}  {one}\n")
+    let empty = make("empty", "")
+    check("md5sum", ["-c", empty, list, "{list}x"], "", "{one}: OK\n",
+          complaint: "md5sum: {empty}: no line of it is a MD5 checksum\nmd5sum: {list}x: No such file or directory\n", status: 1)
+    // `-` in a list is standard input.
+    let dash = make("dash", "{abc}  -\n")
+    check("md5sum", ["-c", dash], "abc", "-: OK\n")
+    check("md5sum", ["-c", "--ignore-missing", dash], "abc", "-: OK\n")
+    lines_that_are_none(one)
+    let made: Vector<String> = [one, two, list, empty, dash]
+    for path in made.iter() { try! File.remove(Path(path)) }
+}
+
+func lines_that_are_none(one: String) {
+    let abc = md5_abc()
+    let lines: Vector<String> = ["", "{abc}", "{abc} ", "{abc}  ", "{abc}\t{one}", "{abc}a  {one}", "g{abc.substring(1, 32)}  {one}",
+                                 "/{abc.substring(1, 32)}  {one}", " {abc}  {one}", "MD5 () = {abc}", "MD5 ({one}) - {abc}",
+                                 "SHA1 ({one}) = {abc}", "MD5 (é) = {abc.substring(1, 32)}",
+                                 "MD5 (aé) = {abc.substring(2, 32)}", "é{abc}", "{abc.substring(1, 32)}é  a", "\\é", "MD5 (é", "MD5 ({one}) = g{abc.substring(1, 32)}", "MD5 (", "\\{abc}  a\\", "\\{abc}  a\\x",
+                                 "a9993e364706816aba3e25717850c26c9cd0d89d  {one}"]
+    for line in lines.iter() {
+        check("md5sum", ["-c"], "{line}\n", "",
+              complaint: "md5sum: standard input: no line of it is a MD5 checksum\n", status: 1)
+    }
+}
+
+// A name that would break its line is written with escapes, and read so again.
+func unusual_names() {
+    let abc = md5_abc()
+    let odd = make("a\\b\nc\rd", "abc")
+    let shown = "{scratch().as_string()}/a\\\\b\\nc\\rd"
+    check("md5sum", [odd], "", "\\{abc}  {shown}\n")
+    check("md5sum", ["--tag", odd], "", "\\MD5 ({shown}) = {abc}\n")
+    check("md5sum", ["-c"], "\\{abc}  {shown}\n\\MD5 ({shown}) = {abc}\n", "\\{shown}: OK\n\\{shown}: OK\n")
+    try! File.remove(Path(odd))
+    // One that looks like the end of a line of `--tag`.
+    let tricky = make("x) = y", "abc")
+    check("md5sum", ["-c"], "MD5 ({tricky}) = {abc}\n", "{tricky}: OK\n")
+    try! File.remove(Path(tricky))
+}
+
+func mistakes() {
+    let usage = "usage: md5sum [-b] [--tag] [FILE...] | md5sum -c [-s] [--ignore-missing] [--quiet] [--strict] [FILE...]\n"
+    check("md5sum", ["-x"], "", "", complaint: "md5sum: unknown option -x\n{usage}", status: 1)
+    check("md5sum", ["--nope"], "", "", complaint: "md5sum: unknown option --nope\n{usage}", status: 1)
+    let writing: Vector<String> = ["-b", "--tag"]
+    for option in writing.iter() {
+        check("md5sum", ["-c", option], "", "", complaint: "md5sum: -b and --tag are for writing digests, not for -c\n{usage}", status: 1)
+    }
+    let checking: Vector<String> = ["-s", "--status", "--quiet", "--strict", "--ignore-missing"]
+    for option in checking.iter() {
+        check("md5sum", [option], "", "", complaint: "md5sum: -s, --ignore-missing, --quiet and --strict go with -c\n{usage}", status: 1)
+    }
+}

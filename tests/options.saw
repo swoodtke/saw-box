@@ -1,0 +1,50 @@
+//! How options are read, by what `OptionReader` answers.
+
+import sawbox.options.{OptionReader, name_of}
+
+// Reads `args`, and holds what comes of them to what is wanted: each option's
+// letter and its value in brackets, then the operands, or what is wrong.
+func check(letters: String, names: String, args: Vector<String>, want: String, after_operands: Bool = false) {
+    var reader = OptionReader(letters, names: names, after_operands: after_operands)
+    var got = StringBuilder()
+    while {
+        let found = try reader.next(&args[..]) catch {
+            try! got.append("{error}")
+            break
+        }
+        guard let option = found else {
+            try! got.append("| {reader.operands_in(&args[..]).join(" ")}")
+            break
+        }
+        try! got.append("{name_of(option.letter)}[{option.value}] ")
+    }
+    let text = got.build()
+    assert(text == want, "{args.join(" ")}: <{text}>, not <{want}>")
+}
+
+func main() {
+    check("ab:", "", ["-a", "-b", "x", "y"], "a[] b[x] | y")
+    check("ab:", "", ["-abx", "y"], "a[] b[x] | y")
+    check("ab:", "", ["y", "-a"], "| y -a")
+    check("ab:", "", ["y", "-a", "z", "--", "-b"], "a[] | y z -b", after_operands: true)
+    check("ab:", "", ["--", "-a"], "| -a")
+    check("ab:", "", ["--all"], "unknown option --")
+
+    let names = "all=a before=b be=e"
+    check("ab:e", names, ["--all", "--before", "x", "y"], "a[] b[x] | y")
+    check("ab:e", names, ["--before=x=y", "--all", "-a"], "b[x=y] a[] a[] | ")
+    check("ab:e", names, ["--before=", "y"], "b[] | y")
+    check("ab:e", names, ["--be", "y"], "e[] | y")
+    check("ab:e", names, ["y", "--all"], "a[] | y", after_operands: true)
+    check("ab:e", names, ["--", "--all"], "| --all")
+    check("ab:e", names, ["--before"], "option --before needs a value")
+    check("ab:e", names, ["--all=1"], "option --all takes no value")
+    check("ab:e", names, ["--all="], "option --all takes no value")
+    let wrong: Vector<String> = ["bef", "befor", "ll", "al", "all=a be", "a", "before=b be"]
+    for name in wrong.iter() {
+        let shown = if let end = name.index_of("=") { name.substring(0, end) } else { name }
+        // A name that has a value beside it is looked for without that.
+        if shown == "all" || shown == "before" { continue }
+        check("ab:e", names, ["--{name}"], "unknown option --{shown}")
+    }
+}

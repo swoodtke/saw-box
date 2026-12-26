@@ -1,0 +1,240 @@
+//! Digests: MD5 (RFC 1321), and SHA-1 and SHA-256 (FIPS 180-4).
+//!
+//! All three take a message in blocks of 64 bytes, after which come a 1 bit,
+//! zeros and the message's length in bits.
+
+import std.data.{Data}
+
+static BLOCK: Int = 64
+
+/// A way to make a digest.
+public enum Algorithm {
+    case Md5,
+    case Sha1,
+    case Sha256
+}
+
+@synthesize
+extension Algorithm: Equatable {}
+
+extension Algorithm {
+    /// Its name, as `--tag` writes it.
+    public func name(&self) -> String {
+        match self { case Md5 -> "MD5", case Sha1 -> "SHA1", case Sha256 -> "SHA256" }
+    }
+
+    /// How many hexadecimal digits its digests have.
+    public func digits(&self) -> Int { match self { case Md5 -> 32, case Sha1 -> 40, case Sha256 -> 64 } }
+}
+
+// The fractions of the sines of 1 to 64, as MD5 adds them.
+static SINES: [UInt32; 64] = [
+    0xd76a_a478, 0xe8c7_b756, 0x2420_70db, 0xc1bd_ceee, 0xf57c_0faf,
+    0x4787_c62a, 0xa830_4613, 0xfd46_9501, 0x6980_98d8, 0x8b44_f7af,
+    0xffff_5bb1, 0x895c_d7be, 0x6b90_1122, 0xfd98_7193, 0xa679_438e,
+    0x49b4_0821, 0xf61e_2562, 0xc040_b340, 0x265e_5a51, 0xe9b6_c7aa,
+    0xd62f_105d, 0x0244_1453, 0xd8a1_e681, 0xe7d3_fbc8, 0x21e1_cde6,
+    0xc337_07d6, 0xf4d5_0d87, 0x455a_14ed, 0xa9e3_e905, 0xfcef_a3f8,
+    0x676f_02d9, 0x8d2a_4c8a, 0xfffa_3942, 0x8771_f681, 0x6d9d_6122,
+    0xfde5_380c, 0xa4be_ea44, 0x4bde_cfa9, 0xf6bb_4b60, 0xbebf_bc70,
+    0x289b_7ec6, 0xeaa1_27fa, 0xd4ef_3085, 0x0488_1d05, 0xd9d4_d039,
+    0xe6db_99e5, 0x1fa2_7cf8, 0xc4ac_5665, 0xf429_2244, 0x432a_ff97,
+    0xab94_23a7, 0xfc93_a039, 0x655b_59c3, 0x8f0c_cc92, 0xffef_f47d,
+    0x8584_5dd1, 0x6fa8_7e4f, 0xfe2c_e6e0, 0xa301_4314, 0x4e08_11a1,
+    0xf753_7e82, 0xbd3a_f235, 0x2ad7_d2bb, 0xeb86_d391
+]
+
+// The fractions of the cube roots of the first 64 primes, as SHA-256 adds them.
+static ROOTS: [UInt32; 64] = [
+    0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b,
+    0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01,
+    0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7,
+    0xc19b_f174, 0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc,
+    0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da, 0x983e_5152,
+    0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7, 0xc6e0_0bf3, 0xd5a7_9147,
+    0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc,
+    0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
+    0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3, 0xd192_e819,
+    0xd699_0624, 0xf40e_3585, 0x106a_a070, 0x19a4_c116, 0x1e37_6c08,
+    0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f,
+    0x682e_6ff3, 0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208,
+    0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2
+]
+
+// How far each of four steps of MD5 turns its sum, for each quarter of them.
+static TURNS: [Int; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
+
+/// A digest in the making.
+public struct Digest: NoCopy {
+    private algorithm: Algorithm
+    private state: [UInt32; 8]
+    // The words that a block is made into.
+    private words: [UInt32; 80]
+    // The beginning of a block, whose rest is to come.
+    private held: Data
+    private total: Int
+}
+
+extension Digest {
+    /// The digest of an empty message.
+    public init(algorithm: Algorithm) -> Digest {
+        let state: [UInt32; 8] = match algorithm {
+            case Sha256 -> [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
+                            0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19],
+            // MD5 has the first four of SHA-1's five.
+            case _ -> [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0, 0, 0, 0]
+        }
+        Digest(algorithm: algorithm, state: state, words: [0; 80], held: Data(), total: 0)
+    }
+
+    /// Adds `bytes` to the message.
+    public func update(&var self, bytes: Data) {
+        self.total += bytes.len()
+        var from = 0
+        if not self.held.is_empty() {
+            from = (BLOCK - self.held.len()).min(bytes.len())
+            try! self.held.append(bytes.slice(0, from)!)
+            if self.held.len() < BLOCK { return }
+            let block = self.held
+            self.held = Data()
+            self.take(&block[..], 0)
+        }
+        while bytes.len() - from >= BLOCK {
+            self.take(&bytes[..], from)
+            from += BLOCK
+        }
+        if from < bytes.len() { self.held = try! bytes.slice(from, bytes.len())!.detached() }
+    }
+
+    /// Ends the message, and returns its digest in hexadecimal.
+    public func finish(&var self) -> String {
+        let bits = self.total as UInt64 &* 8
+        var end = Data()
+        try! end.push(0x80)
+        while (self.held.len() + end.len()) % BLOCK != BLOCK - 8 { try! end.push(0) }
+        let little = self.algorithm == Algorithm.Md5
+        for i in 0..8 { try! end.push((bits >> (8 * (if little { i } else { 7 - i })) & 0xFF) as UInt8) }
+        self.update(end)
+        var text = StringBuilder()
+        for i in 0..self.algorithm.digits() / 8 {
+            for j in 0..4 {
+                let byte = self.state[i] >> (8 * (if little { j } else { 3 - j })) & 0xFF
+                if byte < 0x10 { try! text.append("0") }
+                try! text.append(byte.to_string(radix: 16))
+            }
+        }
+        text.build()
+    }
+
+    // Takes the block that begins at `from`.
+    func take(&var self, bytes: &[UInt8], from: Int) {
+        let little = self.algorithm == Algorithm.Md5
+        for i in 0..16 {
+            let at = from + 4 * i
+            let a = bytes[at] as UInt32
+            let b = bytes[at + 1] as UInt32
+            let c = bytes[at + 2] as UInt32
+            let d = bytes[at + 3] as UInt32
+            self.words[i] = if little { a | b << 8 | c << 16 | d << 24 } else { a << 24 | b << 16 | c << 8 | d }
+        }
+        match self.algorithm {
+            case Md5 -> self.mix_md5(),
+            case Sha1 -> self.mix_sha1(),
+            case Sha256 -> self.mix_sha256()
+        }
+    }
+
+    func mix_md5(&var self) {
+        var a = self.state[0]
+        var b = self.state[1]
+        var c = self.state[2]
+        var d = self.state[3]
+        for i in 0..64 {
+            var mixed: UInt32 = 0
+            var word = 0
+            if i < 16 {
+                mixed = b & c | ~b & d
+                word = i
+            } else if i < 32 {
+                mixed = d & b | ~d & c
+                word = (5 * i + 1) % 16
+            } else if i < 48 {
+                mixed = b ^ c ^ d
+                word = (3 * i + 5) % 16
+            } else {
+                mixed = c ^ (b | ~d)
+                word = 7 * i % 16
+            }
+            let sum = a &+ mixed &+ SINES[i] &+ self.words[word]
+            a = d
+            d = c
+            c = b
+            b = b &+ sum.rotate_left(TURNS[i / 16 * 4 + i % 4])
+        }
+        self.add([a, b, c, d, 0, 0, 0, 0])
+    }
+
+    func mix_sha1(&var self) {
+        for i in 16..80 {
+            let mixed = self.words[i - 3] ^ self.words[i - 8] ^ self.words[i - 14] ^ self.words[i - 16]
+            self.words[i] = mixed.rotate_left(1)
+        }
+        var a = self.state[0]
+        var b = self.state[1]
+        var c = self.state[2]
+        var d = self.state[3]
+        var e = self.state[4]
+        for i in 0..80 {
+            let mixed = if i < 20 {
+                (b & c | ~b & d) &+ 0x5a82_7999
+            } else if i < 40 {
+                (b ^ c ^ d) &+ 0x6ed9_eba1
+            } else if i < 60 {
+                (b & c | b & d | c & d) &+ 0x8f1b_bcdc
+            } else {
+                (b ^ c ^ d) &+ 0xca62_c1d6
+            }
+            let sum = a.rotate_left(5) &+ mixed &+ e &+ self.words[i]
+            e = d
+            d = c
+            c = b.rotate_left(30)
+            b = a
+            a = sum
+        }
+        self.add([a, b, c, d, e, 0, 0, 0])
+    }
+
+    func mix_sha256(&var self) {
+        for i in 16..64 {
+            let x = self.words[i - 15]
+            let y = self.words[i - 2]
+            let small = x.rotate_right(7) ^ x.rotate_right(18) ^ x >> 3
+            let large = y.rotate_right(17) ^ y.rotate_right(19) ^ y >> 10
+            self.words[i] = self.words[i - 16] &+ small &+ self.words[i - 7] &+ large
+        }
+        var a = self.state[0]
+        var b = self.state[1]
+        var c = self.state[2]
+        var d = self.state[3]
+        var e = self.state[4]
+        var f = self.state[5]
+        var g = self.state[6]
+        var h = self.state[7]
+        for i in 0..64 {
+            let turned = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)
+            let sum = h &+ turned &+ (e & f ^ ~e & g) &+ ROOTS[i] &+ self.words[i]
+            let other = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)) &+ (a & b ^ a & c ^ b & c)
+            h = g
+            g = f
+            f = e
+            e = d &+ sum
+            d = c
+            c = b
+            b = a
+            a = sum &+ other
+        }
+        self.add([a, b, c, d, e, f, g, h])
+    }
+
+    func add(&var self, mixed: [UInt32; 8]) { for i in 0..8 { self.state[i] = self.state[i] &+ mixed[i] } }
+}

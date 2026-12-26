@@ -19,3 +19,4 @@ head file	It gives an option after an operand, which POSIX makes an operand.
 cut -d newline	A line holds no newline, so none has this delimiter and each goes out as it is.
 cat binary	`print` writes no bytes that are not text.
 tr -t one arg	A translation needs two strings, and one alone is a mistake.
+md5sum -c multiple	It gives an option after an operand, which POSIX makes an operand.

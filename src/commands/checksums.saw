@@ -1,0 +1,241 @@
+//! `md5sum`, `sha1sum` and `sha256sum`.
+
+import std.data.{Data}
+import std.file.{File}
+import std.path.{Path}
+import digests.{Algorithm, Digest}
+import input.{reason, title}
+import lines.{Lines}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+// What `OptionReader` answers for a name that has no letter. `--tag` is the one
+// that is left.
+static IGNORE_MISSING: UInt8 = 1
+static QUIET: UInt8 = 2
+static STRICT: UInt8 = 3
+
+struct Request {
+    algorithm: Algorithm
+    check: Bool
+    binary: Bool
+    tag: Bool
+    // For `-c`: leave out files that aren't there, the lines that say "OK", or
+    // every line; and fail for a line that is no checksum.
+    ignore_missing: Bool
+    quiet: Bool
+    silent: Bool
+    strict: Bool
+}
+
+/// `md5sum [-b] [--tag] [FILE...]` writes the digest of each file, and
+/// `md5sum -c [-s] [--ignore-missing] [--quiet] [--strict] [FILE...]` reads such
+/// lines and says which of the files still have the digest that is given.
+public func run_checksum(args: &[String], algorithm: Algorithm, streams: &var Streams) -> Result<Int, OutputError> {
+    var request = Request(algorithm: algorithm, check: false, binary: false, tag: false, ignore_missing: false,
+                          quiet: false, silent: false, strict: false)
+    var reader = OptionReader("bcs", names: "binary=b check=c ignore-missing=\u{1} quiet=\u{2} status=s strict=\u{3} tag=\u{4}")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return checksum_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x62 -> { request.binary = true },
+            case 0x63 -> { request.check = true },
+            case 0x73 -> { request.silent = true },
+            case letter if letter == IGNORE_MISSING -> { request.ignore_missing = true },
+            case letter if letter == QUIET -> { request.quiet = true },
+            case letter if letter == STRICT -> { request.strict = true },
+            case _ -> { request.tag = true }
+        }
+    }
+    if request.check && (request.binary || request.tag) {
+        streams.complain("-b and --tag are for writing digests, not for -c")
+        return checksum_usage(&var streams)
+    }
+    if not request.check && (request.ignore_missing || request.quiet || request.silent || request.strict) {
+        streams.complain("-s, --ignore-missing, --quiet and --strict go with -c")
+        return checksum_usage(&var streams)
+    }
+    let first = reader.operands()
+    var status = 0
+    for i in first..args.len().max(first + 1) {
+        let operand = if i < args.len() { args[i] } else { "-" }
+        if request.check {
+            if not (try check_list(operand, &request, &var streams)) { status = 1 }
+            continue
+        }
+        guard let digest = digest_of(operand, algorithm, &var streams) else {
+            status = 1
+            continue
+        }
+        try write_digest(digest, operand, &request, &var streams)
+    }
+    status
+}
+
+func checksum_usage(streams: &var Streams) -> Int {
+    streams.show_usage("{streams.name} [-b] [--tag] [FILE...] | {streams.name} -c [-s] [--ignore-missing] [--quiet] [--strict] [FILE...]")
+    1
+}
+
+// The digest of a file, or `None` after a complaint.
+func digest_of(operand: String, algorithm: Algorithm, streams: &var Streams) -> String? {
+    guard var input = streams.open(operand) else { return None }
+    var digest = Digest(algorithm)
+    while {
+        let piece = try input.read() catch {
+            streams.complain("{title(operand)}: {reason(error)}")
+            return None
+        }
+        if piece.is_empty() { return digest.finish() }
+        digest.update(piece)
+    }
+}
+
+// Writes one line. A name with a newline or a backslash in it has them as `\n`
+// and `\\`, and then the line begins with a backslash.
+func write_digest(digest: String, name: String, request: &Request, streams: &var Streams) -> Result<Void, OutputError> {
+    let shown = escaped(name)
+    if shown != name { try streams.out.write("\\") }
+    if request.tag { return streams.out.write("{request.algorithm.name()} ({shown}) = {digest}\n") }
+    streams.out.write("{digest} {if request.binary { "*" } else { " " }}{shown}\n")
+}
+
+func escaped(name: String) -> String {
+    var text = StringBuilder()
+    for byte in name.bytes() {
+        match byte as UInt8 {
+            case 0x0A -> try! text.append("\\n"),
+            case 0x0D -> try! text.append("\\r"),
+            case 0x5C -> try! text.append("\\\\"),
+            case _ -> try! text.append(byte)
+        }
+    }
+    text.build()
+}
+
+// The name that `escaped` made `text` of, or `None` when it can't have.
+func unescaped(text: String) -> String? {
+    var name = StringBuilder()
+    var at = 0
+    while at < text.len() {
+        var byte = text.byte_at(at)
+        at += 1
+        if byte == 0x5C {
+            if at == text.len() { return None }
+            byte = match text.byte_at(at) as UInt8 {
+                case 0x6E -> Byte(0x0A), case 0x72 -> Byte(0x0D), case 0x5C -> Byte(0x5C),
+                case _ -> { return None }
+            }
+            at += 1
+        }
+        try! name.append(byte)
+    }
+    name.build()
+}
+
+// A line of a list: the digest a file should have.
+struct Entry {
+    digest: String
+    name: String
+}
+
+// Reads a line that `write_digest` could have written, with one blank or two, or
+// as `--tag` has it. `None` when it is no such line.
+func read_entry(line: Data, algorithm: Algorithm) -> Entry? {
+    guard var text = try? line.to_string() else { return None }
+    let has_escapes = text.starts_with("\\")
+    if has_escapes { text = text.substring(1, text.len()) }
+    let digits = algorithm.digits()
+    let front = "{algorithm.name()} ("
+    var digest = ""
+    var name = ""
+    if text.starts_with(front) {
+        // `) = ` and the digest are at the end, whatever the name holds.
+        let end = text.len() - digits - 4
+        if end <= front.len() || not has_at(text, end, ") = ") { return None }
+        digest = text.substring(end + 4, text.len())
+        name = text.substring(front.len(), end)
+    } else {
+        if text.len() < digits + 2 || text.byte_at(digits) != 0x20 { return None }
+        digest = text.substring(0, digits)
+        let marked = text.byte_at(digits + 1) == 0x20 || text.byte_at(digits + 1) == 0x2A
+        name = text.substring(digits + (if marked { 2 } else { 1 }), text.len())
+    }
+    if name.is_empty() { return None }
+    for byte in digest.bytes() {
+        let small = byte as UInt8 | 0x20
+        if not (byte >= 0x30 && byte <= 0x39) && not (small >= 0x61 && small <= 0x66) { return None }
+    }
+    if has_escapes {
+        guard let plain = unescaped(name) else { return None }
+        name = plain
+    }
+    Entry(digest: digest.to_lowercase(), name: name)
+}
+
+// Whether `part` is at `at`, which may be inside a character.
+func has_at(text: String, at: Int, part: String) -> Bool {
+    for i in 0..part.len() { if text.byte_at(at + i) != part.byte_at(i) { return false } }
+    true
+}
+
+// Checks every file of a list. Returns whether all is as the list says.
+func check_list(operand: String, request: &Request, streams: &var Streams) -> Result<Bool, OutputError> {
+    guard var input = streams.open(operand) else { return false }
+    var lines = Lines(move input)
+    var entries = 0
+    var checked = 0
+    var no_entry = 0
+    var unread = 0
+    var different = 0
+    while {
+        let found = try lines.next(&var streams.out) catch {
+            streams.complain("{title(operand)}: {reason(error)}")
+            return false
+        }
+        guard let line = found else { break }
+        guard let entry = read_entry(line, request.algorithm) else {
+            no_entry += 1
+            continue
+        }
+        entries += 1
+        if request.ignore_missing && entry.name != "-" && not File.exists(Path(entry.name)) { continue }
+        let digest = digest_of(entry.name, request.algorithm, &var streams)
+        var result = "OK"
+        if let known = digest {
+            checked += 1
+            if known != entry.digest {
+                different += 1
+                result = "FAILED"
+            }
+        } else {
+            unread += 1
+            result = "FAILED open or read"
+        }
+        if request.silent || (request.quiet && result == "OK") { continue }
+        let shown = escaped(entry.name)
+        try streams.out.write("{if shown == entry.name { "" } else { "\\" }}{shown}: {result}\n")
+    }
+    if entries == 0 {
+        streams.complain("{title(operand)}: no line of it is a {request.algorithm.name()} checksum")
+        return false
+    }
+    if not request.silent {
+        warn(no_entry, "line is no checksum", "lines are no checksums", &var streams)
+        warn(unread, "listed file could not be read", "listed files could not be read", &var streams)
+        warn(different, "computed checksum did NOT match", "computed checksums did NOT match", &var streams)
+    }
+    if request.ignore_missing && checked == 0 && unread == 0 {
+        if not request.silent { streams.complain("{title(operand)}: none of its files is there") }
+        return false
+    }
+    unread == 0 && different == 0 && not (request.strict && no_entry > 0)
+}
+
+func warn(count: Int, one: String, several: String, streams: &var Streams) {
+    if count > 0 { streams.complain("WARNING: {count} {if count == 1 { one } else { several }}") }
+}

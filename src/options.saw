@@ -3,6 +3,9 @@
 //! `-abc` is `-a -b -c`, an option's value is the rest of its argument or the
 //! next one, `--` ends the options, and so does the first operand, but for a
 //! command that POSIX lets take options after it. `-` alone is an operand.
+//!
+//! Beside POSIX, an option may have a name too: `--check` for `-c`, and
+//! `--lines=5` or `--lines 5` for `-n 5`.
 
 /// One option a command line held.
 public struct FoundOption {
@@ -17,7 +20,9 @@ public enum OptionError {
     /// The command has no such option.
     case Unknown(option: String),
     /// The option needs a value, and the command line ends.
-    case MissingValue(option: String)
+    case MissingValue(option: String),
+    /// The option takes no value, and the command line has one.
+    case NeedlessValue(option: String)
 }
 
 extension OptionError: Error {
@@ -31,6 +36,11 @@ extension OptionError: Error {
                 try! into.append("option -")
                 try! into.append(option)
                 try! into.append(" needs a value")
+            },
+            case NeedlessValue(option) -> {
+                try! into.append("option -")
+                try! into.append(option)
+                try! into.append(" takes no value")
             }
         }
     }
@@ -39,6 +49,7 @@ extension OptionError: Error {
 /// Reads the options at the head of a command line, one at a time.
 public struct OptionReader: NoCopy {
     letters: String
+    names: String
     negative_numbers: Bool
     index: Int
     // Where the next letter is in `args[index]`, or 0 between arguments.
@@ -53,8 +64,13 @@ extension OptionReader {
     /// that takes a value. With `negative_numbers`, an argument such as `-5` or
     /// `-.5` is an operand. With `after_operands`, options may stand among the
     /// operands, up to a `--`; `operands_in` then says what the operands are.
-    public init(letters: String, negative_numbers: Bool = false, after_operands: Bool = false) -> OptionReader {
-        OptionReader(letters: letters, negative_numbers: negative_numbers, index: 0, offset: 0,
+    ///
+    /// `names` has the names of options, parted by blanks, each as `check=c`: what
+    /// `next` answers for it is that letter. One that has a name alone gets a
+    /// character that nobody types.
+    public init(letters: String, names: String = "", negative_numbers: Bool = false,
+                after_operands: Bool = false) -> OptionReader {
+        OptionReader(letters: letters, names: names, negative_numbers: negative_numbers, index: 0, offset: 0,
                      after_operands: after_operands, passed: [])
     }
 
@@ -72,6 +88,7 @@ extension OptionReader {
                 self.index += 1
                 return None
             }
+            if word.starts_with("--") && not self.names.is_empty() { return try self.named(word, &args) }
             if self.negative_numbers && begins_number(word) { return None }
             self.offset = 1
         }
@@ -94,6 +111,27 @@ extension OptionReader {
         let value = args[self.index]
         self.index += 1
         return FoundOption(letter: letter, value: value)
+    }
+
+    // The option of a word that begins with `--`.
+    func named(&var self, word: String, args: &[String]) -> Result<FoundOption?, OptionError> {
+        let end = word.index_of("=") ?? word.len()
+        let name = word.substring(2, end)
+        // Nothing in a name can make this find part of another one.
+        guard let place = " {self.names}".index_of(" {name}=") else {
+            return OptionError.Unknown(option: word.substring(1, end))
+        }
+        let letter = self.names.byte_at(place + name.len() + 1)
+        self.index += 1
+        let takes_value = self.place_of(letter).is_some() && self.letters.contains("{name_of(letter)}:")
+        if not takes_value {
+            if end < word.len() { return OptionError.NeedlessValue(option: word.substring(1, end)) }
+            return FoundOption(letter: letter, value: "")
+        }
+        if end < word.len() { return FoundOption(letter: letter, value: word.substring(end + 1, word.len())) }
+        if self.index == args.len() { return OptionError.MissingValue(option: word.substring(1, end)) }
+        self.index += 1
+        return FoundOption(letter: letter, value: args[self.index - 1])
     }
 
     /// The index of the first operand, once `next` has returned `None`.

@@ -29,11 +29,18 @@ func main() {
     errors()
     long_output()
     standard_input()
+    unreadable_input()
     output_file()
     line_by_line()
     copies()
     following()
     let _ = shell("rm -r $b")
+}
+
+// A directory can be opened as standard input, and only reading it fails.
+func unreadable_input() {
+    check("$b/md5sum <src 2>&1", "md5sum: standard input: Is a directory\n", status: 1)
+    check("$b/md5sum -c <src 2>&1", "md5sum: standard input: Is a directory\n", status: 1)
 }
 
 func names() {

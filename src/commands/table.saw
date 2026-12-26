@@ -2,8 +2,10 @@
 
 import basics.{run_clear, run_false, run_true, run_yes}
 import cat.{run_cat}
+import checksums.{run_checksum}
 import cmp.{CMP_FAILED, run_cmp}
 import cut.{run_cut}
+import digests.{Algorithm}
 import echo.{run_echo}
 import head.{run_head}
 import od.{run_od}
@@ -26,8 +28,8 @@ public static UNKNOWN_STATUS: Int = 127
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
     ["[", "basename", "cat", "clear", "cmp", "cut", "dirname", "echo", "false",
-     "head", "od", "printf", "seq", "sleep", "sort", "tail", "tee", "test",
-     "tr", "true", "uniq", "wc", "yes"]
+     "head", "md5sum", "od", "printf", "seq", "sha1sum", "sha256sum", "sleep",
+     "sort", "tail", "tee", "test", "tr", "true", "uniq", "wc", "yes"]
 }
 
 /// Whether there is a command called `name`.
@@ -65,9 +67,12 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "echo" -> run_echo(&args, &var streams),
         case "false" -> run_false(&args, &var streams),
         case "head" -> run_head(&args, &var streams),
+        case "md5sum" -> run_checksum(&args, Algorithm.Md5, &var streams),
         case "od" -> run_od(&args, &var streams),
         case "printf" -> run_printf(&args, &var streams),
         case "seq" -> run_seq(&args, &var streams),
+        case "sha1sum" -> run_checksum(&args, Algorithm.Sha1, &var streams),
+        case "sha256sum" -> run_checksum(&args, Algorithm.Sha256, &var streams),
         case "sleep" -> run_sleep(&args, &var streams),
         case "sort" -> run_sort(&args, &var streams),
         case "tail" -> run_tail(&args, &var streams),
