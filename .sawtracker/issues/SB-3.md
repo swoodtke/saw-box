@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":219,"closed":"","created":"1798260961","id":"SB-3","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":4,"sequence":29,"stage":"backlog","status":"open","title":"wc and head, and reading a file in pieces","updated":"1798263231"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":219,"closed":"","created":"1798260961","id":"SB-3","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":30,"stage":"backlog","status":"open","title":"wc and head, and reading a file in pieces","updated":"1798263232"}
 ---
 
 
@@ -30,4 +30,7 @@ Approved patch SB-3.p1 (revision 1)
 - The new files under `tests/toybox/` are toybox 0.8.15's byte for byte.
 
 Two remarks, for no change now: POSIX gives `wc` one blank between numbers and no columns, so the seven belong with the differences you write down; and `head -1q2` reads 12, since the digits of one argument are taken together.
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798263232","id":"c4"} -->
+Merged patch SB-3.p1 (revision 1) as 58d9a37
 
