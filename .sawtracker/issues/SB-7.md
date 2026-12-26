@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":16,"sequence":71,"stage":"backlog","status":"open","title":"tail","updated":"1798286319"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"1798286346","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":17,"sequence":72,"stage":"backlog","status":"closed","title":"tail","updated":"1798286346"}
 ---
 
 
@@ -198,4 +198,7 @@ For whenever you are next in `follow`: where `read_more` fails, `input` goes and
 
 <!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798286319","id":"c15"} -->
 Merged patch SB-7.p1 (revision 4) as 7ade775
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":140,"created":"1798286346","id":"c16","kind":"landing"} -->
+Landed as 7ade775 (`SB-7.p1` r4): tail, with -f and -F. What the last review leaves for later, the cut character when a read fails, is SB-9.
 
