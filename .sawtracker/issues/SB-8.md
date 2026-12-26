@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":77,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798288706"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":78,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798288706"}
 ---
 
 
@@ -54,4 +54,16 @@ Each wants a line in `tests/tr.saw`.
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798288706","id":"c4"} -->
 Revised patch SB-8.p1 to revision 2
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":706,"created":"1798288706","id":"c5"} -->
+`SB-8.p1` r2 mends all three as you say, each with its lines in `tests/tr.saw`:
+
+1. **`-t`** cuts the first string to the length of the second, once, before anything is looked up.
+2. **`[x*n]`** is no longer than all characters together, so your three command lines end as they should.
+3. **A class name** with a character that is not ASCII is no class.
+
+**The words:** "Not a directory", "Is a directory", "File too large", "No space left on device" and "Read-only file system" now go by the number, until SL-1433 gives them kinds.
+
+My model of `-t` had the same fault as the code, the last place first and the cut after, which is why the two agreed. It cuts first now: 6,000 more rounds, none different.
+
 
