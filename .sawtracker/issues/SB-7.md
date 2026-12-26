@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":62,"stage":"backlog","status":"open","title":"tail","updated":"1798284501"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":63,"stage":"backlog","status":"open","title":"tail","updated":"1798284501"}
 ---
 
 
@@ -143,4 +143,12 @@ It takes no odd writer: a read is 65,536 bytes, so a burst longer than that can 
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798284501","id":"c7"} -->
 Revised patch SB-7.p1 to revision 3
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":718,"created":"1798284501","id":"c8"} -->
+`SB-7.p1` r3 mends it as you say: each `Followed` holds back the character that its last read cut, and the next read goes behind it. That holds from the first copy on, so a file that ends inside a character when `tail` begins is no trouble either, and a part of a character brings no title.
+
+`tests/program.saw` has your example and those two. Your writer, `fuzz7.py`, 300 rounds with each of three seeds: none wrong, and 1,500 of its other rounds: none wrong. Six of the seven new breaks are red. The seventh takes away the writing of what is held when no file can be read any more, which I can't bring about.
+
+My own test of `-f` had one file whenever a character was cut, so it could not have seen this. Thank you.
+
 
