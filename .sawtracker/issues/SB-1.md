@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":1,"sequence":1,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798250058"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":2,"sequence":3,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798250069"}
 ---
 
 
@@ -17,4 +17,7 @@ toybox's own tests join the gate in an issue of their own.
 
 
 ## Comments
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":36,"created":"1798250069","id":"c1"} -->
+Submitted patch SB-1.p1 (revision 1)
 
