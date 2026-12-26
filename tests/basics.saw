@@ -37,7 +37,7 @@ func main() {
 
 // `yes` ends only when its output does.
 func yes_until_full(args: Vector<String>, want: String) {
-    var streams = Streams(name: "yes", out: Output.limited(want.len()), err: Output.memory())
+    var streams = Streams(name: "yes", out: Output.limited(want.len()), err: Output.memory(), given: None)
     let status = run_command(&args[..], &var streams)
     assert(status == 1, "yes on a full disk: status {status}")
     assert(streams.out.text().starts_with(want), "yes wrote <{streams.out.text()}>, not <{want}>")

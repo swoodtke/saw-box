@@ -28,6 +28,8 @@ Each of these waits for something in Saw's standard library:
 - Output that can't be written, to a full disk or a closed descriptor, ends the
   program with a panic and status 134, where it should be a complaint and 1.
 - An argument that is not UTF-8 text is an error, with status 2.
+- Standard input is read through `/dev/stdin`. Where there is no such file, it
+  is read to its end before a command begins.
 - `test` can't tell a file's mode, owner or kind of device, nor a terminal, nor
   which of two files changed first within a second. It says so, with status 2.
 

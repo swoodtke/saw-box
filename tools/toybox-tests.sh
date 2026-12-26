@@ -29,7 +29,7 @@ fi
 run() {
     mkdir -p "$work/$1/testdir"
     cd "$work/$1/testdir" || exit 1
-    export PATH="$work/bin:$PATH" TESTDIR="$work/$1" LC_COLLATE=C
+    export PATH="$work/bin:$PATH" TESTDIR="$work/$1" LC_COLLATE=C FILES="$toybox/files"
     export VERBOSE="all quiet" SHOWPASS=PASS SHOWFAIL=FAIL SHOWSKIP=SKIP
     # Says that this is not toybox, whose own extensions are then skipped.
     export TEST_HOST=1

@@ -36,7 +36,7 @@ func main() {
     }
     assert(pieces == 16, "memory took {pieces} MB")
 
-    var streams = Streams(name: "seq", out: Output.limited(4), err: Output.memory())
+    var streams = Streams(name: "seq", out: Output.limited(4), err: Output.memory(), given: None)
     let args: Vector<String> = ["9"]
     let status = run_command(&args[..], &var streams)
     assert(status == 1, "seq on a full disk: status {status}")

@@ -1,0 +1,95 @@
+//! `head`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `head` with `args` and `input` as standard input, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("head", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "head {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func usage() -> String { "usage: head [-n LINES | -c BYTES] [-qv] [FILE...]\n" }
+
+func main() {
+    check([], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
+    check(["-n", "2"], "a\nb\nc\n", "a\nb\n")
+    check(["-n3"], "a\nb", "a\nb")
+    check(["-n", "1"], "", "")
+    check(["-n", "1"], "\n\n", "\n")
+    check(["-n", "0"], "a\n", "")
+    check(["-c", "3"], "one\ntwo", "one")
+    check(["-c", "9"], "one", "one")
+    check(["-c", "0"], "one", "")
+    // The last amount counts, and `-12` is two digits of one.
+    check(["-c", "3", "-n", "1"], "one\ntwo", "one\n")
+    check(["-n", "1", "-c", "3"], "one\ntwo", "one")
+    check(["-2"], "a\nb\nc\n", "a\nb\n")
+    check(["-12"], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n")
+    check(["-3", "-1"], "a\nb\n", "a\n")
+    check(["-v", "-n", "1", "-"], "a\nb\n", "==> - <==\na\n")
+    check(["-v", "-n", "1"], "a\nb\n", "==> - <==\na\n")
+    amounts()
+    pieces()
+    files()
+}
+
+func amounts() {
+    let long = try! "x".repeat(count: 3000)
+    check(["-c", "1k"], long, try! "x".repeat(count: 1024))
+    check(["-c", "2K"], long, try! "x".repeat(count: 2048))
+    check(["-c", "1b"], long, try! "x".repeat(count: 512))
+    check(["-c", "1M"], long, long)
+    check(["-c", "1G"], long, long)
+    check(["-c", "1T"], long, long)
+    let wrong: Vector<String> = ["", "x", "-1", "1x", "1kk", "1bb", "+1", " 1", "9223372036854775808", "9007199254740992k",
+                                 "8388608T", "18014398509481984b"]
+    for amount in wrong.iter() {
+        check(["-c", amount], long, "", complaint: "head: {amount}: not a number of lines or bytes\n", status: 1)
+    }
+    check(["-n"], "", "", complaint: "head: option -n needs a value\n{usage()}", status: 1)
+    check(["-x"], "", "", complaint: "head: unknown option -x\n{usage()}", status: 1)
+}
+
+// Input comes in pieces of 65,536 bytes.
+func pieces() {
+    let line = try! "x".repeat(count: 40_000)
+    check(["-n", "2"], "{line}\n{line}\n{line}\n", "{line}\n{line}\n")
+    check(["-c", "70000"], "{line}{line}", try! "x".repeat(count: 70_000))
+    // A line that ends with its piece.
+    let whole = try! "x".repeat(count: 65_535)
+    check(["-n", "1"], "{whole}\nb\n", "{whole}\n")
+    check(["-n", "2"], "{whole}\nb\nc\n", "{whole}\nb\n")
+}
+
+func files() {
+    let scratch = Path(".build/test-head")
+    let _ = Directory.create_all(scratch)
+    let one = scratch.join("one").as_string()
+    let two = scratch.join("two words").as_string()
+    let _ = try! (try! File.create(Path(one))).write(try! "a\nb\n".to_data())
+    let _ = try! (try! File.create(Path(two))).write(try! "c".to_data())
+
+    check(["-n", "1", one], "", "a\n")
+    check(["-v", one], "", "==> {one} <==\na\nb\n")
+    check(["-n", "1", one, two, "-"], "x\ny\n", "==> {one} <==\na\n\n==> {two} <==\nc\n==> - <==\nx\n")
+    check(["-n1", two, one], "", "==> {two} <==\nc\n==> {one} <==\na\n")
+    check(["-qn1", one, two], "", "a\nc")
+    // One that can't be read has no name above it, and doesn't stop the rest.
+    check(["-n1", "{one}x", two, one], "", "==> {two} <==\nc\n==> {one} <==\na\n",
+          complaint: "head: {one}x: not found\n", status: 1)
+    check([scratch.as_string()], "", "", complaint: "head: {scratch.as_string()}: is a directory\n", status: 1)
+
+    try! File.remove(Path(one))
+    try! File.remove(Path(two))
+    try! Directory.remove(scratch)
+}

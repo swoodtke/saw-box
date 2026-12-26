@@ -1,0 +1,64 @@
+//! Where a command reads: a file, or standard input, a piece at a time.
+
+import std.console
+import std.data.{Data}
+import std.file.{File}
+import std.path.{Path}
+import std.systemerror.{SystemError, SystemErrorKind}
+
+// How much one read asks for.
+static PIECE: Int = 1 << 16
+
+/// A file that is being read.
+public struct Input: NoCopy {
+    // `None` when all there is was in `kept` from the beginning.
+    private file: File?
+    private kept: Data
+}
+
+extension Input {
+    /// The file at `path`.
+    public static func open(path: String) -> Result<Input, SystemError> {
+        let file = try File.open(Path(path))
+        Input(file: move file, kept: Data())
+    }
+
+    /// Standard input.
+    ///
+    /// `std.console` reads it by lines of text or to its end, and a command
+    /// that needs the first line of an endless input can use neither. So this
+    /// opens it by name, and reads it to its end where it has none.
+    public static func standard() -> Result<Input, SystemError> {
+        let opened = try? Input.open("/dev/stdin")
+        if let input = move opened { return move input }
+        Input.memory(try console.read_all())
+    }
+
+    /// An input that holds `bytes`.
+    public static func memory(bytes: Data) -> Input { Input(file: None, kept: bytes) }
+
+    /// The next bytes, as many as there are at once, and none at the end.
+    public func read(&var self) -> Result<Data, SystemError> {
+        if &var file = self.file { return file.read(size: PIECE) }
+        let count = self.kept.len().min(PIECE)
+        let piece = self.kept.slice(0, count)!
+        self.kept = self.kept.slice(count, self.kept.len())!
+        piece
+    }
+
+    /// Gives back the last `count` bytes that `read` returned, for whoever reads
+    /// the same open file next. A pipe or a terminal takes nothing back, and
+    /// POSIX asks it only of files that can.
+    public func give_back(&self, count: Int) {
+        if count == 0 { return }
+        if let file = self.file { let _ = file.seek_current(0 - count) }
+    }
+}
+
+/// What a complaint calls the file that `operand` names.
+public func title(operand: String) -> String { if operand == "-" { "standard input" } else { operand } }
+
+/// What went wrong, as a complaint says it after the file's name.
+public func reason(error: SystemError) -> String {
+    if error.kind() == SystemErrorKind.Unknown { "{error}" } else { error.kind().describe() }
+}

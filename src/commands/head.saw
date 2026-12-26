@@ -1,0 +1,124 @@
+//! `head`.
+
+import input.{Input, reason, title}
+import arguments.{read_count}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+// How much of each file to copy.
+enum Amount {
+    case Lines(count: Int),
+    case Bytes(count: Int)
+}
+
+/// `head [-n LINES | -c BYTES] [-qv] [FILE...]`: copies the beginning of each
+/// file. `-LINES` is `-n LINES`, and the last of several amounts counts. With
+/// more than one file, each comes under its name, or never with `-q` and always
+/// with `-v`.
+public func run_head(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var amount = Amount.Lines(count: 10)
+    var headers: Bool? = None
+    // The argument that `-LINES` stands in, whose digits come one at a time.
+    var digits = ""
+    var digits_at = -1
+    var reader = OptionReader("c:n:qv0123456789")
+    while {
+        let at = reader.operands()
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return head_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x71 -> { headers = false },
+            case 0x76 -> { headers = true },
+            case letter -> {
+                var text = option.value
+                if letter >= 0x30 && letter <= 0x39 {
+                    if at != digits_at { digits = "" }
+                    digits = "{digits}{letter - 0x30}"
+                    digits_at = at
+                    text = digits
+                }
+                guard let count = read_count(text) else {
+                    streams.complain("{text}: not a number of lines or bytes")
+                    return 1
+                }
+                amount = if letter == 0x63 { Amount.Bytes(count: count) } else { Amount.Lines(count: count) }
+            }
+        }
+    }
+    let first = reader.operands()
+    let titled = headers ?? (args.len() - first > 1)
+    if first == args.len() {
+        if titled { try streams.out.write("==> - <==\n") }
+        return if try copy_head("-", amount, &var streams) { 0 } else { 1 }
+    }
+    var status = 0
+    var written = 0
+    for i in first..args.len() {
+        guard var input = streams.open(args[i]) else {
+            status = 1
+            continue
+        }
+        if titled {
+            if written > 0 { try streams.out.write("\n") }
+            try streams.out.write("==> {args[i]} <==\n")
+        }
+        written += 1
+        if not (try copy_start(&var input, args[i], amount, &var streams)) { status = 1 }
+    }
+    status
+}
+
+func head_usage(streams: &var Streams) -> Int {
+    streams.show_usage("head [-n LINES | -c BYTES] [-qv] [FILE...]")
+    1
+}
+
+func copy_head(operand: String, amount: Amount, streams: &var Streams) -> Result<Bool, OutputError> {
+    guard var input = streams.open(operand) else { return false }
+    copy_start(&var input, operand, amount, &var streams)
+}
+
+// Copies `amount` of `input` and leaves it just past that. False after a
+// complaint.
+func copy_start(input: &var Input, operand: String, amount: Amount,
+                streams: &var Streams) -> Result<Bool, OutputError> {
+    var left = match amount { case Lines(count) -> count, case Bytes(count) -> count }
+    while left > 0 {
+        let piece = try input.read() catch {
+            streams.complain("{title(operand)}: {reason(error)}")
+            return false
+        }
+        if piece.is_empty() { return true }
+        var wanted = piece.len()
+        match amount {
+            case Bytes(_) -> {
+                wanted = wanted.min(left)
+                left -= wanted
+            },
+            case Lines(_) -> {
+                let (length, lines) = first_lines(&piece[..], left)
+                wanted = length
+                left -= lines
+            }
+        }
+        input.give_back(piece.len() - wanted)
+        try streams.out.write_bytes(piece.slice(0, wanted)!)
+    }
+    true
+}
+
+// How many bytes the first `most` lines of `piece` take, and how many lines end
+// in them.
+func first_lines(piece: &[UInt8], most: Int) -> (Int, Int) {
+    var lines = 0
+    for i in 0..piece.len() {
+        if piece[i] == 0x0A {
+            lines += 1
+            if lines == most { return (i + 1, lines) }
+        }
+    }
+    (piece.len(), lines)
+}

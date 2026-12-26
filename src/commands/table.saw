@@ -2,19 +2,22 @@
 
 import basics.{run_clear, run_false, run_true, run_yes}
 import echo.{run_echo}
+import head.{run_head}
 import paths.{run_basename, run_dirname}
 import printf.{run_printf}
 import seq.{run_seq}
 import sleep.{run_sleep}
 import streams.{OutputError, Streams}
 import test.{run_bracket, run_test}
+import wc.{run_wc}
 
 /// The status of a command that is not there, as a shell gives it.
 public static UNKNOWN_STATUS: Int = 127
 
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
-    ["[", "basename", "clear", "dirname", "echo", "false", "printf", "seq", "sleep", "test", "true", "yes"]
+    ["[", "basename", "clear", "dirname", "echo", "false", "head", "printf", "seq", "sleep", "test", "true", "wc",
+     "yes"]
 }
 
 /// Whether there is a command called `name`.
@@ -42,11 +45,13 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "dirname" -> run_dirname(&args, &var streams),
         case "echo" -> run_echo(&args, &var streams),
         case "false" -> run_false(&args, &var streams),
+        case "head" -> run_head(&args, &var streams),
         case "printf" -> run_printf(&args, &var streams),
         case "seq" -> run_seq(&args, &var streams),
         case "sleep" -> run_sleep(&args, &var streams),
         case "test" -> run_test(&args, &var streams),
         case "true" -> run_true(&args, &var streams),
+        case "wc" -> run_wc(&args, &var streams),
         case "yes" -> run_yes(&args, &var streams),
         case _ -> {
             streams.complain("no such command")

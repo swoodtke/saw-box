@@ -27,6 +27,7 @@ func main() {
     names()
     errors()
     long_output()
+    standard_input()
     let _ = shell("rm -r $b")
 }
 
@@ -79,4 +80,21 @@ func long_output() {
     // The first piece comes before the end, which `yes` doesn't have. The limit
     // is on processor time, for a `yes` that only gathers.
     check("ulimit -t 2; $b/yes | head -n 1", "y\n")
+}
+
+func standard_input() {
+    check("printf 'a b\\n' | $b/wc", "      1       2       4\n")
+    check("printf 'a\\nb\\n' | $b/head -n 1", "a\n")
+    check("$b/wc -c </dev/null", "0\n")
+    // The end is not waited for once there is enough: the writer goes on until
+    // `head` is done, or for five seconds and then says so.
+    let writer = "echo y; for i in 0 1 2 3 4 5 6 7 8 9; do [ -e $b/done ] && exit; sleep 0.5; done; echo late >$b/late"
+    check("({writer}) | ($b/head -n 1; touch $b/done); cat $b/late 2>/dev/null; true", "y\n")
+    // What `head` didn't copy of an open file is the next reader's.
+    check("printf '1\\n2\\n3\\n4\\n' >$b/lines; (read a; echo =$a; $b/head -n 1; $b/head -c 1; cat) <$b/lines",
+          "=1\n2\n3\n4\n")
+    // An input that can't be read.
+    check("$b/wc <&- 2>&1", "wc: standard input: invalid descriptor\n", status: 1)
+    check("$b/wc <src 2>/dev/null", "", status: 1)
+    check("$b/head <src 2>/dev/null", "", status: 1)
 }

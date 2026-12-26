@@ -1,10 +1,13 @@
-//! Where a command writes: its output, and its complaints.
+//! What a command reads and writes: its input, its output and its complaints.
 //!
 //! A command is handed a `Streams` and never prints for itself, so a test can
 //! run it on memory. Output is gathered and written in large pieces, because
 //! each write is a system call, or on sawos a message to a server.
 
 import std.data.{Data}
+import std.directory.{Directory}
+import std.path.{Path}
+import input.{Input, reason, title}
 
 // How much is gathered before it is written.
 static CHUNK: Int = 1 << 14
@@ -150,7 +153,7 @@ public func whole_characters(bytes: &Data) -> Int {
     length
 }
 
-/// What a command has to write to, and the name it complains under.
+/// What a command has to read and write, and the name it complains under.
 public struct Streams: NoCopy {
     /// The name the command was started by.
     name: String
@@ -158,18 +161,41 @@ public struct Streams: NoCopy {
     out: Output
     /// Standard error.
     err: Output
+    /// What standard input holds, for a test, or `None` for the program's own.
+    given: Data?
 }
 
 extension Streams {
     /// The program's own output and error.
     public static func standard(name: String) -> Streams {
         Streams(name: name, out: Output.standard(Target.StandardOutput),
-                err: Output.standard(Target.StandardError))
+                err: Output.standard(Target.StandardError), given: None)
     }
 
-    /// Streams that keep what is written, for a test.
-    public static func memory(name: String) -> Streams {
-        Streams(name: name, out: Output.memory(), err: Output.memory())
+    /// Streams that keep what is written, for a test, with `input` as standard
+    /// input.
+    public static func memory(name: String, input: Data = Data()) -> Streams {
+        Streams(name: name, out: Output.memory(), err: Output.memory(), given: input)
+    }
+
+    /// Opens the file that an operand names, or standard input for `-`. When it
+    /// can't be read, complains and returns `None`.
+    public func open(&var self, operand: String) -> Input? {
+        if operand == "-" {
+            if let given = self.given { return Input.memory(given) }
+            return try Input.standard() catch {
+                self.complain("{title(operand)}: {reason(error)}")
+                return None
+            }
+        }
+        if Directory.exists(Path(operand)) {
+            self.complain("{operand}: is a directory")
+            return None
+        }
+        try Input.open(operand) catch {
+            self.complain("{operand}: {reason(error)}")
+            return None
+        }
     }
 
     /// Writes `NAME: problem` to standard error.

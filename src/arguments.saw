@@ -219,3 +219,24 @@ func subnormal(whole: UInt64, exponent: Int) -> Float? {
     let smallest = "5e-324".to_float()!
     (if up { count + 1 } else { count }) as Float * smallest
 }
+
+/// Reads how many of something an option asks for: a decimal number, and after
+/// it `k`, `M`, `G` or `T`, or `K`, for as many times 1024, or `b` for 512.
+/// `None` when it is not one, or doesn't fit.
+public func read_count(text: String) -> Int? {
+    var scanner = Scanner(text: text, at: 0)
+    if scanner.skip_digits() == 0 { return None }
+    guard var count = text.substring(0, scanner.at).to_int() else { return None }
+    if scanner.at_end() { return count }
+    let powers = match scanner.peek() {
+        case 0x62 -> { return if scanner.at + 1 == text.len() { count.checked_multiply(512) } else { None } },
+        case 0x6B -> 1, case 0x4B -> 1, case 0x4D -> 2, case 0x47 -> 3, case 0x54 -> 4,
+        case _ -> { return None }
+    }
+    if scanner.at + 1 != text.len() { return None }
+    for _ in 0..powers {
+        guard let next = count.checked_multiply(1024) else { return None }
+        count = next
+    }
+    count
+}
