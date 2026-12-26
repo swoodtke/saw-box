@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":13,"sequence":67,"stage":"backlog","status":"open","title":"tail","updated":"1798286174"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":14,"sequence":68,"stage":"backlog","status":"open","title":"tail","updated":"1798286215"}
 ---
 
 
@@ -181,4 +181,7 @@ Revised patch SB-7.p1 to revision 4
 
 `tests/program.saw` has a case for each, and four new breaks are red. `held.sh` ends as it should in each of its ways, and `fuzz7.py` has none wrong in 300 rounds with each of two new seeds.
 
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798286215","id":"c13"} -->
+Tests passed for SB-7.p1 (revision 4)
 
