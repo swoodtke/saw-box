@@ -1,0 +1,217 @@
+//! `rm`.
+//!
+//! What is removed is what a path names, and never what a link leads to. A path
+//! is looked at right before it is acted on, but `std` can't hold a directory
+//! while it works in it, so whoever may write to a tree can put a link in the
+//! place of a directory at the wrong moment.
+
+import std.directory.{Directory}
+import std.file.{File, FileKind}
+import std.path.{Path}
+import std.systemerror.{SystemError}
+import input.{is_missing, reason}
+import options.{OptionReader}
+import prompts.{Prompter}
+import streams.{OutputError, Streams}
+
+struct Request {
+    // `-r` and `-d`: whole trees, and directories that are empty.
+    trees: Bool
+    empty: Bool
+    force: Bool
+    asks: Bool
+    tells: Bool
+}
+
+// A directory that is being emptied, and the ones it is in before it.
+struct Level: NoCopy {
+    path: String
+    entries: Vector<String>
+    next: Int
+    // Whether something in it was kept, so that it has to stay too.
+    kept: Bool
+    // Why what is in it can't be told. It may be empty all the same.
+    problem: String?
+}
+
+/// `rm [-dfiRrv] FILE...`: removes files, with `-d` empty directories too, and
+/// with `-r` directories and all that is in them. `-i` asks before each.
+///
+/// `.`, `..` and the root are refused.
+public func run_rm(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var request = Request(trees: false, empty: false, force: false, asks: false, tells: false)
+    var reader = OptionReader("dfiRrv", names: "dir=d force=f interactive=i recursive=r verbose=v")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return rm_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x64 -> { request.empty = true },
+            // The last of the two counts.
+            case 0x66 -> {
+                request.force = true
+                request.asks = false
+            },
+            case 0x69 -> {
+                request.asks = true
+                request.force = false
+            },
+            case 0x76 -> { request.tells = true },
+            case _ -> { request.trees = true }
+        }
+    }
+    let first = reader.operands()
+    if first == args.len() { return if request.force { 0 } else { rm_usage(&var streams) } }
+    var prompter = Prompter()
+    var status = 0
+    for i in first..args.len() {
+        // Nothing has an empty name, and `-f` is silent about what isn't there.
+        if request.force && args[i].is_empty() { continue }
+        if let problem = refusal(args[i]) {
+            streams.complain("{args[i]}: {problem}")
+            status = 1
+            continue
+        }
+        if not (try remove(args[i], &request, &var prompter, &var streams)) { status = 1 }
+    }
+    status
+}
+
+func rm_usage(streams: &var Streams) -> Int {
+    streams.show_usage("rm [-dfiRrv] FILE...")
+    1
+}
+
+/// Why a path is not to be removed by any means, or `None`. It goes by what the
+/// path says alone.
+public func refusal(path: String) -> String? {
+    if path.is_empty() { return "No such file or directory" }
+    let bare = without_slashes(path)
+    if bare.is_empty() { return "refusing to remove the root" }
+    var start = bare.len()
+    while start > 0 && bare.byte_at(start - 1) != 0x2F { start -= 1 }
+    let last = bare.substring(start, bare.len())
+    if last == "." || last == ".." { return "refusing to remove `.` or `..`" }
+    None
+}
+
+func without_slashes(path: String) -> String {
+    var end = path.len()
+    while end > 0 && path.byte_at(end - 1) == 0x2F { end -= 1 }
+    path.substring(0, end)
+}
+
+// Removes what an operand names. Returns whether all went well; what someone was
+// asked about and kept is no failure.
+func remove(operand: String, request: &Request, prompter: &var Prompter, streams: &var Streams) -> Result<Bool, OutputError> {
+    // A slash at the end would have the system follow a link.
+    let path = without_slashes(operand)
+    var kept = false
+    let kind = try kind_of(path) catch {
+        if request.force && is_missing(error) { return true }
+        streams.complain("{operand}: {reason(error)}")
+        return false
+    }
+    if kind != FileKind.Directory {
+        if path != operand {
+            streams.complain("{operand}: Not a directory")
+            return false
+        }
+        return remove_entry(path, false, &request, &var prompter, &var streams, &var kept)
+    }
+    if not request.trees && not request.empty {
+        streams.complain("{operand}: Is a directory")
+        return false
+    }
+    if let real = try? Path(path).canonical() && real.as_string() == "/" {
+        streams.complain("{operand}: refusing to remove the root")
+        return false
+    }
+    if not request.trees { return remove_entry(path, true, &request, &var prompter, &var streams, &var kept) }
+    remove_tree(path, &request, &var prompter, &var streams)
+}
+
+func kind_of(path: String) -> Result<FileKind, SystemError> { (try File.metadata(Path(path))).kind }
+
+// Removes a directory with all that is in it, the deepest first. The way back is
+// held in a vector, so that no tree is too deep for the stack.
+func remove_tree(root: String, request: &Request, prompter: &var Prompter, streams: &var Streams) -> Result<Bool, OutputError> {
+    var well = true
+    var levels: Vector<Level> = []
+    if not enter(root, &request, &var levels, &var prompter, &var streams) { return true }
+    while not levels.is_empty() {
+        let top = levels.len() - 1
+        if levels[top].next == levels[top].entries.len() {
+            // Empty now, unless something was kept.
+            let path = levels[top].path
+            let problem = levels[top].problem
+            var kept = levels[top].kept
+            let _ = levels.pop()
+            if not kept && not (try remove_entry(path, true, &request, &var prompter, &var streams, &var kept, problem: problem)) {
+                well = false
+            }
+            if kept && top > 0 { levels[top - 1].kept = true }
+            continue
+        }
+        let path = levels[top].entries[levels[top].next]
+        levels[top].next += 1
+        let kind = try kind_of(path) catch {
+            // Someone else may have been quicker.
+            if not is_missing(error) {
+                streams.complain("{path}: {reason(error)}")
+                well = false
+                levels[top].kept = true
+            }
+            continue
+        }
+        if kind == FileKind.Directory {
+            if not enter(path, &request, &var levels, &var prompter, &var streams) { levels[top].kept = true }
+            continue
+        }
+        var kept = false
+        if not (try remove_entry(path, false, &request, &var prompter, &var streams, &var kept)) { well = false }
+        if kept { levels[top].kept = true }
+    }
+    well
+}
+
+// Begins with what is in a directory. False when it is to stay as it is.
+func enter(path: String, request: &Request, levels: &var Vector<Level>, prompter: &var Prompter,
+           streams: &var Streams) -> Bool {
+    var entries: Vector<String> = []
+    var problem: String? = None
+    match Directory.list(Path(path)) {
+        case Ok(found) -> { for entry in found.iter() { try! entries.push(entry.as_string()) } },
+        case Err(error) -> { problem = reason(error) }
+    }
+    // An empty one is asked about once, when it goes.
+    if request.asks && not entries.is_empty() && not prompter.agrees("go into directory '{path}'?", &var streams) {
+        return false
+    }
+    entries.sort()
+    try! levels.push(Level(path: path, entries: move entries, next: 0, kept: false, problem: problem))
+    true
+}
+
+// Removes one file, link or empty directory. `kept` says afterwards whether it is
+// still there, for whichever reason. When it can't be removed the complaint is
+// `problem`, if there is one, and else what the system says.
+func remove_entry(path: String, is_directory: Bool, request: &Request, prompter: &var Prompter, streams: &var Streams,
+                  kept: &var Bool, problem: String? = None) -> Result<Bool, OutputError> {
+    let what = if is_directory { "directory " } else { "" }
+    if request.asks && not prompter.agrees("remove {what}'{path}'?", &var streams) {
+        kept = true
+        return true
+    }
+    let result = if is_directory { Directory.remove(Path(path)) } else { File.remove(Path(path)) }
+    try result catch {
+        if request.force && is_missing(error) { return true }
+        streams.complain("{path}: {problem ?? reason(error)}")
+        kept = true
+        return false
+    }
+    if request.tells { try streams.out.write("removed {what}'{path}'\n") }
+    true
+}

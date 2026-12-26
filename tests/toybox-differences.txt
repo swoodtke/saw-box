@@ -31,3 +31,4 @@ mkdir -p -m 653	`std` can set no mode, so `-m` is refused.
 mkdir -p -m 777 (022 umask)	`std` can set no mode, so `-m` is refused.
 mkdir -p -m 777 (377 umask)	`std` can set no mode, so `-m` is refused.
 mkdir continue after fail	`std` can set no mode, so `-m` is refused.
+mv random file to new file	The Mac's `stat` has no `-c`.

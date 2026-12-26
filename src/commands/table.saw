@@ -9,10 +9,12 @@ import digests.{Algorithm}
 import directories.{run_mkdir, run_pwd, run_rmdir}
 import echo.{run_echo}
 import head.{run_head}
+import mv.{run_mv}
 import od.{run_od}
 import paths.{run_basename, run_dirname}
 import printf.{run_printf}
 import realpath.{run_realpath}
+import rm.{run_rm}
 import seq.{run_seq}
 import sleep.{run_sleep}
 import sort.{SORT_FAILED, run_sort}
@@ -30,9 +32,9 @@ public static UNKNOWN_STATUS: Int = 127
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
     ["[", "basename", "cat", "clear", "cmp", "cut", "dirname", "echo", "false",
-     "head", "md5sum", "mkdir", "od", "printf", "pwd", "realpath", "rmdir",
-     "seq", "sha1sum", "sha256sum", "sleep", "sort", "tail", "tee", "test",
-     "tr", "true", "uniq", "wc", "yes"]
+     "head", "md5sum", "mkdir", "mv", "od", "printf", "pwd", "realpath", "rm",
+     "rmdir", "seq", "sha1sum", "sha256sum", "sleep", "sort", "tail", "tee",
+     "test", "tr", "true", "uniq", "wc", "yes"]
 }
 
 /// Whether there is a command called `name`.
@@ -72,10 +74,12 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "head" -> run_head(&args, &var streams),
         case "md5sum" -> run_checksum(&args, Algorithm.Md5, &var streams),
         case "mkdir" -> run_mkdir(&args, &var streams),
+        case "mv" -> run_mv(&args, &var streams),
         case "od" -> run_od(&args, &var streams),
         case "printf" -> run_printf(&args, &var streams),
         case "pwd" -> run_pwd(&args, &var streams),
         case "realpath" -> run_realpath(&args, &var streams),
+        case "rm" -> run_rm(&args, &var streams),
         case "rmdir" -> run_rmdir(&args, &var streams),
         case "seq" -> run_seq(&args, &var streams),
         case "sha1sum" -> run_checksum(&args, Algorithm.Sha1, &var streams),

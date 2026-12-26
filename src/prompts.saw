@@ -1,0 +1,39 @@
+//! Questions that a command asks before it does something.
+
+import std.data.{Data}
+import input.{reason, title}
+import lines.{Lines}
+import streams.{Streams}
+
+/// Asks on standard error, and reads the answers from standard input.
+public struct Prompter: NoCopy {
+    // `None` until the first question, and `ended` when no answer can come.
+    private answers: Lines?
+    private ended: Bool
+}
+
+extension Prompter {
+    /// One that has asked nothing yet.
+    public init() -> Prompter { Prompter(answers: None, ended: false) }
+
+    /// Asks `question`, and returns whether the answer begins with a `y`. The end
+    /// of the input is a no, to this question and to every other.
+    public func agrees(&var self, question: String, streams: &var Streams) -> Bool {
+        let _ = streams.out.flush()
+        let _ = streams.err.write("{streams.name}: {question} ")
+        let _ = streams.err.flush()
+        if self.answers.is_none() && not self.ended {
+            let opened = streams.open("-")
+            if let input = move opened { self.answers = Lines(move input) } else { self.ended = true }
+        }
+        var answer: Data? = None
+        if &var lines = self.answers {
+            answer = try lines.next(&var streams.out) catch {
+                streams.complain("{title("-")}: {reason(error)}")
+                None
+            }
+        }
+        guard let line = answer else { return false }
+        line.len() > 0 && (line[0] | 0x20) == 0x79
+    }
+}

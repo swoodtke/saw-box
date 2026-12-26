@@ -92,6 +92,12 @@ public func size_at(path: String) -> Int? {
 /// What a complaint calls the file that `operand` names.
 public func title(operand: String) -> String { if operand == "-" { "standard input" } else { operand } }
 
+/// Whether an error says that a path leads to nothing, since a part of it isn't
+/// there or is no directory.
+public func is_missing(error: SystemError) -> Bool {
+    error.kind() == SystemErrorKind.NotFound || (error.kind() == SystemErrorKind.Unknown && error.code() == 20)
+}
+
 /// What went wrong, as a complaint says it after the file's name: in the words
 /// that people and scripts know from every other system, where there are any.
 public func reason(error: SystemError) -> String {

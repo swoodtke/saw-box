@@ -1,0 +1,170 @@
+//! `rm`.
+//!
+//! This test is run on broken versions of `rm` too, so nothing here may lead out
+//! of its scratch directory, however wrong `rm` is. `check` holds every operand to
+//! that, and what `rm` must never touch is asked of `refusal` and not of `rm`.
+
+import sawbox.commands.rm.{refusal}
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.path.{Path}
+import std.process.{Command}
+
+func shell(line: String) -> String {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    let output = try! command.output()
+    assert(output.success(), "{line} failed")
+    output.stdout
+}
+
+// Whether a path stays below the current directory at each of its steps.
+func stays_below(path: String) -> Bool {
+    if path.starts_with("/") { return false }
+    var depth = 0
+    let parts = try! path.split("/")
+    for part in parts.iter() {
+        if part == ".." { depth -= 1 } else if not part.is_empty() && part != "." { depth += 1 }
+        if depth < 0 { return false }
+    }
+    true
+}
+
+// Runs `rm` with `args`, parted by blanks, in a fresh directory that `prepare`
+// fills, and holds what it writes, on both streams, its status and what is left
+// to what is wanted.
+func check(prepare: String, args: String, left: String, answers: String = "", want: String = "",
+           complaint: String = "", status: Int = 0) {
+    let here = (try! Directory.current()).as_string()
+    assert(here.ends_with("/.build/test-rm/area"), "rm would run in {here}")
+    let _ = shell("chmod -R u+rwx ../area && rm -rf ../area/* && {prepare}")
+    var words: Vector<String> = []
+    let parts = try! args.split(" ")
+    for part in parts.iter() {
+        if part.is_empty() { continue }
+        assert(part.starts_with("-") || stays_below(part), "rm would be given {part}")
+        try! words.push(part)
+    }
+    var streams = Streams.memory("rm", input: try! answers.to_data())
+    let got = run_command(&words[..], &var streams)
+    assert(streams.out.text() == want, "rm {args}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "rm {args}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "rm {args}: status {got}, not {status}")
+    let found = shell("find . | sort | tr '\\n' ' '").trim()
+    let expected = if left.is_empty() { "." } else { ". {left}" }
+    assert(found == expected, "rm {args}: left <{found}>, not <{expected}>")
+    // What the links lead to is outside, and stays.
+    assert(shell("cat ../keep/file") == "kept\n", "rm {args}: followed a link")
+}
+
+func main() {
+    refusals()
+    let _ = shell("mkdir -p .build/test-rm/area .build/test-rm/keep && echo kept >.build/test-rm/keep/file")
+    try! Directory.set_current(Path(".build/test-rm/area"))
+    files()
+    trees()
+    links()
+    never()
+    questions()
+    mistakes()
+}
+
+func refusals() {
+    let root: Vector<String> = ["/", "//", "////"]
+    for path in root.iter() { assert(refusal(path) == "refusing to remove the root", "{path} is not refused") }
+    let dots: Vector<String> = [".", "..", "./", "..//", "a/.", "a/..", "a/../", "/.", "/..", "/a/..", "../..", "../."]
+    for path in dots.iter() { assert(refusal(path) == "refusing to remove `.` or `..`", "{path} is not refused") }
+    assert(refusal("") == "No such file or directory", "an empty path is not refused")
+    let fine: Vector<String> = ["a", "a/", "...", ".a", "..a", "a.", "a..", "/a", "../a", "./a", "a/..b/", "/a/b"]
+    for path in fine.iter() { assert(refusal(path) == None, "{path} is refused") }
+}
+
+func files() {
+    check("touch a b c", "a b", left: "./c")
+    check("touch a b", "a x b", left: "", complaint: "rm: x: No such file or directory\n", status: 1)
+    check("touch a b", "-f a x b", left: "")
+    check("touch a", "-f a/x", left: "./a")
+    // Whether this one is there can't be told, which `-f` doesn't pass over.
+    check("mkdir a && touch a/x && chmod 0 a", "-f a/x", left: "./a", complaint: "rm: a/x: Permission denied\n", status: 1)
+    check("touch a", "a/x", left: "./a", complaint: "rm: a/x: Not a directory\n", status: 1)
+    check("touch a", "a/", left: "./a", complaint: "rm: a/: Not a directory\n", status: 1)
+    check("touch a b", "-v a b", left: "", want: "removed 'a'\nremoved 'b'\n")
+    check("touch ./-r", "-- -r", left: "")
+    // An option after an operand is a file.
+    check("mkdir a", "a -r", left: "./a", complaint: "rm: a: Is a directory\nrm: -r: No such file or directory\n", status: 1)
+    check("touch a && chmod 0 a", "-f a", left: "")
+}
+
+func trees() {
+    check("mkdir a", "a", left: "./a", complaint: "rm: a: Is a directory\n", status: 1)
+    check("mkdir a", "-f a", left: "./a", complaint: "rm: a: Is a directory\n", status: 1)
+    check("mkdir a", "-d a/", left: "")
+    check("mkdir a b && touch a/x", "-d a b", left: "./a ./a/x", complaint: "rm: a: Directory not empty\n", status: 1)
+    check("mkdir -p a/b/c a/d e && touch a/b/x a/b/c/y e/z", "-r a", left: "./e ./e/z")
+    check("mkdir -p a/b && touch a/b/x a/y", "-R a/b/", left: "./a ./a/y")
+    check("mkdir -p a/b/c a/d && touch a/b/x a/e", "-rv a", left: "",
+          want: "removed directory 'a/b/c'\nremoved 'a/b/x'\nremoved directory 'a/b'\nremoved directory 'a/d'\nremoved 'a/e'\nremoved directory 'a'\n")
+    check("mkdir a && touch a/x b", "--recursive --force --verbose a b x", left: "",
+          want: "removed 'a/x'\nremoved directory 'a'\nremoved 'b'\n")
+    // What can't be removed keeps what it is in, and nothing else.
+    check("mkdir -p a/shut a/open && touch a/shut/x a/open/y && chmod 500 a/shut", "-r a", left: "./a ./a/shut ./a/shut/x",
+          complaint: "rm: a/shut/x: Permission denied\n", status: 1)
+    // One that can't be read may be empty, and then it goes.
+    check("mkdir -p a/dark a/open && chmod 0 a/dark", "-r a", left: "")
+    check("mkdir -p a/dark a/open && touch a/dark/x && chmod 300 a/dark", "-rf a", left: "./a ./a/dark",
+          complaint: "rm: a/dark: Permission denied\n", status: 1)
+    // Deeper than a stack would bear, but no longer than a path may be.
+    check("p=a; i=0; while [ $i -lt 400 ]; do p=$p/d; i=$((i + 1)); done; mkdir -p $p", "-r a", left: "")
+}
+
+func links() {
+    check("ln -s ../keep a", "a", left: "")
+    check("ln -s ../keep a", "-r a", left: "")
+    // With a slash after it the link would be followed.
+    check("ln -s ../keep a", "-r a/", left: "./a", complaint: "rm: a/: Not a directory\n", status: 1)
+    check("ln -s ../keep a", "-rf a//", left: "./a", complaint: "rm: a//: Not a directory\n", status: 1)
+    check("mkdir a && ln -s ../../keep a/in && ln -s ../../keep/file a/file && ln -s nowhere a/no", "-r a", left: "")
+    check("ln -s nowhere a", "-v a", left: "", want: "removed 'a'\n")
+}
+
+// These stay inside even when nothing refuses them.
+func never() {
+    let refused = "refusing to remove `.` or `..`\n"
+    check("mkdir -p a/b && touch a/x", "-r a/b/..", left: "./a ./a/b ./a/x", complaint: "rm: a/b/..: {refused}", status: 1)
+    check("mkdir a && touch a/x", "-rf a/. a/./", left: "./a ./a/x", complaint: "rm: a/.: {refused}rm: a/./: {refused}", status: 1)
+    check("touch a", "-rf .", left: "./a", complaint: "rm: .: {refused}", status: 1)
+    // And the rest goes on.
+    check("mkdir a && touch b", "-r a/. b", left: "./a", complaint: "rm: a/.: {refused}", status: 1)
+}
+
+func questions() {
+    check("touch a b c d", "-i a b c d", left: "./b ./d", answers: "y\nn\nYes\n",
+          complaint: "rm: remove 'a'? rm: remove 'b'? rm: remove 'c'? rm: remove 'd'? ")
+    check("touch a", "-i a", left: "./a", answers: "", complaint: "rm: remove 'a'? ")
+    check("touch a", "-i a", left: "./a", answers: "\n", complaint: "rm: remove 'a'? ")
+    // The last of `-i` and `-f` counts.
+    check("touch a", "-if a", left: "", answers: "n\n")
+    check("touch a", "-fi a", left: "./a", answers: "n\n", complaint: "rm: remove 'a'? ")
+    check("true", "-fi a", left: "", complaint: "rm: a: No such file or directory\n", status: 1)
+    // A directory is asked about before and after, or once when it is empty.
+    check("mkdir a && touch a/x", "-ri a", left: "", answers: "y\ny\ny\n",
+          complaint: "rm: go into directory 'a'? rm: remove 'a/x'? rm: remove directory 'a'? ")
+    check("mkdir a && touch a/x", "-ri a", left: "./a ./a/x", answers: "n\n", complaint: "rm: go into directory 'a'? ")
+    check("mkdir a", "-ri a", left: "", answers: "y\n", complaint: "rm: remove directory 'a'? ")
+    check("mkdir a", "-di a", left: "./a", answers: "n\n", complaint: "rm: remove directory 'a'? ")
+    // Where something is kept, what it is in is kept without a question.
+    check("mkdir -p a/b a/c && touch a/b/x a/b/y a/c/z", "-ri a", left: "./a ./a/b ./a/b/x", answers: "y\ny\nn\ny\ny\ny\ny\n",
+          complaint: "rm: go into directory 'a'? rm: go into directory 'a/b'? rm: remove 'a/b/x'? rm: remove 'a/b/y'? rm: go into directory 'a/c'? rm: remove 'a/c/z'? rm: remove directory 'a/c'? ")
+    check("mkdir -p a/b && touch a/b/x a/c", "-ri a", left: "./a ./a/b ./a/b/x", answers: "y\nn\ny\n",
+          complaint: "rm: go into directory 'a'? rm: go into directory 'a/b'? rm: remove 'a/c'? ")
+}
+
+func mistakes() {
+    let usage = "usage: rm [-dfiRrv] FILE...\n"
+    check("true", "", left: "", complaint: usage, status: 1)
+    check("true", "-f", left: "")
+    check("touch a", "-x a", left: "./a", complaint: "rm: unknown option -x\n{usage}", status: 1)
+}

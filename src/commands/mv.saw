@@ -1,0 +1,97 @@
+//! `mv`.
+
+import std.directory.{Directory}
+import std.file.{File, FileKind}
+import std.path.{Path}
+import std.systemerror.{SystemErrorKind}
+import input.{reason}
+import options.{OptionReader}
+import paths.{base_name}
+import prompts.{Prompter}
+import streams.{OutputError, Streams}
+
+// The system's number for a move to another file system, the same everywhere.
+static OTHER_FILE_SYSTEM: Int = 18
+
+/// `mv [-finv] SOURCE TARGET` and `mv [-finv] SOURCE... DIR`: gives files another
+/// name, or puts them into a directory. What is there already is replaced, with
+/// `-i` after a question and with `-n` not at all.
+public func run_mv(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var asks = false
+    var spares = false
+    var tells = false
+    var reader = OptionReader("finv", names: "force=f interactive=i no-clobber=n verbose=v")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return mv_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            // Of these three the last one counts.
+            case 0x66 -> {
+                asks = false
+                spares = false
+            },
+            case 0x69 -> {
+                asks = true
+                spares = false
+            },
+            case 0x6E -> { spares = true },
+            case _ -> { tells = true }
+        }
+    }
+    let first = reader.operands()
+    if args.len() - first < 2 { return mv_usage(&var streams) }
+    let target = args[args.len() - 1]
+    let into = Directory.exists(Path(target))
+    if not into && args.len() - first > 2 {
+        streams.complain("{target}: Not a directory")
+        return 1
+    }
+    var prompter = Prompter()
+    var status = 0
+    for i in first..args.len() - 1 {
+        let source = args[i]
+        let data = try File.metadata(Path(source)) catch {
+            streams.complain("{source}: {reason(error)}")
+            status = 1
+            continue
+        }
+        // Only a directory can take a name that ends in a slash.
+        if not into && target.ends_with("/") && data.kind != FileKind.Directory {
+            streams.complain("{target}: Not a directory")
+            status = 1
+            continue
+        }
+        let place = if not into {
+            target
+        } else if target.ends_with("/") {
+            "{target}{base_name(source, "")}"
+        } else {
+            "{target}/{base_name(source, "")}"
+        }
+        if (asks || spares) && (try? File.metadata(Path(place))).is_some() {
+            if spares || not prompter.agrees("replace '{place}'?", &var streams) { continue }
+        }
+        try File.rename(Path(source), Path(place)) catch {
+            let problem = if error.code() == OTHER_FILE_SYSTEM {
+                "to another file system: not supported"
+            } else if error.kind() == SystemErrorKind.InvalidArgument {
+                "it can't be moved into itself"
+            } else {
+                reason(error)
+            }
+            streams.complain("{source} to {place}: {problem}")
+            status = 1
+            continue
+        }
+        if tells { try streams.out.write("renamed '{source}' -> '{place}'\n") }
+    }
+    status
+}
+
+func mv_usage(streams: &var Streams) -> Int {
+    streams.show_usage("mv [-finv] SOURCE TARGET | mv [-finv] SOURCE... DIR")
+    1
+}

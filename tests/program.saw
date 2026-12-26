@@ -33,6 +33,9 @@ func main() {
     output_file()
     line_by_line()
     copies()
+    asking()
+    moving_away()
+    empty_names()
     following()
     let _ = shell("rm -r $b")
 }
@@ -265,4 +268,21 @@ func copies() {
     check("$b/od <src 2>&1", "od: standard input: Is a directory\n0000000\n", status: 1)
     // `od` writes a line as soon as it has one.
     check("(printf '0123456789abcdefghi'; i=0; until [ -s $b/line ] || [ $i -ge 100 ]; do sleep 0.05; i=$((i + 1)); done; [ $i -lt 100 ] && echo in time >$b/told) | $b/od -An -c >$b/line; cat $b/told", "in time\n")
+}
+
+// A question comes after what was done before it.
+func asking() {
+    check("cd $b; echo 1 >f1; echo 2 >f2; printf 'y\\nn\\n' | ./rm -iv f1 f2 2>&1; cat f2",
+          "rm: remove 'f1'? removed 'f1'\nrm: remove 'f2'? 2\n")
+}
+
+// `/dev` is a file system of its own, and takes no file.
+func moving_away() {
+    check("cd $b; echo 1 >f1; ./mv f1 /dev/sawbox-none 2>&1; echo $?; cat f1",
+          "mv: f1 to /dev/sawbox-none: to another file system: not supported\n1\n1\n")
+}
+
+func empty_names() {
+    check("cd $b; ./rm '' 2>&1", "rm: : No such file or directory\n", status: 1)
+    check("cd $b; echo 1 >f1; ./rm -f '' f1 2>&1; ls f1 2>/dev/null", "", status: 1)
 }

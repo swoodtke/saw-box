@@ -1,0 +1,106 @@
+//! `mv`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.path.{Path}
+import std.process.{Command}
+
+func shell(line: String) -> String {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    let output = try! command.output()
+    assert(output.success(), "{line} failed")
+    output.stdout
+}
+
+// Runs `mv` with `args`, parted by blanks, in a fresh directory that `prepare`
+// fills, and holds what it writes, on both streams, its status and what is there
+// then, each file with what it holds, to what is wanted.
+func check(prepare: String, args: String, left: String, answers: String = "", want: String = "",
+           complaint: String = "", status: Int = 0) {
+    let here = (try! Directory.current()).as_string()
+    assert(here.ends_with("/.build/test-mv"), "mv would run in {here}")
+    let _ = shell("rm -rf ../test-mv/* && {prepare}")
+    var words: Vector<String> = []
+    let parts = try! args.split(" ")
+    for part in parts.iter() {
+        assert(not part.starts_with("/") && not part.contains(".."), "mv would be given {part}")
+        if not part.is_empty() { try! words.push(part) }
+    }
+    var streams = Streams.memory("mv", input: try! answers.to_data())
+    let got = run_command(&words[..], &var streams)
+    assert(streams.out.text() == want, "mv {args}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "mv {args}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "mv {args}: status {got}, not {status}")
+    let found = shell("find . | sort | while read -r f; do if [ -L $f ]; then echo $f@; elif [ -f $f ]; then echo $f=$(cat $f); else echo $f; fi; done | tr '\\n' ' '").trim()
+    let expected = if left.is_empty() { "." } else { ". {left}" }
+    assert(found == expected, "mv {args}: left <{found}>, not <{expected}>")
+}
+
+func main() {
+    let _ = shell("mkdir -p .build/test-mv")
+    try! Directory.set_current(Path(".build/test-mv"))
+    names()
+    into_directories()
+    what_is_there()
+    mistakes()
+}
+
+func names() {
+    check("echo 1 >a", "a b", left: "./b=1")
+    check("mkdir a && echo 1 >a/x", "a b", left: "./b ./b/x=1")
+    check("mkdir a && echo 1 >a/x", "a/ b/", left: "./b ./b/x=1")
+    check("ln -s nowhere a", "a b", left: "./b@")
+    check("echo 1 >a", "-v a b", left: "./b=1", want: "renamed 'a' -> 'b'\n")
+    check("echo 1 >a && mkdir b", "b/ c", left: "./a=1 ./c")
+    // One name for another of the same file changes nothing.
+    check("echo 1 >a", "a a", left: "./a=1")
+    check("echo 1 >a", "a b/", left: "./a=1", complaint: "mv: b/: Not a directory\n", status: 1)
+    check("echo 1 >a", "a b/c", left: "./a=1", complaint: "mv: a to b/c: No such file or directory\n", status: 1)
+    check("echo 1 >a && ln -s a l", "l b/", left: "./a=1 ./l@", complaint: "mv: b/: Not a directory\n", status: 1)
+}
+
+func into_directories() {
+    check("echo 1 >a && mkdir d", "a d", left: "./d ./d/a=1")
+    check("echo 1 >a && mkdir d", "-v ./a d/", left: "./d ./d/a=1", want: "renamed './a' -> 'd/a'\n")
+    check("mkdir d && ln -s d l && echo 1 >a", "a l", left: "./d ./d/a=1 ./l@")
+    check("mkdir -p b/c d && echo 1 >a && echo 2 >b/c/x", "a b/c/ d", left: "./b ./d ./d/a=1 ./d/c ./d/c/x=2")
+    check("mkdir -p a/b", "a/b/ .", left: "./a ./b")
+    check("mkdir d && echo 1 >a", "a x d", left: "./d ./d/a=1", complaint: "mv: x: No such file or directory\n", status: 1)
+    check("mkdir a", "a a", left: "./a", complaint: "mv: a to a/a: it can't be moved into itself\n", status: 1)
+    check("mkdir -p a/b", "a a/b/c", left: "./a ./a/b", complaint: "mv: a to a/b/c: it can't be moved into itself\n", status: 1)
+    check("mkdir -p a d/a/x", "a d", left: "./a ./d ./d/a ./d/a/x", complaint: "mv: a to d/a: Directory not empty\n", status: 1)
+}
+
+func what_is_there() {
+    check("echo 1 >a && echo 2 >b", "a b", left: "./b=1")
+    check("echo 1 >a && echo 2 >b && chmod 400 b", "-f a b", left: "./b=1")
+    check("echo 1 >a && echo 2 >b", "-n a b", left: "./a=1 ./b=2")
+    check("echo 1 >a", "-n a b", left: "./b=1")
+    check("echo 1 >a && ln -s nowhere b", "--no-clobber a b", left: "./a=1 ./b@")
+    check("echo 1 >a && echo 2 >b", "-i a b", left: "./b=1", answers: "y\n", complaint: "mv: replace 'b'? ")
+    check("echo 1 >a && echo 2 >b", "-i a b", left: "./a=1 ./b=2", answers: "n\n", complaint: "mv: replace 'b'? ")
+    check("echo 1 >a && echo 2 >b", "-i a b", left: "./a=1 ./b=2", complaint: "mv: replace 'b'? ")
+    check("echo 1 >a", "-i a b", left: "./b=1")
+    check("mkdir d && echo 1 >a && echo 2 >b && echo 3 >d/a && echo 4 >d/b", "-iv a b d", left: "./a=1 ./d ./d/a=3 ./d/b=2",
+          answers: "n\ny\n", want: "renamed 'b' -> 'd/b'\n", complaint: "mv: replace 'd/a'? mv: replace 'd/b'? ")
+    // The last of the three counts.
+    check("echo 1 >a && echo 2 >b", "-if a b", left: "./b=1")
+    check("echo 1 >a && echo 2 >b", "-nf a b", left: "./b=1")
+    check("echo 1 >a && echo 2 >b", "-in a b", left: "./a=1 ./b=2")
+    check("echo 1 >a && echo 2 >b", "-ni a b", left: "./b=1", answers: "y\n", complaint: "mv: replace 'b'? ")
+    check("echo 1 >a && mkdir -p b/a", "a b", left: "./a=1 ./b ./b/a", complaint: "mv: a to b/a: Is a directory\n", status: 1)
+    check("mkdir a && echo 1 >b", "a b", left: "./a ./b=1", complaint: "mv: a to b: Not a directory\n", status: 1)
+}
+
+func mistakes() {
+    let usage = "usage: mv [-finv] SOURCE TARGET | mv [-finv] SOURCE... DIR\n"
+    check("true", "", left: "", complaint: usage, status: 1)
+    check("echo 1 >a", "a", left: "./a=1", complaint: usage, status: 1)
+    check("echo 1 >a", "-x a b", left: "./a=1", complaint: "mv: unknown option -x\n{usage}", status: 1)
+    check("echo 1 >a", "a a b", left: "./a=1", complaint: "mv: b: Not a directory\n", status: 1)
+    check("echo 1 >a", "x b", left: "./a=1", complaint: "mv: x: No such file or directory\n", status: 1)
+}

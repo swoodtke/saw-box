@@ -41,6 +41,13 @@ Each of these waits for something in Saw's standard library:
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.
 - `mkdir` can't set a mode, so `-m` is refused, and `-p` fails under a mask that
   takes the owner's own rights away, such as 377.
+- `rm` and `mv` don't ask before they remove or replace a file that is
+  write-protected, as they should at a terminal: neither can be told. `mv` can't
+  go from one file system to another.
+- `rm -r` in a directory where others may write is not safe from them: a
+  directory can't be held while its files are removed, so a link put in its place
+  at the right moment is followed. Nor can it remove a tree in which a path gets
+  longer than the system takes, which is 1,024 bytes on macOS.
 - `test` can't tell a file's mode, owner or kind of device, nor a terminal, nor
   which of two files changed first within a second. It says so, with status 2.
 
