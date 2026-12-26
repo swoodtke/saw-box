@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":81,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798289300"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"1798291552","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":10,"sequence":82,"stage":"backlog","status":"closed","title":"cat and tr","updated":"1798291552"}
 ---
 
 
@@ -80,4 +80,7 @@ Approved patch SB-8.p1 (revision 2)
 
 <!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798289300","id":"c8"} -->
 Merged patch SB-8.p1 (revision 2) as 5e63420
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":266,"created":"1798291552","id":"c9","kind":"landing"} -->
+Landed as 5e63420 (`SB-8.p1` r2): cat and tr, and complaints in the words that people know. A correction to the message of the patch: all 80 breaks make a test fail, not 79. The one that had changed no result is held by the cases that r2 added for very long repeats.
 
