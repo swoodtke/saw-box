@@ -6,9 +6,10 @@
 //! bytes of any other character count as letters.
 
 import std.data.{Data}
+import characters.{find_character, is_blank, one_character, skip_blanks, skip_characters}
 import input.{reason, title}
 import options.{OptionReader, name_of}
-import ordering.{Kind, compare_general, compare_months, compare_numbers, compare_plain, compare_text, compare_versions, read_general, skip_blanks}
+import ordering.{Kind, compare_general, compare_months, compare_numbers, compare_plain, compare_text, compare_versions, read_general}
 import streams.{Output, OutputError, Streams}
 
 static ORDERED: Int = 0
@@ -112,18 +113,12 @@ extension Sorter {
 
     // Where the field that begins at `from` ends.
     func field_end(&self, bytes: &[UInt8], line: &Line, from: Int) -> Int {
-        let length = self.separator.len()
-        if length == 0 {
+        if self.separator.is_empty() {
             var at = skip_blanks(&bytes, from, line.end)
             while at < line.end && not is_blank(bytes[at]) { at += 1 }
             return at
         }
-        for at in from..(line.end - length + 1).max(from) {
-            var same = true
-            for i in 0..length { if bytes[at + i] != self.separator[i] { same = false } }
-            if same { return at }
-        }
-        line.end
+        find_character(&bytes, from, line.end, &self.separator)
     }
 
     // Where `key` begins and ends in `line`.
@@ -229,20 +224,6 @@ extension Sorter {
             from = to
         }
     }
-}
-
-func is_blank(byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 }
-
-// `count` characters on from `from`, or `end` when there are fewer.
-func skip_characters(bytes: &[UInt8], from: Int, end: Int, count: Int) -> Int {
-    var at = from
-    var left = count
-    while left > 0 && at < end {
-        at += 1
-        while at < end && (bytes[at] & 0xC0) == 0x80 { at += 1 }
-        left -= 1
-    }
-    at
 }
 
 // What the options ask for beside the order.
@@ -399,10 +380,7 @@ func write_lines(sorter: &Sorter, all: Data, lines: &Vector<Line>, output: &var 
 // The bytes of the one character that `-t` gives, where `\0` is a NUL.
 func read_separator(text: String) -> Vector<UInt8>? {
     if text == "\\0" { return [0u8] }
-    if text.is_empty() || text.scalar(at: 0).to_string().len() != text.len() { return None }
-    var bytes: Vector<UInt8> = []
-    for byte in text.bytes() { try! bytes.push(byte as UInt8) }
-    move bytes
+    one_character(text)
 }
 
 // Reads `FIELD[.CHARACTER][LETTERS][,FIELD[.CHARACTER][LETTERS]]`.

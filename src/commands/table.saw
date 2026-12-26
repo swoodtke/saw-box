@@ -1,6 +1,7 @@
 //! Every command there is, by name.
 
 import basics.{run_clear, run_false, run_true, run_yes}
+import cut.{run_cut}
 import echo.{run_echo}
 import head.{run_head}
 import paths.{run_basename, run_dirname}
@@ -10,6 +11,7 @@ import sleep.{run_sleep}
 import sort.{SORT_FAILED, run_sort}
 import streams.{OutputError, Streams}
 import test.{run_bracket, run_test}
+import uniq.{run_uniq}
 import wc.{run_wc}
 
 /// The status of a command that is not there, as a shell gives it.
@@ -17,8 +19,8 @@ public static UNKNOWN_STATUS: Int = 127
 
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
-    ["[", "basename", "clear", "dirname", "echo", "false", "head", "printf", "seq", "sleep", "sort", "test", "true", "wc",
-     "yes"]
+    ["[", "basename", "clear", "cut", "dirname", "echo", "false", "head", "printf", "seq", "sleep", "sort", "test", "true",
+     "uniq", "wc", "yes"]
 }
 
 /// Whether there is a command called `name`.
@@ -47,6 +49,7 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "[" -> run_bracket(&args, &var streams),
         case "basename" -> run_basename(&args, &var streams),
         case "clear" -> run_clear(&args, &var streams),
+        case "cut" -> run_cut(&args, &var streams),
         case "dirname" -> run_dirname(&args, &var streams),
         case "echo" -> run_echo(&args, &var streams),
         case "false" -> run_false(&args, &var streams),
@@ -57,6 +60,7 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "sort" -> run_sort(&args, &var streams),
         case "test" -> run_test(&args, &var streams),
         case "true" -> run_true(&args, &var streams),
+        case "uniq" -> run_uniq(&args, &var streams),
         case "wc" -> run_wc(&args, &var streams),
         case "yes" -> run_yes(&args, &var streams),
         case _ -> {

@@ -1,0 +1,46 @@
+//! Characters in bytes that should be UTF-8, and blanks.
+
+/// `count` characters on from `from`, or `end` when there are fewer.
+///
+/// A byte that begins no character counts as one, with those after it that
+/// could only go on with one.
+public func skip_characters(bytes: &[UInt8], from: Int, end: Int, count: Int) -> Int {
+    var at = from
+    var left = count
+    while left > 0 && at < end {
+        at += 1
+        while at < end && (bytes[at] & 0xC0) == 0x80 { at += 1 }
+        left -= 1
+    }
+    at
+}
+
+/// The first place from `from` on that has no blank, or `end`.
+public func skip_blanks(bytes: &[UInt8], from: Int, end: Int) -> Int {
+    var at = from
+    while at < end && is_blank(bytes[at]) { at += 1 }
+    at
+}
+
+/// Whether `byte` is a space or a tab.
+public func is_blank(byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 }
+
+/// The bytes of a text that is one character, or `None` for any other.
+public func one_character(text: String) -> Vector<UInt8>? {
+    if text.is_empty() || text.scalar(at: 0).to_string().len() != text.len() { return None }
+    var bytes: Vector<UInt8> = []
+    for byte in text.bytes() { try! bytes.push(byte as UInt8) }
+    move bytes
+}
+
+/// Where `character` comes first from `from` on, or `end`.
+public func find_character(bytes: &[UInt8], from: Int, end: Int, character: &Vector<UInt8>) -> Int {
+    let length = character.len()
+    for at in from..(end - length + 1).max(from) {
+        if bytes[at] != character[0] { continue }
+        var same = true
+        for i in 1..length { if bytes[at + i] != character[i] { same = false } }
+        if same { return at }
+    }
+    end
+}

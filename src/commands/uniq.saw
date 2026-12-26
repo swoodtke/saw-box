@@ -1,0 +1,155 @@
+//! `uniq`.
+
+import std.data.{Data}
+import characters.{is_blank, skip_blanks, skip_characters}
+import arguments.{read_count}
+import input.{reason, title}
+import lines.{Lines}
+import options.{OptionReader}
+import ordering.{same_parts}
+import streams.{Output, OutputError, Streams}
+
+// How wide a count is, at least.
+static COLUMN: Int = 7
+
+struct Request {
+    counted: Bool
+    // `-d` and `-u`: leave out what comes once, or what comes again.
+    only_repeated: Bool
+    only_single: Bool
+    // What of a line is compared: not its first fields, nor so many characters
+    // after them, and then no more than `most` characters.
+    fields: Int
+    characters: Int
+    most: Int
+    fold: Bool
+    ending: UInt8
+}
+
+/// `uniq [-cdiuz] [-f FIELDS] [-s CHARACTERS] [-w CHARACTERS] [INPUT [OUTPUT]]`:
+/// writes one of each run of lines that are alike.
+public func run_uniq(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var request = Request(counted: false, only_repeated: false, only_single: false, fields: 0, characters: 0,
+                          most: Int.max, fold: false, ending: 0x0A)
+    var reader = OptionReader("cdiuzf:s:w:")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return uniq_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x63 -> { request.counted = true },
+            case 0x64 -> { request.only_repeated = true },
+            case 0x69 -> { request.fold = true },
+            case 0x75 -> { request.only_single = true },
+            case 0x7A -> { request.ending = 0 },
+            case letter -> {
+                guard let count = read_count(option.value) else {
+                    streams.complain("{option.value}: not a number of fields or characters")
+                    return 1
+                }
+                match letter {
+                    case 0x66 -> { request.fields = count },
+                    case 0x73 -> { request.characters = count },
+                    case _ -> { request.most = count }
+                }
+            }
+        }
+    }
+    let first = reader.operands()
+    let files = args.len() - first
+    if files > 2 { return uniq_usage(&var streams) }
+    let operand = if files > 0 { args[first] } else { "-" }
+    guard var input = streams.open(operand) else { return 1 }
+    var lines = Lines(move input, ending: request.ending)
+    if files < 2 || args[first + 1] == "-" {
+        let failure = try write_runs(&var lines, &request, &var streams.out)
+        return finish(failure, operand, &var streams)
+    }
+    let path = args[first + 1]
+    var output = try Output.create(path) catch {
+        streams.complain("{path}: {reason(error)}")
+        return 1
+    }
+    let failure = try write_file(&var lines, &request, &var output) catch {
+        streams.complain("{path}: {error}")
+        return 1
+    }
+    finish(failure, operand, &var streams)
+}
+
+func uniq_usage(streams: &var Streams) -> Int {
+    streams.show_usage("uniq [-cdiuz] [-f FIELDS] [-s CHARACTERS] [-w CHARACTERS] [INPUT [OUTPUT]]")
+    1
+}
+
+// The status, after a complaint when the input could not be read to its end.
+func finish(failure: String?, operand: String, streams: &var Streams) -> Int {
+    guard let problem = failure else { return 0 }
+    streams.complain("{title(operand)}: {problem}")
+    1
+}
+
+func write_file(lines: &var Lines, request: &Request, output: &var Output) -> Result<String?, OutputError> {
+    let failure = try write_runs(&var lines, &request, &var output)
+    try output.flush()
+    return failure
+}
+
+// Writes the first line of each run, and returns why reading stopped when that
+// was not the end.
+func write_runs(lines: &var Lines, request: &Request, output: &var Output) -> Result<String?, OutputError> {
+    var first: Data? = None
+    var count = 0
+    while {
+        var failure: String? = None
+        let line = try lines.next(&var output) catch {
+            failure = reason(error)
+            None
+        }
+        if let run = first {
+            if let next = line {
+                if alike(run, next, &request) {
+                    count += 1
+                    continue
+                }
+            }
+            try write_run(run, count, &request, &var output)
+        }
+        if line.is_none() { return failure }
+        first = line
+        count = 1
+    }
+}
+
+func write_run(line: Data, count: Int, request: &Request, output: &var Output) -> Result<Void, OutputError> {
+    if (request.only_repeated && count == 1) || (request.only_single && count > 1) { return }
+    if request.counted {
+        let text = count.to_string()
+        try output.write_repeated(0x20, (COLUMN - text.len()).max(0))
+        try output.write(text)
+        try output.write(" ")
+    }
+    try output.write_bytes(line)
+    output.write_byte(request.ending)
+}
+
+func alike(a: Data, b: Data, request: &Request) -> Bool {
+    let first = compared(&a[..], &request)
+    let second = compared(&b[..], &request)
+    same_parts(&a[..], first, &b[..], second, request.fold)
+}
+
+// Where the part of `line` that counts begins and ends.
+func compared(line: &[UInt8], request: &Request) -> (Int, Int) {
+    let end = line.len()
+    var at = 0
+    for _ in 0..request.fields {
+        if at == end { break }
+        at = skip_blanks(&line, at, end)
+        while at < end && not is_blank(line[at]) { at += 1 }
+    }
+    at = skip_characters(&line, at, end, request.characters)
+    (at, if request.most == Int.max { end } else { skip_characters(&line, at, end, request.most) })
+}

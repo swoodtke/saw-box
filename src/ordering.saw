@@ -3,6 +3,7 @@
 //! 0 or above 0.
 
 import arguments.{read_float}
+import characters.{skip_blanks}
 
 /// What a text is compared as.
 public enum Kind {
@@ -68,11 +69,18 @@ func capital(byte: UInt8) -> UInt8 { if byte >= 0x61 && byte <= 0x7A { byte - 0x
 
 func is_digit(byte: UInt8) -> Bool { byte >= 0x30 && byte <= 0x39 }
 
-/// The first place from `from` on that has no blank, or `end`.
-public func skip_blanks(bytes: &[UInt8], from: Int, end: Int) -> Int {
-    var at = from
-    while at < end && (bytes[at] == 0x20 || bytes[at] == 0x09) { at += 1 }
-    at
+/// Whether two parts of two texts are the same, or with `fold` the same but for
+/// small letters and capitals.
+public func same_parts(a: &[UInt8], a_part: (Int, Int), b: &[UInt8], b_part: (Int, Int), fold: Bool) -> Bool {
+    let (a_start, a_end) = a_part
+    let (b_start, b_end) = b_part
+    if a_end - a_start != b_end - b_start { return false }
+    for i in 0..a_end - a_start {
+        let first = a[a_start + i]
+        let second = b[b_start + i]
+        if first != second && not (fold && capital(first) == capital(second)) { return false }
+    }
+    true
 }
 
 // A decimal number, by where its digits are.

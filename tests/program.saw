@@ -22,13 +22,15 @@ func check(line: String, want: String, status: Int = 0) {
 }
 
 func main() {
-    let made = shell("tools/links.sh $b")
+    // What a run that failed left would fail this one too.
+    let made = shell("rm -rf $b && tools/links.sh $b")
     assert(made.success(), "tools/links.sh failed; `blade build` comes first")
     names()
     errors()
     long_output()
     standard_input()
     output_file()
+    line_by_line()
     let _ = shell("rm -r $b")
 }
 
@@ -115,4 +117,20 @@ func output_file() {
     check("printf '\\377\\n' | $b/sort 2>/dev/null", "", status: 2)
     // More than is written at once.
     check("$b/seq 20000 | $b/sort -rn -o $b/lines; $b/head -n 1 $b/lines; $b/wc -l <$b/lines", "20000\n20000\n")
+}
+
+func line_by_line() {
+    // A line goes out before the next one is waited for: the writer looks for
+    // it for five seconds.
+    let writer = "echo ab; for i in 0 1 2 3 4 5 6 7 8 9; do [ -s $b/out ] && exit; sleep 0.5; done; echo late >$b/later"
+    check("({writer}) | $b/cut -c1 >$b/out; cat $b/out $b/later 2>/dev/null; true", "a\n")
+    // Output that fails ends the reading.
+    check("(printf '\\377\\n'; sleep 0.5; echo a) | $b/cut -b1 2>&1",
+          "cut: standard output: cannot write bytes that are not UTF-8 text\n", status: 1)
+    // A line that ends inside what would be the delimiter doesn't have it.
+    check("printf 'a\\303\\nb\\303\\251c\\n' | $b/cut -s -d é -f2", "c\n")
+    // An input that fails, and output to a file that takes no more.
+    check("$b/cut -b1 <src 2>/dev/null", "", status: 1)
+    check("$b/uniq <src 2>/dev/null", "", status: 1)
+    check("trap '' XFSZ; ulimit -f 1; $b/seq 20000 | $b/uniq - $b/lines 2>/dev/null", "", status: 1)
 }

@@ -1,0 +1,236 @@
+//! `cut`.
+
+import std.data.{Data}
+import characters.{find_character, one_character, skip_characters}
+import input.{reason, title}
+import lines.{Lines}
+import options.{OptionReader, name_of}
+import streams.{OutputError, Streams}
+
+// What a list counts.
+enum Unit {
+    case Bytes,
+    // `-b` with `-n`: the characters whose last byte is in the list.
+    case WholeCharacters,
+    case Characters,
+    case Fields
+}
+
+// From one position to another, both counted from 1 and part of it.
+struct Span {
+    from: Int
+    to: Int
+}
+
+struct Request: NoCopy {
+    unit: Unit
+    // In order and apart from each other.
+    ranges: Vector<Span>
+    delimiter: Vector<UInt8>
+    // `-s`: leave out a line without a delimiter.
+    only_delimited: Bool
+}
+
+/// `cut -b LIST [-n] | -c LIST | -f LIST [-d CHARACTER] [-s] [FILE...]`: writes
+/// parts of each line, in the order they have there.
+public func run_cut(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var request = Request(unit: Unit.Fields, ranges: [], delimiter: [0x09u8], only_delimited: false)
+    var chosen = ""
+    var whole = false
+    var delimited = false
+    var reader = OptionReader("b:c:d:f:ns")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return cut_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x64 -> {
+                guard let delimiter = one_character(option.value) else {
+                    streams.complain("-d {option.value}: not one character")
+                    return 1
+                }
+                request.delimiter = move delimiter
+                delimited = true
+            },
+            case 0x6E -> { whole = true },
+            case 0x73 -> { request.only_delimited = true },
+            case letter -> {
+                let name = name_of(option.letter)
+                if not chosen.is_empty() && chosen != name {
+                    streams.complain("-{chosen} and -{name} exclude each other")
+                    return cut_usage(&var streams)
+                }
+                chosen = name
+                request.unit = match letter { case 0x62 -> Unit.Bytes, case 0x63 -> Unit.Characters, case _ -> Unit.Fields }
+                try read_list(option.value, &var request.ranges) catch {
+                    streams.complain("{option.value}: {error}")
+                    return 1
+                }
+            }
+        }
+    }
+    if chosen.is_empty() {
+        streams.complain("-b, -c or -f is missing")
+        return cut_usage(&var streams)
+    }
+    if chosen != "f" && (delimited || request.only_delimited) {
+        streams.complain("-d and -s go with -f")
+        return cut_usage(&var streams)
+    }
+    // Without `-b` nothing splits a character, and there `-n` changes nothing.
+    if whole && chosen == "b" { request.unit = Unit.WholeCharacters }
+    merge(&var request.ranges)
+
+    let first = reader.operands()
+    var status = 0
+    for i in first..args.len().max(first + 1) {
+        let operand = if i < args.len() { args[i] } else { "-" }
+        guard var input = streams.open(operand) else {
+            status = 1
+            continue
+        }
+        var lines = Lines(move input)
+        while {
+            let found = try lines.next(&var streams.out) catch {
+                streams.complain("{title(operand)}: {reason(error)}")
+                status = 1
+                None
+            }
+            guard let line = found else { break }
+            match request.unit {
+                case Fields -> try write_fields(line, &request, &var streams),
+                case _ -> try write_parts(line, &request, &var streams)
+            }
+        }
+    }
+    status
+}
+
+func cut_usage(streams: &var Streams) -> Int {
+    streams.show_usage("cut -b LIST [-n] | -c LIST | -f LIST [-d CHARACTER] [-s] [FILE...]")
+    1
+}
+
+// Reads `N`, `N-M`, `-M` and `N-`, parted by commas or blanks, into `ranges`.
+func read_list(text: String, ranges: &var Vector<Span>) -> Result<Void, String> {
+    var at = 0
+    while {
+        let from = try read_position(&text, &var at)
+        var to = from
+        if at < text.len() && text.byte_at(at) == 0x2D {
+            at += 1
+            to = try read_position(&text, &var at)
+            if from == None && to == None { return "a range has no end" }
+            if to == None { to = Int.max }
+        } else if from == None {
+            return "not a list of positions"
+        }
+        let low = from ?? 1
+        if low > to! { return "a range ends before it begins" }
+        try! ranges.push(Span(from: low, to: to!))
+        if at == text.len() { return }
+        let byte = text.byte_at(at)
+        if byte != 0x2C && byte != 0x20 && byte != 0x09 { return "not a list of positions" }
+        at += 1
+    }
+}
+
+// The number at `at`, or `None` when there is no digit.
+func read_position(text: &String, at: &var Int) -> Result<Int?, String> {
+    let start = at
+    while at < text.len() && text.byte_at(at) >= 0x30 && text.byte_at(at) <= 0x39 { at += 1 }
+    if at == start { return None }
+    guard let value = text.substring(start, at).to_int() else { return "a position is too large" }
+    if value == 0 { return "positions count from 1" }
+    return value
+}
+
+// Puts the ranges in order and joins those that overlap.
+func merge(ranges: &var Vector<Span>) {
+    ranges.sort_by_key { range in range.from }
+    var joined: Vector<Span> = []
+    for i in 0..ranges.len() {
+        let range = ranges[i]
+        let last = joined.len() - 1
+        if last >= 0 && range.from <= joined[last].to {
+            joined[last].to = joined[last].to.max(range.to)
+        } else {
+            try! joined.push(range)
+        }
+    }
+    ranges = move joined
+}
+
+// Writes the bytes or characters of `line` that the list has.
+func write_parts(line: Data, request: &Request, streams: &var Streams) -> Result<Void, OutputError> {
+    let end = line.len()
+    // Where the character that `counted` others come before begins.
+    var at = 0
+    var counted = 0
+    for i in 0..request.ranges.len() {
+        let from = request.ranges[i].from
+        let to = request.ranges[i].to
+        var start = 0
+        var stop = 0
+        match request.unit {
+            case Characters -> {
+                start = skip_characters(&line[..], at, end, from - 1 - counted)
+                stop = skip_characters(&line[..], start, end, to - from + 1)
+                at = stop
+                counted = to
+            },
+            case WholeCharacters -> {
+                start = character_end(&line[..], (from - 1).min(end), end)
+                stop = character_end(&line[..], to.min(end), end)
+            },
+            case _ -> {
+                start = (from - 1).min(end)
+                stop = to.min(end)
+            }
+        }
+        if start < stop { try streams.out.write_bytes(line.slice(start, stop)!) }
+    }
+    streams.out.write("\n")
+}
+
+// The end of the last character that lies whole before `at`.
+func character_end(line: &[UInt8], at: Int, end: Int) -> Int {
+    var place = at
+    while place > 0 && place < end && (line[place] & 0xC0) == 0x80 { place -= 1 }
+    place
+}
+
+// Writes the fields of `line` that the list has, with the delimiter between
+// them, or a line that has no delimiter as it is.
+func write_fields(line: Data, request: &Request, streams: &var Streams) -> Result<Void, OutputError> {
+    let end = line.len()
+    let length = request.delimiter.len()
+    var stop = find_character(&line[..], 0, end, &request.delimiter)
+    if stop == end {
+        if request.only_delimited { return }
+        try streams.out.write_bytes(line)
+        return streams.out.write("\n")
+    }
+    var start = 0
+    var number = 1
+    var range = 0
+    var written = false
+    while range < request.ranges.len() {
+        let to = request.ranges[range].to
+        if number >= request.ranges[range].from {
+            // All that is left goes out as it is.
+            if to == Int.max { stop = end }
+            // The delimiter in front goes with every field but the first.
+            try streams.out.write_bytes(line.slice(if written { start - length } else { start }, stop)!)
+            written = true
+        }
+        if stop == end { break }
+        if number == to { range += 1 }
+        start = stop + length
+        stop = find_character(&line[..], start, end, &request.delimiter)
+        number += 1
+    }
+    streams.out.write("\n")
+}

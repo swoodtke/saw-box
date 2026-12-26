@@ -1,0 +1,93 @@
+//! `uniq`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `uniq` with `args` and `input` as standard input, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("uniq", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "uniq {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func main() {
+    check([], "", "")
+    check([], "a\na\nb\na\n", "a\nb\na\n")
+    check([], "\n\na\n\n", "\na\n\n")
+    // The last line gets its newline, and is like one that had it.
+    check([], "a\na", "a\n")
+    check([], "a\nb", "a\nb\n")
+    check([], "a\nab\n", "a\nab\n")
+    check(["-c"], "a\na\nb\n", "      2 a\n      1 b\n")
+    check(["-d"], "a\na\nb\nc\nc\nc\n", "a\nc\n")
+    check(["-u"], "a\na\nb\nc\nc\nc\n", "b\n")
+    check(["-cd"], "a\na\nb\n", "      2 a\n")
+    check(["-du"], "a\na\nb\n", "")
+    check(["-i"], "a\nA\nb\nB\n", "a\nb\n")
+    check(["-i"], "[\n\{\né\nÉ\n", "[\n\{\né\nÉ\n")
+    check([], "a\nA\n", "a\nA\n")
+    check(["-z"], "a\0a\0b\nb\0", "a\0b\nb\0")
+    parts()
+    files()
+    mistakes()
+}
+
+// What of a line is compared.
+func parts() {
+    check(["-f", "1"], "1 a\n2 a\n3 b\n", "1 a\n3 b\n")
+    // A field has the blanks before it.
+    check(["-f", "1"], "1 a\n2  a\n", "1 a\n2  a\n")
+    check(["-f", "1"], " \t1 a\n2 a\n", " \t1 a\n")
+    check(["-f", "2"], "1 x a\n2 y a\n", "1 x a\n")
+    check(["-f", "9"], "a b\nc\n", "a b\n")
+    check(["-s", "1"], "ab\ncb\ncd\n", "ab\ncd\n")
+    check(["-s", "1"], "éb\nab\n", "éb\n")
+    check(["-s", "9"], "ab\nc\n", "ab\n")
+    // Fields first, and then characters.
+    check(["-f", "1", "-s", "2"], "1 xa\n2 ya\n3 yb\n", "1 xa\n3 yb\n")
+    check(["-s", "2", "-f", "1"], "1 xa\n2 ya\n3 yb\n", "1 xa\n3 yb\n")
+    check(["-w", "1"], "ab\nac\nbc\n", "ab\nbc\n")
+    check(["-w", "1"], "éb\néc\nèc\n", "éb\nèc\n")
+    check(["-w", "0"], "a\nb\n", "a\n")
+    check(["-s", "1", "-w", "1"], "xab\nyac\nzbc\n", "xab\nzbc\n")
+    check(["-f0", "-s0"], "a\nb\n", "a\nb\n")
+}
+
+func files() {
+    let scratch = Path(".build/test-uniq")
+    let _ = Directory.create_all(scratch)
+    let one = scratch.join("one").as_string()
+    let two = scratch.join("two").as_string()
+    let _ = try! (try! File.create(Path(one))).write(try! "a\na\nb\n".to_data())
+
+    check([one], "", "a\nb\n")
+    check([one, "-"], "", "a\nb\n")
+    check([one, two], "", "")
+    check([two], "", "a\nb\n")
+    check(["-c", "-", two], "x\n", "")
+    check([two], "", "      1 x\n")
+    // Nothing is made for an input that isn't there.
+    check(["{one}x", "{two}x"], "", "", complaint: "uniq: {one}x: not found\n", status: 1)
+    assert(not File.exists(Path("{two}x")), "uniq made {two}x")
+    check([one, "{one}x/y"], "", "", complaint: "uniq: {one}x/y: not found\n", status: 1)
+
+    try! File.remove(Path(one))
+    try! File.remove(Path(two))
+    try! Directory.remove(scratch)
+}
+
+func mistakes() {
+    let usage = "usage: uniq [-cdiuz] [-f FIELDS] [-s CHARACTERS] [-w CHARACTERS] [INPUT [OUTPUT]]\n"
+    check(["-x"], "", "", complaint: "uniq: unknown option -x\n{usage}", status: 1)
+    check(["a", "b", "c"], "", "", complaint: usage, status: 1)
+    check(["-f", "x"], "", "", complaint: "uniq: x: not a number of fields or characters\n", status: 1)
+    check(["-s", "-1"], "", "", complaint: "uniq: -1: not a number of fields or characters\n", status: 1)
+}

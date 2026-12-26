@@ -1,0 +1,68 @@
+//! An input a line at a time.
+
+import std.data.{Data}
+import std.systemerror.{SystemError}
+import input.{Input}
+import streams.{Output}
+
+/// The lines of an input. One is held at a time, however long.
+public struct Lines: NoCopy {
+    private input: Input
+    // The byte that ends a line.
+    private ending: UInt8
+    // What was read and not yet returned, from `at` on.
+    private held: Data
+    private at: Int
+    private ended: Bool
+}
+
+extension Lines {
+    /// The lines of `input`, each of which `ending` ends, or the input's end.
+    public init(input: Input, ending: UInt8 = 0x0A) -> Lines {
+        Lines(input: move input, ending: ending, held: Data(), at: 0, ended: false)
+    }
+
+    /// The next line without its ending, or `None` when there is no other.
+    ///
+    /// Before it reads, and so may wait, it writes out what `output` has
+    /// gathered, for whoever is at the other end. When that fails there is no
+    /// other line, and `output` answers the error at its next `flush`.
+    public func next(&var self, output: &var Output) -> Result<Data?, SystemError> {
+        var searched = self.at
+        while {
+            if let end = self.find_ending(searched) {
+                let line = self.held.slice(self.at, end)!
+                self.at = end + 1
+                return line
+            }
+            searched = self.held.len()
+            if self.ended {
+                if self.at == searched { return None }
+                let line = self.held.slice(self.at, searched)!
+                self.at = searched
+                return line
+            }
+            try output.flush() catch { return None }
+            let piece = try self.input.read()
+            if piece.is_empty() {
+                self.ended = true
+            } else if self.at == searched {
+                self.held = piece
+                self.at = 0
+                searched = 0
+            } else {
+                // The beginning of a line. It is copied once, and what is added
+                // to it then goes behind it.
+                if self.at > 0 { self.held = try! self.held.slice(self.at, searched)!.detached() }
+                searched -= self.at
+                self.at = 0
+                try! self.held.append(piece)
+            }
+        }
+    }
+
+    func find_ending(&self, from: Int) -> Int? {
+        for i in from..self.held.len() { if self.held[i] == self.ending { return i } }
+        None
+    }
+}
