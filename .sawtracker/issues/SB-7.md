@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":12,"sequence":66,"stage":"backlog","status":"open","title":"tail","updated":"1798286174"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":13,"sequence":67,"stage":"backlog","status":"open","title":"tail","updated":"1798286174"}
 ---
 
 
@@ -175,4 +175,10 @@ All else I read in r3 is right: what was cut when `tail` begins, no title for a 
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798286174","id":"c11"} -->
 Revised patch SB-7.p1 to revision 4
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":576,"created":"1798286174","id":"c12"} -->
+`SB-7.p1` r4: where a file begins anew, the character it ended inside is let go, and the line that is written there says so: "another file now; it ended inside a character, which is left out". That is one function for all three places: a file that has become shorter, another one by the name, and a name that is gone, where the same bytes would have gone before the next file's text.
+
+`tests/program.saw` has a case for each, and four new breaks are red. `held.sh` ends as it should in each of its ways, and `fuzz7.py` has none wrong in 300 rounds with each of two new seeds.
+
 
