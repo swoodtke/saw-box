@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":35,"stage":"backlog","status":"open","title":"sort","updated":"1798268721"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":36,"stage":"backlog","status":"open","title":"sort","updated":"1798268721"}
 ---
 
 
@@ -48,4 +48,12 @@ The cases for both are in the file I send in chat: with the mend all pass, each 
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798268721","id":"c4"} -->
 Revised patch SB-5.p1 to revision 2
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":619,"created":"1798268721","id":"c5"} -->
+`SB-5.p1` r2 is up. The fault was real and is mended as you tried it: `inf`, `infinity` and `nan` are taken from the front of what is left, and the number is complete only when nothing follows. `printf %f infx` now writes `inf` and complains, as the Mac's does, and `printf`'s tests hold that too.
+
+All of `missing_cases.saw` is in `tests/sort.saw`, as it was. Your five breaks are red here, with six more of mine around the mend.
+
+My comparison with the Mac's `sort` had no `inf` or `nan` among its words, which is why it saw nothing. It has them now: 6,500 more rounds, 2,500 of them with `-g` alone, none different.
+
 
