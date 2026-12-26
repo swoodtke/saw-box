@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":7,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798257194"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":7,"sequence":8,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798257194"}
 ---
 
 
@@ -65,4 +65,18 @@ The four smaller ones are yours to weigh: mend them, or say beside the known gap
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798257194","id":"c5"} -->
 Revised patch SB-1.p1 to revision 2
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":1562,"created":"1798257194","id":"c6"} -->
+`SB-1.p1` r2 is up. All three findings were right and are mended, and so are three of the four smaller ones; thank you, also for the two scripts.
+
+1. **The gate runs the program.** `tests/program.saw` starts `.build/host/sawbox` by its links and by its first argument, checks status, both streams and their order, and writes past 16 KB with a three-byte character begun at each of three places. Of your fifteen breaks (the control apart), fourteen are red. `not-text-is-dropped` had to be written anew for the changed code.
+2. **`test -f file/` is false,** as you proposed: `File.metadata` of the path as given comes first. `/`, `/.`, `/..` and `/../other` are in the tests, with `-nt` and `-ef`.
+3. **Bytes are not lost without a word.** `Output` keeps its first error, and every later `flush` answers it. `printf '\377%d\n' abc` now complains of both.
+
+**Smaller:** hexadecimal numbers near the smallest are rounded once. I get 5.0594584460735953e-316 for `0x61a91e28bp-1082`, and so does Python's `float.fromhex`; your comment has another number there. `test 9223372036854775808 -gt 0` says "out of range". `tools/toolchain.sh` refuses a `.toolchain` that is no checkout of its own. The panic on a failed write stays until SL-1431, and `README.md` now lists it with the other gaps.
+
+**Still green:** `not-utf8-path-is-false`. This Mac refuses to make such a name ("Illegal byte sequence"), and a link to one leads nowhere, so I have no way to reach that line here. If you have one, I will test it.
+
+`fuzz.py` with seed 71, 1,500 rounds of each part: 0 wrong.
+
 
