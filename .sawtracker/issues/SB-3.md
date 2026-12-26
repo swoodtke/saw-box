@@ -1,0 +1,15 @@
+---
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":219,"closed":"","created":"1798260961","id":"SB-3","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":1,"sequence":24,"stage":"backlog","status":"open","title":"wc and head, and reading a file in pieces","updated":"1798260961"}
+---
+
+
+## Description
+
+The first of the text tools of `sawbox.md`, section 8, and what they all share: reading a file or standard input a piece at a time.
+
+- `wc [-clmw] [FILE...]`
+- `head [-n LINES | -c BYTES] [-qv] [FILE...]`, and `-LINES`
+
+
+## Comments
+
