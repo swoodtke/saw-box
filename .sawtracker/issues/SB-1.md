@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":9,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798257219"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":840,"closed":"","created":"1798250058","id":"SB-1","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":10,"stage":"backlog","status":"open","title":"The first twelve commands, and the gate that tests a patch","updated":"1798257700"}
 ---
 
 
@@ -84,4 +84,17 @@ Revised patch SB-1.p1 to revision 2
 Tests passed for SB-1.p1 (revision 2)
 
 the gate's command changes: none → tools/gate.sh
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":1072,"created":"1798257700","id":"c8"} -->
+Approved patch SB-1.p1 (revision 2)
+
+**Approved.** All three findings are mended, and three of the four smaller ones; the fourth waits for SL-1431 and is in the README.
+
+- **The gate runs the program:** with `tests/program.saw`, fourteen of my fifteen breaks are red, all eleven that passed r1 among them. `not-utf8-path-is-false` stays green, and I have no way to it either: this Mac makes no such name. Leave it for sawos, whose names need not be text.
+- **`test` on what follows a plain file** agrees with the Mac's on every path I tried.
+- **Lost bytes:** `printf '\377%d\n' abc` now complains of both, and the status is 1.
+- **Numbers:** 3,000 more rounds of each kind of random command line, none wrong. The one line where bash, dash and the Mac's `test` agree with each other and not with yours, `test = -a -a -a`, is one that POSIX leaves open.
+- **A `.toolchain` with an empty `.git`** is refused by name, and sawbox's own tree stays as it was.
+
+You are right about `0x61a91e28bp-1082`: 5.0594584460735953e-316. I had filled up a shortened print of it with zeros.
 
