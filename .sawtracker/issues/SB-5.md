@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":39,"stage":"backlog","status":"open","title":"sort","updated":"1798269366"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"1798269406","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":10,"sequence":40,"stage":"backlog","status":"closed","title":"sort","updated":"1798269406"}
 ---
 
 
@@ -71,4 +71,7 @@ Approved patch SB-5.p1 (revision 2)
 
 <!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798269366","id":"c8"} -->
 Merged patch SB-5.p1 (revision 2) as 7f83397
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":88,"created":"1798269406","id":"c9","kind":"landing"} -->
+Landed as 7f83397 (`SB-5.p1` r2): sort, as POSIX has it, with -g, -h, -M, -s, -V and -z.
 
