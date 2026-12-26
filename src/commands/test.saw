@@ -1,0 +1,250 @@
+//! `test` and `[`.
+
+import std.file.{File, FileKind, FileMetadata}
+import std.path.{Path}
+import std.systemerror.{SystemErrorKind}
+import streams.{OutputError, Streams}
+
+static TRUE_STATUS: Int = 0
+static FALSE_STATUS: Int = 1
+static ERROR_STATUS: Int = 2
+// How deep parentheses may go. Each level is a level of recursion.
+static DEEPEST: Int = 100
+
+/// `test [EXPRESSION]`: exits with 0 when the expression is true, 1 when it is
+/// false or missing, and 2 when it can't be told.
+public func run_test(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    let holds = try evaluate(&args) catch {
+        streams.complain(error)
+        return ERROR_STATUS
+    }
+    if holds { TRUE_STATUS } else { FALSE_STATUS }
+}
+
+/// `[ EXPRESSION ]`: `test` with a bracket to close it.
+public func run_bracket(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    if args.len() == 0 || args[args.len() - 1] != "]" {
+        streams.complain("] is missing")
+        return ERROR_STATUS
+    }
+    run_test(&args[0..args.len() - 1], &var streams)
+}
+
+/// The value of an expression, or what is wrong with it.
+///
+/// Up to four arguments are read by their number, as POSIX has it, so a string
+/// that looks like an operator is still a string where only one can stand. More
+/// than that is read by `!`, `-a`, `-o` and parentheses.
+public func evaluate(args: &[String]) -> Result<Bool, String> {
+    match args.len() {
+        case 0 -> { return false },
+        case 1 -> { return not args[0].is_empty() },
+        case 2 -> {
+            if args[0] == "!" { return args[1].is_empty() }
+            if is_unary(args[0]) { return try unary(args[0], args[1]) }
+            return "{args[0]}: unknown operator"
+        },
+        case 3 -> {
+            if is_binary(args[1]) || is_joining(args[1]) { return try binary(args[0], args[1], args[2]) }
+            if args[0] == "!" { return not (try evaluate(&args[1..])) }
+            if args[0] == "(" && args[2] == ")" { return not args[1].is_empty() }
+            return "{args[1]}: unknown operator"
+        },
+        case 4 -> {
+            if args[0] == "!" { return not (try evaluate(&args[1..])) }
+            if args[0] == "(" && args[3] == ")" { return try evaluate(&args[1..3]) }
+        },
+        case _ -> {}
+    }
+    var reader = Reader(at: 0, depth: 0)
+    let value = try reader.any_of(&args)
+    if reader.at < args.len() { return "{args[reader.at]}: not expected here" }
+    value
+}
+
+// Reads a long expression. `-a` binds tighter than `-o`, and `!` tighter still.
+struct Reader {
+    at: Int
+    depth: Int
+}
+
+extension Reader {
+    func any_of(&var self, args: &[String]) -> Result<Bool, String> {
+        var value = try self.all_of(&args)
+        while self.at < args.len() && args[self.at] == "-o" {
+            self.at += 1
+            let other = try self.all_of(&args)
+            value = value || other
+        }
+        value
+    }
+
+    func all_of(&var self, args: &[String]) -> Result<Bool, String> {
+        var value = try self.one(&args)
+        while self.at < args.len() && args[self.at] == "-a" {
+            self.at += 1
+            let other = try self.one(&args)
+            value = value && other
+        }
+        value
+    }
+
+    func one(&var self, args: &[String]) -> Result<Bool, String> {
+        var negated = false
+        while self.at + 1 < args.len() && args[self.at] == "!" && not self.compares(&args) {
+            negated = not negated
+            self.at += 1
+        }
+        let value = try self.primary(&args)
+        value != negated
+    }
+
+    // Whether the next three arguments are two values and a comparison.
+    func compares(&self, args: &[String]) -> Bool {
+        self.at + 2 < args.len() && is_binary(args[self.at + 1])
+    }
+
+    func primary(&var self, args: &[String]) -> Result<Bool, String> {
+        if self.at >= args.len() { return "an expression is missing at the end" }
+        let word = args[self.at]
+        if self.compares(&args) {
+            self.at += 3
+            return try binary(word, args[self.at - 2], args[self.at - 1])
+        }
+        if word == "(" {
+            if self.depth == DEEPEST { return "too many parentheses" }
+            self.at += 1
+            self.depth += 1
+            let value = try self.any_of(&args)
+            self.depth -= 1
+            if self.at >= args.len() || args[self.at] != ")" { return ") is missing" }
+            self.at += 1
+            return value
+        }
+        if is_unary(word) && self.at + 1 < args.len() {
+            self.at += 2
+            return try unary(word, args[self.at - 1])
+        }
+        self.at += 1
+        not word.is_empty()
+    }
+}
+
+func is_unary(word: String) -> Bool {
+    word.len() == 2 && word.byte_at(0) == 0x2D && "bcdefghknprstuwxzGLOS".index_of(word.byte_at(1) as UInt8).is_some()
+}
+
+func is_joining(word: String) -> Bool { word == "-a" || word == "-o" }
+
+func is_binary(word: String) -> Bool {
+    match word {
+        case "=" -> true, case "==" -> true, case "!=" -> true, case "<" -> true, case ">" -> true,
+        case "-eq" -> true, case "-ne" -> true, case "-gt" -> true, case "-ge" -> true,
+        case "-lt" -> true, case "-le" -> true, case "-ef" -> true, case "-nt" -> true,
+        case "-ot" -> true,
+        case _ -> false
+    }
+}
+
+func unary(operator: String, operand: String) -> Result<Bool, String> {
+    let letter = operator.byte_at(1) as UInt8
+    if letter == 0x6E { return not operand.is_empty() }                 // -n
+    if letter == 0x7A { return operand.is_empty() }                     // -z
+    if letter == 0x74 {                                                 // -t
+        if operand.to_uint() == None { return false }
+        return "{operator}: not supported"
+    }
+    if letter == 0x68 || letter == 0x4C {                               // -h, -L
+        let found = try? File.metadata(Path(operand))
+        return if let data = found { data.kind == FileKind.SymbolicLink } else { false }
+    }
+    guard let data = try resolve(operand) else { return false }
+    match letter {
+        case 0x64 -> data.kind == FileKind.Directory,                   // -d
+        case 0x65 -> true,                                              // -e
+        case 0x66 -> data.kind == FileKind.File,                        // -f
+        case 0x73 -> data.size > 0,                                     // -s
+        // `std` tells pipes, sockets and devices apart from files and
+        // directories, but not from each other.
+        case kind if kind == 0x62 || kind == 0x63 || kind == 0x70 || kind == 0x53 -> {
+            if data.kind != FileKind.Other { return false }
+            return "{operator}: not supported"
+        },
+        // The rest ask for a file's mode or its owner, which `std` lacks.
+        case _ -> { return "{operator}: not supported" }
+    }
+}
+
+// What `path` leads to, through any links, or `None` when it leads nowhere.
+func resolve(path: String) -> Result<FileMetadata?, String> {
+    // The Mac's `canonical` takes `file/` and `file/..`, which lead nowhere, for
+    // a path to the file. Asking about the path as it is does not.
+    if (try? File.metadata(Path(path))).is_none() { return None }
+    let target = try Path(path).canonical() catch {
+        if error.kind() == SystemErrorKind.InvalidUtf8 { return "{error}" }
+        return None
+    }
+    try? File.metadata(target)
+}
+
+func binary(left: String, operator: String, right: String) -> Result<Bool, String> {
+    match operator {
+        case "=" -> left == right,
+        case "==" -> left == right,
+        case "!=" -> left != right,
+        case "<" -> left < right,
+        case ">" -> left > right,
+        case "-a" -> not left.is_empty() && not right.is_empty(),
+        case "-o" -> not left.is_empty() || not right.is_empty(),
+        case "-eq" -> (try integer(left)) == (try integer(right)),
+        case "-ne" -> (try integer(left)) != (try integer(right)),
+        case "-gt" -> (try integer(left)) > (try integer(right)),
+        case "-ge" -> (try integer(left)) >= (try integer(right)),
+        case "-lt" -> (try integer(left)) < (try integer(right)),
+        case "-le" -> (try integer(left)) <= (try integer(right)),
+        case "-nt" -> try newer(left, right, operator),
+        case "-ot" -> try newer(right, left, operator),
+        case _ -> try same_file(left, right)
+    }
+}
+
+func integer(text: String) -> Result<Int, String> {
+    let digits = text.trim()
+    if let value = digits.to_int() { return value }
+    if is_whole_number(digits) { return "{text}: number out of range" }
+    "{text}: not a whole number"
+}
+
+func is_whole_number(text: String) -> Bool {
+    let start = if text.starts_with("-") || text.starts_with("+") { 1 } else { 0 }
+    for i in start..text.len() {
+        if text.byte_at(i) < 0x30 || text.byte_at(i) > 0x39 { return false }
+    }
+    text.len() > start
+}
+
+// Whether `left` changed after `right`. A file that is there is newer than one
+// that isn't.
+func newer(left: String, right: String, operator: String) -> Result<Bool, String> {
+    guard let first = try resolve(left) else { return false }
+    guard let second = try resolve(right) else { return true }
+    if first.modified != second.modified { return first.modified > second.modified }
+    if try same_path(left, right) { return false }
+    // `std` gives whole seconds, so which came first is not known.
+    "{operator}: {left} and {right} changed within the same second"
+}
+
+func same_path(left: String, right: String) -> Result<Bool, String> {
+    let first = try Path(left).canonical() catch { return "{error}" }
+    let second = try Path(right).canonical() catch { return "{error}" }
+    first.as_string() == second.as_string()
+}
+
+func same_file(left: String, right: String) -> Result<Bool, String> {
+    guard let first = try resolve(left) else { return false }
+    guard let second = try resolve(right) else { return false }
+    if try same_path(left, right) { return true }
+    if first.kind != second.kind || first.size != second.size || first.modified != second.modified { return false }
+    // They may be two names of one file, which only an inode number would tell.
+    "-ef: {left} and {right} look alike, and may be one file or two"
+}

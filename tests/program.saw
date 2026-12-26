@@ -1,0 +1,82 @@
+//! The program itself, as a shell starts it: by a link and by its first
+//! argument, with its output, its errors and its status. The other tests call
+//! the commands and never reach `main` or a real write.
+//!
+//! It runs what `blade build` made last, so build before testing.
+
+import sawbox.commands.table.{command_names}
+import std.process.{Command, CommandOutput}
+
+// Runs a line of shell in which `$b` is the directory of links.
+func shell(line: String) -> CommandOutput {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg("b=.build/test-links; {line}")
+    try! command.output()
+}
+
+func check(line: String, want: String, status: Int = 0) {
+    let got = shell(line)
+    assert(got.stdout == want, "{line}: wrote <{got.stdout}>, not <{want}>")
+    assert(got.exit_code as Int == status, "{line}: status {got.exit_code}, not {status}")
+}
+
+func main() {
+    let made = shell("tools/links.sh $b")
+    assert(made.success(), "tools/links.sh failed; `blade build` comes first")
+    names()
+    errors()
+    long_output()
+    let _ = shell("rm -r $b")
+}
+
+func names() {
+    // Under its own name, a command's arguments are all of them.
+    check("$b/echo hi", "hi\n")
+    check("$b/echo false", "false\n")
+    check("$b/false", "", status: 1)
+    check("$b/test a = b", "", status: 1)
+    check("$b/[ a = a ]", "")
+    // By the first argument.
+    check("$b/sawbox echo hi", "hi\n")
+    check("$b/sawbox echo", "\n")
+    check("$b/sawbox false", "", status: 1)
+    check("$b/sawbox nosuch 2>/dev/null", "", status: 127)
+    check("$b/sawbox nosuch 2>&1", "sawbox: nosuch: no such command\n", status: 127)
+    // Alone, it lists them, and each has its link.
+    var list = StringBuilder()
+    for name in command_names() {
+        try! list.append("{name}\n")
+        check("test $b/{name} -ef $b/sawbox", "")
+    }
+    check("$b/sawbox", list.build())
+}
+
+func errors() {
+    // Complaints go to standard error, after the output that came before them.
+    check("$b/printf 'a%d\\n' x 2>/dev/null", "a0\n", status: 1)
+    check("$b/printf 'a%d\\n' x 2>&1", "aprintf: x: not a whole number\n0\n", status: 1)
+    // Bytes that can't be written are never dropped without a word, even when
+    // a complaint has flushed them.
+    let not_text = "printf: standard output: cannot write bytes that are not UTF-8 text\n"
+    check("$b/printf '\\377' 2>&1", not_text, status: 1)
+    check("$b/printf '\\377%d\\n' x 2>&1", "printf: x: not a whole number\n0\n{not_text}", status: 1)
+    // An argument that is not text.
+    check("$b/echo \"$(printf '\\377')\" 2>/dev/null", "", status: 2)
+}
+
+// Output goes out in pieces, which may end inside a character.
+func long_output() {
+    var numbers = StringBuilder()
+    for i in 1..=20_000 { try! numbers.append("{i}\n") }
+    check("$b/seq 20000", numbers.build())
+    // Three bytes to a character, begun at each of three places, so that a
+    // piece of any size is cut inside one of them.
+    let signs = try! "€".repeat(count: 20_000)
+    check("$b/printf '{signs}'", signs)
+    check("$b/printf 'x{signs}'", "x{signs}")
+    check("$b/printf 'xy{signs}'", "xy{signs}")
+    // The first piece comes before the end, which `yes` doesn't have. The limit
+    // is on processor time, for a `yes` that only gathers.
+    check("ulimit -t 2; $b/yes | head -n 1", "y\n")
+}

@@ -1,0 +1,221 @@
+//! Numbers as `printf` reads them from its arguments: C's constants, a sign
+//! before them, and `'c` for the code of a character.
+//!
+//! Reading stops where the text is no longer a number. What was read up to there
+//! counts, and `complete` says whether it was everything.
+
+import escapes.{digit_value}
+
+// The smallest float above zero is two to the power of this.
+static SMALLEST_EXPONENT: Int = -1074
+
+/// A whole number and its sign.
+public struct IntegerArgument {
+    /// The number less its sign, or the largest there is when it does not fit.
+    magnitude: UInt64
+    /// Whether it has a minus sign.
+    negative: Bool
+    /// Whether all of the text was the number.
+    complete: Bool
+    /// Whether the number is larger than `magnitude` can say.
+    overflowed: Bool
+}
+
+/// A floating-point number.
+public struct FloatArgument {
+    /// The number.
+    value: Float
+    /// Whether all of the text was the number.
+    complete: Bool
+    /// Whether the number is too large for a float, and `value` infinite.
+    overflowed: Bool
+}
+
+// A text and how far it has been read.
+struct Scanner {
+    text: String
+    at: Int
+}
+
+extension Scanner {
+    // The next byte, or 0 at the end; a text with a NUL in it is no number.
+    func peek(&self, ahead: Int = 0) -> UInt8 {
+        if self.at + ahead < self.text.len() { self.text.byte_at(self.at + ahead) as UInt8 } else { 0 }
+    }
+
+    func at_end(&self) -> Bool { self.at >= self.text.len() }
+
+    func skip_blanks(&var self) {
+        while self.peek() == 0x20 || (self.peek() >= 0x09 && self.peek() <= 0x0D) { self.at += 1 }
+    }
+
+    // Reads a sign, and returns whether it was a minus.
+    func take_sign(&var self) -> Bool {
+        let sign = self.peek()
+        if sign == 0x2D || sign == 0x2B { self.at += 1 }
+        sign == 0x2D
+    }
+
+    // The code of the character after a quote, or `None` when there is no quote
+    // with a character after it.
+    func take_character(&var self) -> Int? {
+        if self.peek() != 0x22 && self.peek() != 0x27 { return None }
+        if self.text.len() < self.at + 2 { return None }
+        let character = self.text.scalar(at: self.at + 1)
+        self.at += 1 + character.to_string().len()
+        character.value()
+    }
+
+    // Reads `0x` when a digit, or a point and a digit, comes after it.
+    func take_hex_prefix(&var self, point_allowed: Bool) -> Bool {
+        if self.peek() != 0x30 || (self.peek(1) | 0x20) != 0x78 { return false }
+        let digit_at = if point_allowed && self.peek(2) == 0x2E { 3 } else { 2 }
+        if digit_value(Byte(self.peek(digit_at))) >= 16 { return false }
+        self.at += 2
+        true
+    }
+
+    // Moves past decimal digits and returns how many there were.
+    func skip_digits(&var self) -> Int {
+        let start = self.at
+        while self.peek() >= 0x30 && self.peek() <= 0x39 { self.at += 1 }
+        self.at - start
+    }
+
+    // Moves past `letter`, a sign and digits, or stays when they are not there.
+    func skip_exponent(&var self, letter: UInt8) {
+        if (self.peek() | 0x20) != letter { return }
+        let start = self.at
+        self.at += 1
+        let _ = self.take_sign()
+        if self.skip_digits() == 0 { self.at = start }
+    }
+}
+
+/// Reads a whole number: decimal, `0x` and hexadecimal, or `0` and octal.
+public func read_integer(text: String) -> IntegerArgument {
+    var scanner = Scanner(text: text, at: 0)
+    if let code = scanner.take_character() {
+        return IntegerArgument(magnitude: code as UInt64, negative: false, complete: scanner.at_end(),
+                               overflowed: false)
+    }
+    scanner.skip_blanks()
+    let negative = scanner.take_sign()
+    let radix = if scanner.take_hex_prefix(point_allowed: false) { 16 } else if scanner.peek() == 0x30 { 8 } else { 10 }
+    var magnitude: UInt64 = 0
+    var overflowed = false
+    let start = scanner.at
+    while not scanner.at_end() {
+        let digit = digit_value(Byte(scanner.peek()))
+        if digit >= radix { break }
+        if magnitude > (UInt64.max - digit as UInt64) / (radix as UInt64) {
+            overflowed = true
+            magnitude = UInt64.max
+        }
+        if not overflowed { magnitude = magnitude * (radix as UInt64) + digit as UInt64 }
+        scanner.at += 1
+    }
+    IntegerArgument(magnitude: magnitude, negative: negative,
+                    complete: scanner.at_end() && scanner.at > start, overflowed: overflowed)
+}
+
+/// Reads a floating-point number: decimal, hexadecimal, `inf` or `nan`.
+public func read_float(text: String) -> FloatArgument {
+    var scanner = Scanner(text: text, at: 0)
+    if let code = scanner.take_character() {
+        return finite(code as Float, scanner.at_end())
+    }
+    scanner.skip_blanks()
+    let negative = scanner.take_sign()
+    let magnitude = read_magnitude(&var scanner)
+    FloatArgument(value: if negative { -magnitude.value } else { magnitude.value },
+                  complete: magnitude.complete, overflowed: magnitude.overflowed)
+}
+
+func read_magnitude(scanner: &var Scanner) -> FloatArgument {
+    let rest = scanner.text.substring(scanner.at, scanner.text.len()).to_lowercase()
+    if rest == "inf" || rest == "infinity" { return FloatArgument(value: 1.0 / 0.0, complete: true, overflowed: false) }
+    if rest == "nan" { return FloatArgument(value: 0.0 / 0.0, complete: true, overflowed: false) }
+    if scanner.take_hex_prefix(point_allowed: true) {
+        let value = read_hexadecimal(&var scanner)
+        return finite(value, scanner.at_end())
+    }
+    let start = scanner.at
+    var digits = scanner.skip_digits()
+    if scanner.peek() == 0x2E {
+        scanner.at += 1
+        digits += scanner.skip_digits()
+    }
+    if digits == 0 { return finite(0.0, false) }
+    scanner.skip_exponent(0x65)
+    // A zero in front lets a number begin with its point.
+    let number = "0{scanner.text.substring(start, scanner.at)}"
+    finite(number.to_float()!, scanner.at_end())
+}
+
+// A number that was written with digits, so an infinity is one too large.
+func finite(value: Float, complete: Bool) -> FloatArgument {
+    FloatArgument(value: value, complete: complete, overflowed: not value.is_finite())
+}
+
+// The number after a `0x`.
+func read_hexadecimal(scanner: &var Scanner) -> Float {
+    var whole: UInt64 = 0
+    var exponent = 0
+    var after_point = false
+    while {
+        if scanner.peek() == 0x2E && not after_point {
+            after_point = true
+            scanner.at += 1
+            continue
+        }
+        let digit = digit_value(Byte(scanner.peek()))
+        if digit >= 16 { break }
+        scanner.at += 1
+        if whole < (1 << 59) {
+            whole = whole * 16 + digit as UInt64
+            if after_point { exponent -= 4 }
+        } else {
+            // No room for more: a digit only says that something is there.
+            if digit > 0 { whole = whole | 1 }
+            if not after_point { exponent += 4 }
+        }
+    }
+    let start = scanner.at
+    scanner.skip_exponent(0x70)
+    if scanner.at > start {
+        let text = scanner.text.substring(start + 1, scanner.at)
+        // An exponent too long to read is as good as the largest that counts.
+        let given = text.to_int() ?? (if text.starts_with("-") { -100_000 } else { 100_000 })
+        exponent += given.clamp(-100_000, 100_000)
+    }
+    if let tiny = subnormal(whole, exponent) { return tiny }
+    var value = whole as Float
+    while exponent > 0 && value.is_finite() && value != 0.0 {
+        value = value * 2.0
+        exponent -= 1
+    }
+    while exponent < 0 && value != 0.0 {
+        value = value / 2.0
+        exponent += 1
+    }
+    value
+}
+
+// `whole` times two to the power of `exponent`, when that is too small for a
+// float to have all of its 53 bits, and `None` when it is not. Such a float is a
+// count of the smallest one, so it is rounded here, once; halving a float down
+// to it would round again at every step.
+func subnormal(whole: UInt64, exponent: Int) -> Float? {
+    let cut = SMALLEST_EXPONENT - exponent
+    if cut <= 0 { return None }
+    // `whole` has 63 bits at most, so this is less than half of the smallest.
+    if cut > 63 { return 0.0 }
+    let count = whole >> cut
+    if count >= (1 << 52) { return None }
+    let rest = whole & ((1u64 << cut) - 1)
+    let half = 1u64 << (cut - 1)
+    let up = rest > half || (rest == half && (count & 1) == 1)
+    let smallest = "5e-324".to_float()!
+    (if up { count + 1 } else { count }) as Float * smallest
+}

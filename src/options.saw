@@ -1,0 +1,111 @@
+//! Options as POSIX's Utility Syntax Guidelines have them.
+//!
+//! `-abc` is `-a -b -c`, an option's value is the rest of its argument or the
+//! next one, `--` ends the options, and so does the first operand. `-` alone is
+//! an operand.
+
+/// One option a command line held.
+public struct FoundOption {
+    /// The option's letter.
+    letter: Byte
+    /// Its value, empty for an option that takes none.
+    value: String
+}
+
+/// What is wrong with a command line.
+public enum OptionError {
+    /// The command has no such option.
+    case Unknown(option: String),
+    /// The option needs a value, and the command line ends.
+    case MissingValue(option: String)
+}
+
+extension OptionError: Error {
+    func format(&self, into: &var StringBuilder) {
+        match self {
+            case Unknown(option) -> {
+                try! into.append("unknown option -")
+                try! into.append(option)
+            },
+            case MissingValue(option) -> {
+                try! into.append("option -")
+                try! into.append(option)
+                try! into.append(" needs a value")
+            }
+        }
+    }
+}
+
+/// Reads the options at the head of a command line, one at a time.
+public struct OptionReader: NoCopy {
+    letters: String
+    negative_numbers: Bool
+    index: Int
+    // Where the next letter is in `args[index]`, or 0 between arguments.
+    offset: Int
+}
+
+extension OptionReader {
+    /// A reader for the options in `letters`, where a `:` follows each letter
+    /// that takes a value. With `negative_numbers`, an argument such as `-5` or
+    /// `-.5` is an operand.
+    public init(letters: String, negative_numbers: Bool = false) -> OptionReader {
+        OptionReader(letters: letters, negative_numbers: negative_numbers, index: 0, offset: 0)
+    }
+
+    /// The next option of `args`, or `None` when the operands begin.
+    public func next(&var self, args: &[String]) -> Result<FoundOption?, OptionError> {
+        if self.offset == 0 {
+            if self.index >= args.len() { return None }
+            let word = args[self.index]
+            if word.len() < 2 || word.byte_at(0) != 0x2D { return None }
+            if word == "--" {
+                self.index += 1
+                return None
+            }
+            if self.negative_numbers && begins_number(word) { return None }
+            self.offset = 1
+        }
+        let word = args[self.index]
+        let letter = word.byte_at(self.offset)
+        guard let place = self.place_of(letter) else {
+            return OptionError.Unknown(option: word.scalar(at: self.offset).to_string())
+        }
+        self.offset += 1
+        if place + 1 >= self.letters.len() || self.letters.byte_at(place + 1) != 0x3A {
+            if self.offset == word.len() { self.advance() }
+            return FoundOption(letter: letter, value: "")
+        }
+        let rest = word.substring(self.offset, word.len())
+        self.advance()
+        if not rest.is_empty() { return FoundOption(letter: letter, value: rest) }
+        if self.index >= args.len() {
+            return OptionError.MissingValue(option: word.substring(word.len() - 1, word.len()))
+        }
+        let value = args[self.index]
+        self.index += 1
+        return FoundOption(letter: letter, value: value)
+    }
+
+    /// The index of the first operand, once `next` has returned `None`.
+    public func operands(&self) -> Int { self.index }
+
+    func advance(&var self) {
+        self.index += 1
+        self.offset = 0
+    }
+
+    func place_of(&self, letter: Byte) -> Int? {
+        if letter == 0x3A { return None }
+        self.letters.index_of(letter as UInt8)
+    }
+}
+
+// Whether `word`, which begins with `-`, goes on as a number does.
+func begins_number(word: String) -> Bool {
+    let first = word.byte_at(1)
+    if first == 0x2E { return word.len() > 2 && is_digit(word.byte_at(2)) }
+    is_digit(first)
+}
+
+func is_digit(byte: Byte) -> Bool { byte >= 0x30 && byte <= 0x39 }

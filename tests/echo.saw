@@ -1,0 +1,40 @@
+//! `echo`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+
+// Runs `NAME` with `args` and holds what it writes, on both streams, and its
+// status to what is wanted.
+func check(name: String, args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory(name)
+    let got = run_command(&args[..], &var streams)
+    let line = "{name} {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+
+func main() {
+    check("echo", [], "\n")
+    check("echo", ["a", "b  c", ""], "a b  c \n")
+    check("echo", ["-n", "a"], "a")
+    check("echo", ["-n"], "")
+    check("echo", ["a", "-n"], "a -n\n")
+    check("echo", ["-"], "-\n")
+    check("echo", ["--", "a"], "-- a\n")
+    // One letter that is no option makes the whole word a string.
+    check("echo", ["-nx", "a"], "-nx a\n")
+    check("echo", ["a\\tb"], "a\\tb\n")
+    check("echo", ["-e", "a\\tb\\\\c"], "a\tb\\c\n")
+    check("echo", ["-ne", "\\a\\b\\e\\f\\n\\r\\v"], "\u{7}\u{8}\u{1B}\u{C}\n\r\u{B}")
+    check("echo", ["-e", "-E", "a\\tb"], "a\\tb\n")
+    check("echo", ["-Ee", "a\\tb"], "a\tb\n")
+    // `\c` ends everything, the newline and later words included.
+    check("echo", ["-e", "a\\cb", "c"], "a")
+    check("echo", ["-e", "\\0101\\01012\\0"], "AA2\0\n")
+    check("echo", ["-e", "\\101"], "\\101\n")
+    check("echo", ["-e", "\\x41\\x412\\x4g"], "AA2\u{4}g\n")
+    check("echo", ["-e", "\\xg\\q\\"], "\\xg\\q\\\n")
+    check("echo", ["-e", "\\0303\\0251"], "é\n")
+}

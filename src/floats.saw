@@ -1,0 +1,239 @@
+//! Floating-point numbers as text, to any number of digits.
+//!
+//! A `Float` is a whole number times a power of two, so its decimal digits end.
+//! They are all worked out, and only then rounded, so every digit written is
+//! the right one, and a tie is a true tie and goes to the even digit.
+
+
+// The parts of a 64-bit float: 52 bits of fraction, under 11 of exponent.
+static FRACTION_BITS: Int = 52
+static EXPONENT_MASK: UInt64 = 0x7FF
+static EXPONENT_BIAS: Int = 1023
+static HEX_DIGITS: Int = 13
+// Each limb of a large number holds nine decimal digits.
+static LIMB: UInt64 = 1_000_000_000
+static LIMB_DIGITS: Int = 9
+
+/// The digits of a number that is not negative: 0.DDD times ten to the power
+/// of `point`. The last digit is not zero, and zero has no digits.
+public struct Digits: NoCopy {
+    digits: Vector<UInt8>
+    point: Int
+}
+
+struct Parts {
+    whole: UInt64
+    exponent: Int
+}
+
+// `value`, less its sign, as a whole number times a power of two.
+func parts_of(value: Float) -> Parts {
+    let bits = value.to_bits()
+    let fraction = bits & ((1u64 << FRACTION_BITS) - 1)
+    let exponent = ((bits >> FRACTION_BITS) & EXPONENT_MASK) as Int
+    if exponent == 0 {
+        return Parts(whole: fraction, exponent: 1 - EXPONENT_BIAS - FRACTION_BITS)
+    }
+    Parts(whole: fraction | (1u64 << FRACTION_BITS),
+          exponent: exponent - EXPONENT_BIAS - FRACTION_BITS)
+}
+
+/// Whether `value` has a minus sign, which a zero may have too.
+public func is_negative(value: Float) -> Bool { (value.to_bits() >> 63) == 1 }
+
+extension Digits {
+    /// Every digit of `value`, which is finite, less its sign.
+    public init(value: Float) -> Digits {
+        var parts = parts_of(value)
+        if parts.whole == 0 { return Digits(digits: [], point: 0) }
+        while (parts.whole & 1) == 0 {
+            parts.whole = parts.whole >> 1
+            parts.exponent += 1
+        }
+        var limbs: Vector<UInt64> = [parts.whole % LIMB]
+        if parts.whole >= LIMB { try! limbs.push(parts.whole / LIMB) }
+        // Half of something is five times it and a decimal point further left.
+        let places = if parts.exponent < 0 { 0 - parts.exponent } else { 0 }
+        if places > 0 { scale(&var limbs, 5, places) } else { scale(&var limbs, 2, parts.exponent) }
+
+        var digits = Vector<UInt8>()
+        for i in 0..limbs.len() {
+            let text = limbs[limbs.len() - 1 - i].to_string()
+            if i > 0 { for _ in text.len()..LIMB_DIGITS { try! digits.push(0) } }
+            for byte in text.bytes() { try! digits.push(byte as UInt8 - 0x30) }
+        }
+        let point = digits.len() - places
+        var result = Digits(digits: move digits, point: point)
+        result.drop_zeros()
+        move result
+    }
+
+    func drop_zeros(&var self) {
+        while self.digits.len() > 0 && self.digits[self.digits.len() - 1] == 0 {
+            let _ = self.digits.pop()
+        }
+    }
+
+    func is_zero(&self) -> Bool { self.digits.len() == 0 }
+
+    // The digit `offset` places after the point, or before it when negative.
+    func at(&self, offset: Int) -> UInt8 {
+        let index = self.point + offset
+        if index < 0 || index >= self.digits.len() { 0 } else { self.digits[index] }
+    }
+
+    // Rounds to the first `count` digits. With a count of 0 or less what is
+    // left is zero, or one digit when the number rounds up to it.
+    func round(&var self, count: Int) {
+        if count >= self.digits.len() { return }
+        if count < 0 {
+            self.digits.clear()
+            return
+        }
+        let next = self.digits[count]
+        // The last digit is never zero, so any digit past `next` breaks a tie.
+        let odd = count > 0 && self.digits[count - 1] % 2 == 1
+        let up = next > 5 || (next == 5 && (self.digits.len() > count + 1 || odd))
+        self.digits.truncate(to: count)
+        if up {
+            var i = count
+            while i > 0 && self.digits[i - 1] == 9 {
+                i -= 1
+                self.digits[i] = 0
+            }
+            if i > 0 {
+                self.digits[i - 1] += 1
+            } else {
+                try! self.digits.insert(at: 0, value: 1)
+                self.point += 1
+            }
+        }
+        self.drop_zeros()
+    }
+
+    /// As `%f` writes it, with `precision` digits after the point. With `point`
+    /// there is a decimal point even when no digit follows it.
+    public func fixed(&var self, precision: Int, point: Bool) -> String {
+        self.round(self.point + precision)
+        self.fixed_as_is(precision, point)
+    }
+
+    func fixed_as_is(&self, precision: Int, point: Bool) -> String {
+        var text = StringBuilder()
+        if self.point <= 0 || self.is_zero() {
+            try! text.append("0")
+        } else {
+            for i in 0..self.point { append_digit(&var text, self.at(i - self.point)) }
+        }
+        if precision > 0 || point { try! text.append(".") }
+        for i in 0..precision { append_digit(&var text, if self.is_zero() { 0 } else { self.at(i) }) }
+        text.build()
+    }
+
+    /// As `%e` writes it, with `precision` digits after the point.
+    public func exponential(&var self, precision: Int, point: Bool) -> String {
+        self.round(precision + 1)
+        self.exponential_as_is(precision, point)
+    }
+
+    func exponential_as_is(&self, precision: Int, point: Bool) -> String {
+        var text = StringBuilder()
+        append_digit(&var text, self.at(0 - self.point))
+        if precision > 0 || point { try! text.append(".") }
+        for i in 0..precision { append_digit(&var text, self.at(i + 1 - self.point)) }
+        let exponent = self.exponent()
+        try! text.append(if exponent < 0 { "e-" } else { "e+" })
+        if exponent.abs() < 10 { try! text.append("0") }
+        try! text.append(exponent.abs())
+        text.build()
+    }
+
+    // The power of ten of the first digit.
+    func exponent(&self) -> Int { if self.is_zero() { 0 } else { self.point - 1 } }
+
+    /// As `%g` writes it, with `precision` digits in all. Zeros at the end are
+    /// left out, unless `point` asks for them and for the decimal point.
+    public func general(&var self, precision: Int, point: Bool) -> String {
+        let count = if precision == 0 { 1 } else { precision }
+        self.round(count)
+        let exponent = self.exponent()
+        if exponent < -4 || exponent >= count {
+            let used = if self.is_zero() { 0 } else { self.digits.len() - 1 }
+            return self.exponential_as_is(if point { count - 1 } else { used }, point)
+        }
+        let used = if self.is_zero() { 0 } else { self.digits.len() - self.point }
+        let places = if point { count - 1 - exponent } else { used.max(0) }
+        self.fixed_as_is(places, point)
+    }
+}
+
+// Multiplies the number in `limbs` by `factor`, `times` times.
+func scale(limbs: &var Vector<UInt64>, factor: UInt64, times: Int) {
+    var left = times
+    while left > 0 {
+        // As many at once as keep a limb's product within 64 bits.
+        var step: UInt64 = 1
+        while left > 0 && step < (1 << 28) {
+            step *= factor
+            left -= 1
+        }
+        var carry: UInt64 = 0
+        for i in 0..limbs.len() {
+            let product = limbs[i] * step + carry
+            limbs[i] = product % LIMB
+            carry = product / LIMB
+        }
+        while carry > 0 {
+            try! limbs.push(carry % LIMB)
+            carry = carry / LIMB
+        }
+    }
+}
+
+func append_digit(text: &var StringBuilder, digit: UInt8) {
+    try! text.append(Byte(0x30 + digit))
+}
+
+/// `value`, which is finite, less its sign and the `0x`, as `%a` writes it. With
+/// no `precision` there are as many digits as the value needs.
+public func hexadecimal(value: Float, precision: Int?, point: Bool) -> String {
+    var parts = parts_of(value)
+    let top = 1u64 << FRACTION_BITS
+    if parts.whole == 0 {
+        parts.exponent = 0 - FRACTION_BITS
+    } else {
+        while parts.whole < top {
+            parts.whole = parts.whole << 1
+            parts.exponent -= 1
+        }
+    }
+    var count = HEX_DIGITS
+    if let wanted = precision {
+        if wanted < HEX_DIGITS {
+            let cut = 4 * (HEX_DIGITS - wanted)
+            let half = 1u64 << (cut - 1)
+            let rest = parts.whole & ((1u64 << cut) - 1)
+            parts.whole = parts.whole >> cut
+            if rest > half || (rest == half && (parts.whole & 1) == 1) { parts.whole += 1 }
+            parts.whole = parts.whole << cut
+            if parts.whole >= top << 1 {
+                parts.whole = parts.whole >> 1
+                parts.exponent += 1
+            }
+        }
+        count = wanted
+    } else {
+        while count > 0 && ((parts.whole >> (4 * (HEX_DIGITS - count))) & 0xF) == 0 { count -= 1 }
+    }
+    var text = StringBuilder()
+    try! text.append(parts.whole >> FRACTION_BITS)
+    if count > 0 || point { try! text.append(".") }
+    for i in 0..count {
+        let digit = if i < HEX_DIGITS { (parts.whole >> (4 * (HEX_DIGITS - 1 - i))) & 0xF } else { 0 }
+        try! text.append(digit.to_string(radix: 16))
+    }
+    let exponent = parts.exponent + FRACTION_BITS
+    try! text.append(if exponent < 0 { "p-" } else { "p+" })
+    try! text.append(exponent.abs())
+    text.build()
+}

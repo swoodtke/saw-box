@@ -1,0 +1,230 @@
+//! The `%` conversions of `printf`, which `seq -f` shares.
+
+import floats.{Digits, hexadecimal, is_negative}
+
+// The widest field and the longest precision. A typing slip should be an
+// error and not gigabytes of blanks.
+static FIELD_LIMIT: Int = 1_000_000
+static DEFAULT_PRECISION: Int = 6
+
+/// A width or a precision, as a conversion gives it.
+public enum Amount {
+    /// It gives none.
+    case Unset,
+    /// A number in the format.
+    case Given(value: Int),
+    /// `*`: the next argument says.
+    case FromArgument
+}
+
+/// One conversion of a format, such as `%-5.2f`.
+public struct Conversion {
+    /// `-`: at the left of the field.
+    left: Bool
+    /// `+`: a sign before a positive number too.
+    plus: Bool
+    /// A space: one where a positive number's sign would be.
+    space: Bool
+    /// `#`: the other form.
+    alternate: Bool
+    /// `0`: zeros and not blanks fill the field.
+    zero: Bool
+    /// The least number of bytes to write.
+    width: Amount
+    /// What follows the `.`.
+    precision: Amount
+    /// The argument that `%N$` names, or 0.
+    argument: Int
+    /// The letter at its end.
+    letter: Byte
+    /// Where the format goes on.
+    next: Int
+}
+
+/// Why a `%` begins no conversion.
+public enum ConversionError {
+    /// The format ends inside it.
+    case Incomplete(text: String),
+    /// Its letter is not one that is known.
+    case Unknown(text: String),
+    /// A width or a precision is out of reason.
+    case TooWide(text: String)
+}
+
+extension ConversionError: Error {
+    func format(&self, into: &var StringBuilder) {
+        let (text, problem) = match self {
+            case Incomplete(text) -> (text, ": conversion is not complete"),
+            case Unknown(text) -> (text, ": unknown conversion"),
+            case TooWide(text) -> (text, ": field is too wide")
+        }
+        try! into.append(text)
+        try! into.append(problem)
+    }
+}
+
+extension Conversion {
+    /// Reads the conversion whose `%` is at `at` in `format`. `letters` are
+    /// those it may end in.
+    public static func parse(format: &String, at: Int, letters: String) -> Result<Conversion, ConversionError> {
+        var found = Conversion(left: false, plus: false, space: false, alternate: false, zero: false,
+                               width: Amount.Unset, precision: Amount.Unset, argument: 0, letter: Byte(0),
+                               next: at + 1)
+        let start = found.next
+        if let number = found.read_number(&format) {
+            if number > 0 && found.next < format.len() && format.byte_at(found.next) == 0x24 {
+                found.argument = number
+                found.next += 1
+            } else {
+                found.next = start
+            }
+        }
+        while found.next < format.len() && found.take_flag(format.byte_at(found.next)) { found.next += 1 }
+        found.width = found.read_amount(&format)
+        if found.next < format.len() && format.byte_at(found.next) == 0x2E {
+            found.next += 1
+            found.precision = match found.read_amount(&format) {
+                case Unset -> Amount.Given(value: 0),
+                case amount -> amount
+            }
+        }
+        if found.next >= format.len() {
+            return ConversionError.Incomplete(text: format.substring(at, format.len()))
+        }
+        let size = format.scalar(at: found.next).to_string().len()
+        let text = format.substring(at, found.next + size)
+        if too_wide(&found.width) || too_wide(&found.precision) { return ConversionError.TooWide(text: text) }
+        found.letter = format.byte_at(found.next)
+        if letters.index_of(found.letter as UInt8) == None { return ConversionError.Unknown(text: text) }
+        found.next += 1
+        found
+    }
+
+    func take_flag(&var self, byte: Byte) -> Bool {
+        match byte as UInt8 {
+            case 0x2D -> { self.left = true },
+            case 0x2B -> { self.plus = true },
+            case 0x20 -> { self.space = true },
+            case 0x23 -> { self.alternate = true },
+            case 0x30 -> { self.zero = true },
+            // `'` groups thousands as the locale does, and POSIX's has no groups.
+            case 0x27 -> {},
+            case _ -> { return false }
+        }
+        true
+    }
+
+    func read_amount(&var self, format: &String) -> Amount {
+        if self.next < format.len() && format.byte_at(self.next) == 0x2A {
+            self.next += 1
+            return Amount.FromArgument
+        }
+        if let value = self.read_number(&format) { Amount.Given(value: value) } else { Amount.Unset }
+    }
+
+    // The digits at `next`, or `None` when there are none. A number past the
+    // limit stays just past it, however long it is.
+    func read_number(&var self, format: &String) -> Int? {
+        let start = self.next
+        var value = 0
+        while self.next < format.len() {
+            let byte = format.byte_at(self.next)
+            if byte < 0x30 || byte > 0x39 { break }
+            value = (value * 10 + (byte as Int - 0x30)).min(FIELD_LIMIT + 1)
+            self.next += 1
+        }
+        if self.next == start { None } else { value }
+    }
+
+    /// Sets the width or, with `precision`, the precision from an argument. A
+    /// negative width means the left of the field, and a negative precision
+    /// none. False when `value` is out of reason.
+    public func set_amount(&var self, value: Int, precision: Bool) -> Bool {
+        if value > FIELD_LIMIT || value < 0 - FIELD_LIMIT { return false }
+        if precision {
+            self.precision = if value < 0 { Amount.Unset } else { Amount.Given(value: value) }
+            return true
+        }
+        if value < 0 { self.left = true }
+        self.width = Amount.Given(value: value.abs())
+        true
+    }
+
+    /// How many bytes fill a field that holds `length`.
+    public func padding(&self, length: Int) -> Int {
+        match self.width {
+            case Given(width) -> (width - length).max(0),
+            case _ -> 0
+        }
+    }
+
+    func wanted_precision(&self) -> Int? {
+        match self.precision { case Given(value) -> value, case _ -> None }
+    }
+
+    /// A whole number, as `d`, `i`, `u`, `o`, `x` or `X` writes it.
+    public func integer(&self, magnitude: UInt64, negative: Bool) -> String {
+        let signed = self.letter == 0x64 || self.letter == 0x69
+        let radix = match self.letter as UInt8 { case 0x6F -> 8, case 0x78 -> 16, case 0x58 -> 16, case _ -> 10 }
+        var digits = if magnitude == 0 && self.wanted_precision() == 0 { "" } else { magnitude.to_string(radix: radix) }
+        let least = self.wanted_precision() ?? 1
+        if digits.len() < least { digits = "{zeros(least - digits.len())}{digits}" }
+        if radix == 8 && self.alternate && not digits.starts_with("0") { digits = "0{digits}" }
+        let prefix = if signed { self.sign(negative) } else if radix == 16 && self.alternate && magnitude != 0 { "0x" } else { "" }
+        let text = self.fill(prefix, digits, zeros_allowed: self.wanted_precision() == None)
+        if self.letter == 0x58 { text.to_uppercase() } else { text }
+    }
+
+    /// A number, as `f`, `e`, `g` or `a` writes it, or their capitals.
+    public func float(&self, value: Float) -> String {
+        let sign = self.sign(is_negative(value))
+        let capital = self.letter < 0x61
+        let precision = self.wanted_precision() ?? DEFAULT_PRECISION
+        let text = if not value.is_finite() {
+            self.fill(sign, if value.is_nan() { "nan" } else { "inf" }, zeros_allowed: false)
+        } else {
+            match (self.letter as UInt8) | 0x20 {
+                case 0x61 -> self.fill("{sign}0x", hexadecimal(value, self.wanted_precision(), self.alternate), zeros_allowed: true),
+                case 0x65 -> self.fill(sign, exponential(value, precision, self.alternate), zeros_allowed: true),
+                case 0x67 -> self.fill(sign, general(value, precision, self.alternate), zeros_allowed: true),
+                case _ -> self.fill(sign, fixed(value, precision, self.alternate), zeros_allowed: true)
+            }
+        }
+        if capital { text.to_uppercase() } else { text }
+    }
+
+    func sign(&self, negative: Bool) -> String {
+        if negative { "-" } else if self.plus { "+" } else if self.space { " " } else { "" }
+    }
+
+    // `prefix` and `body` in the field. Zeros go between the two.
+    func fill(&self, prefix: String, body: String, zeros_allowed: Bool) -> String {
+        let count = self.padding(prefix.len() + body.len())
+        if self.left { return "{prefix}{body}{blanks(count)}" }
+        if self.zero && zeros_allowed { return "{prefix}{zeros(count)}{body}" }
+        "{blanks(count)}{prefix}{body}"
+    }
+}
+
+func too_wide(amount: &Amount) -> Bool {
+    match amount { case Given(value) -> value > FIELD_LIMIT, case _ -> false }
+}
+
+func zeros(count: Int) -> String { try! "0".repeat(count: count) }
+
+func blanks(count: Int) -> String { try! " ".repeat(count: count) }
+
+func fixed(value: Float, precision: Int, point: Bool) -> String {
+    var digits = Digits(value: value)
+    digits.fixed(precision, point)
+}
+
+func exponential(value: Float, precision: Int, point: Bool) -> String {
+    var digits = Digits(value: value)
+    digits.exponential(precision, point)
+}
+
+func general(value: Float, precision: Int, point: Bool) -> String {
+    var digits = Digits(value: value)
+    digits.general(precision, point)
+}

@@ -1,0 +1,166 @@
+//! `test` and `[`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `NAME` with `args` and holds what it writes, on both streams, and its
+// status to what is wanted.
+func check(name: String, args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory(name)
+    let got = run_command(&args[..], &var streams)
+    let line = "{name} {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+
+static YES: Int = 0
+static NO: Int = 1
+static ERROR: Int = 2
+
+func holds(args: Vector<String>) { check("test", move args, "", status: YES) }
+
+func fails(args: Vector<String>) { check("test", move args, "", status: NO) }
+
+func main() {
+    by_count()
+    comparisons()
+    long_expressions()
+    files()
+    check("[", ["a", "]"], "", status: YES)
+    check("[", ["]"], "", status: NO)
+    check("[", ["a"], "", complaint: "[: ] is missing\n", status: ERROR)
+    check("[", [], "", complaint: "[: ] is missing\n", status: ERROR)
+}
+
+// Up to four arguments mean what POSIX's table says, whatever they look like.
+func by_count() {
+    fails([])
+    fails([""])
+    holds(["a"])
+    holds(["!"])
+    holds(["-n"])
+    holds(["--"])
+    fails(["!", "a"])
+    holds(["!", ""])
+    holds(["-n", "!"])
+    fails(["-z", "="])
+    holds(["-n", "=", "-n"])
+    holds(["!", "=", "!"])
+    fails(["!", "-n", "a"])
+    fails(["(", "=", ")"])
+    holds(["(", "a", ")"])
+    fails(["(", "", ")"])
+    fails(["!", "a", "=", "a"])
+    holds(["(", "!", "", ")"])
+    holds(["(", "-n", "=", ")"])
+    check("test", ["-y", "a"], "", complaint: "test: -y: unknown operator\n", status: ERROR)
+    check("test", ["a", "b"], "", complaint: "test: a: unknown operator\n", status: ERROR)
+    check("test", ["a", "b", "c"], "", complaint: "test: b: unknown operator\n", status: ERROR)
+}
+
+func comparisons() {
+    holds(["a", "==", "a"])
+    fails(["a", "=", "A"])
+    holds(["a", "!=", "b"])
+    holds(["a", "<", "b"])
+    fails(["a", "<", "a"])
+    holds(["b", ">", "a"])
+    holds(["10", "-gt", "9"])
+    fails(["9", "-gt", "9"])
+    holds(["9", "-ge", "9"])
+    holds(["-3", "-lt", "2"])
+    fails(["2", "-lt", "2"])
+    holds(["2", "-le", "2"])
+    holds(["007", "-eq", "7"])
+    holds(["+7", "-eq", " 7 "])
+    holds(["1", "-ne", "2"])
+    check("test", ["1", "-eq", "x"], "", complaint: "test: x: not a whole number\n", status: ERROR)
+    check("test", ["9223372036854775808", "-gt", "0"], "",
+          complaint: "test: 9223372036854775808: number out of range\n", status: ERROR)
+    check("test", ["-", "-eq", "0"], "", complaint: "test: -: not a whole number\n", status: ERROR)
+    check("test", ["", "-eq", "0"], "", complaint: "test: : not a whole number\n", status: ERROR)
+}
+
+func long_expressions() {
+    holds(["a", "-a", "b"])
+    fails(["a", "-a", ""])
+    holds(["", "-o", "b"])
+    holds(["1", "-eq", "1", "-a", "2", "-eq", "2"])
+    fails(["1", "-eq", "1", "-a", "2", "-eq", "3"])
+    // `-a` binds tighter than `-o`.
+    holds(["a", "-o", "b", "-a", ""])
+    fails(["(", "a", "-o", "b", ")", "-a", ""])
+    holds(["!", "!", "!", "!", "2", "-eq", "2"])
+    fails(["!", "a", "-a", "b", "-a", "c"])
+    holds(["-n", "a", "-a", "-z", ""])
+    check("test", ["(", "a", "-a", "b", "-a", "c"], "", complaint: "test: ) is missing\n", status: ERROR)
+    check("test", ["a", "-a", "b", "c", "d"], "", complaint: "test: c: not expected here\n", status: ERROR)
+    check("test", ["a", "-a", "b", "-a"], "", complaint: "test: an expression is missing at the end\n", status: ERROR)
+    var deep = Vector<String>()
+    for _ in 0..200_000 { try! deep.push("(") }
+    check("test", move deep, "", complaint: "test: too many parentheses\n", status: ERROR)
+}
+
+func files() {
+    let scratch = Path(".build/test-files")
+    let _ = Directory.create_all(scratch)
+    let empty = scratch.join("empty").as_string()
+    let full = scratch.join("two words").as_string()
+    let missing = scratch.join("missing").as_string()
+    let _ = try! File.create(Path(empty))
+    let file = try! File.create(Path(full))
+    let _ = try! file.write(try! "text".to_data())
+    let directory = scratch.as_string()
+
+    holds(["-e", empty])
+    holds(["-e", directory])
+    fails(["-e", missing])
+    fails(["-e", ""])
+    holds(["-f", empty])
+    fails(["-f", directory])
+    fails(["-f", missing])
+    holds(["-d", directory])
+    fails(["-d", empty])
+    holds(["-s", full])
+    fails(["-s", empty])
+    fails(["-h", empty])
+    fails(["-L", missing])
+    // A plain file has nothing under it, itself included.
+    let onward: Vector<String> = ["/", "/.", "/..", "/../two words"]
+    for after in onward {
+        fails(["-e", "{full}{after}"])
+        fails(["-f", "{full}{after}"])
+        fails(["{full}{after}", "-nt", missing])
+        fails(["{full}{after}", "-ef", full])
+    }
+    holds(["-d", "{directory}/"])
+    holds(["-f", "{directory}/../test-files/empty"])
+    fails(["-p", empty])
+    fails(["-r", missing])
+    holds([full, "-ef", ".build/../{full}"])
+    fails([full, "-ef", empty])
+    fails([full, "-ef", missing])
+    holds([full, "-nt", missing])
+    fails([missing, "-nt", full])
+    holds([missing, "-ot", full])
+    fails([full, "-nt", full])
+    fails([full, "-ot", full])
+    fails([missing, "-ot", missing])
+    holds(["src/main.saw", "-ot", full])
+    fails(["src/main.saw", "-nt", full])
+    // What can't be told is an error and never "false".
+    check("test", ["-r", empty], "", complaint: "test: -r: not supported\n", status: ERROR)
+    check("test", ["-c", "/dev/null"], "", complaint: "test: -c: not supported\n", status: ERROR)
+    check("test", ["-t", "0"], "", complaint: "test: -t: not supported\n", status: ERROR)
+    fails(["-t", "x"])
+
+    try! File.remove(Path(empty))
+    try! File.remove(Path(full))
+    try! Directory.remove(scratch)
+}

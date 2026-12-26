@@ -1,0 +1,121 @@
+//! Decimal numbers held exactly, as `seq` and `sleep` need them: a tenth is a
+//! tenth, and adding it ten times makes one.
+
+/// Why a text is not a number `Decimal` can hold.
+public enum DecimalError {
+    /// The text is not a decimal number.
+    case Invalid,
+    /// It has more digits than fit.
+    case TooLarge
+}
+
+extension DecimalError: Error {
+    func format(&self, into: &var StringBuilder) {
+        let text = match self {
+            case Invalid -> "not a number",
+            case TooLarge -> "number out of range"
+        }
+        try! into.append(text)
+    }
+}
+
+/// `units` divided by ten to the power of `places`.
+public struct Decimal {
+    /// The number without its decimal point.
+    units: Int
+    /// How many of its digits come after the point; never negative.
+    places: Int
+}
+
+extension Decimal {
+    /// Reads `[+-]DIGITS[.DIGITS][e[+-]DIGITS]`, where either side of the point
+    /// may be empty but not both. The digits after the point are kept as they
+    /// were written, so `1.50` has two places.
+    public static func parse(text: String) -> Result<Decimal, DecimalError> {
+        var at = 0
+        let negative = text.len() > 0 && text.byte_at(0) == 0x2D
+        if negative || (text.len() > 0 && text.byte_at(0) == 0x2B) { at = 1 }
+        var units = 0
+        var places = 0
+        var digits = 0
+        var after_point = false
+        while at < text.len() {
+            let byte = text.byte_at(at)
+            if byte == 0x2E && not after_point {
+                after_point = true
+            } else if byte >= 0x30 && byte <= 0x39 {
+                guard let next = append_digit(units, byte as Int - 0x30) else {
+                    return DecimalError.TooLarge
+                }
+                units = next
+                digits += 1
+                if after_point { places += 1 }
+            } else {
+                break
+            }
+            at += 1
+        }
+        if digits == 0 { return DecimalError.Invalid }
+        if at < text.len() {
+            if text.byte_at(at) != 0x65 && text.byte_at(at) != 0x45 { return DecimalError.Invalid }
+            places -= try parse_exponent(text.substring(at + 1, text.len()))
+        }
+        while places < 0 && units != 0 {
+            guard let next = append_digit(units, 0) else { return DecimalError.TooLarge }
+            units = next
+            places += 1
+        }
+        if places < 0 { places = 0 }
+        Decimal(units: if negative { 0 - units } else { units }, places: places)
+    }
+
+    /// The units this number has when written with `places` digits after the
+    /// point, which must be no fewer than its own. `None` when they do not fit.
+    public func units_at(&self, places: Int) -> Int? {
+        var units = self.units
+        for _ in self.places..places {
+            if units == 0 { return 0 }
+            guard let next = units.checked_multiply(10) else { return None }
+            units = next
+        }
+        units
+    }
+
+    /// The number with every one of its places, and zeros after its sign to
+    /// make it `width` characters long.
+    public func to_text(&self, width: Int = 0) -> String {
+        let all = self.units.to_string()
+        let negative = self.units < 0
+        let digits = if negative { all.substring(1, all.len()) } else { all }
+        // At least one digit stands before the point.
+        let count = if digits.len() > self.places { digits.len() } else { self.places + 1 }
+        let length = count + (if negative { 1 } else { 0 }) + (if self.places > 0 { 1 } else { 0 })
+        var text = StringBuilder()
+        if negative { try! text.append("-") }
+        for _ in length..width { try! text.append("0") }
+        for i in 0..count {
+            if i == count - self.places { try! text.append(".") }
+            let from = i - (count - digits.len())
+            try! text.append(if from < 0 { Byte(0x30) } else { digits.byte_at(from) })
+        }
+        text.build()
+    }
+}
+
+// `units` with one more digit at its end, or `None` when that does not fit.
+func append_digit(units: Int, digit: Int) -> Int? {
+    guard let shifted = units.checked_multiply(10) else { return None }
+    shifted.checked_add(digit)
+}
+
+// The number after an `e`. Beyond a few thousand it only says "out of range".
+func parse_exponent(text: String) -> Result<Int, DecimalError> {
+    let signed = text.starts_with("-") || text.starts_with("+")
+    if text.len() == (if signed { 1 } else { 0 }) { return DecimalError.Invalid }
+    for i in (if signed { 1 } else { 0 })..text.len() {
+        if text.byte_at(i) < 0x30 || text.byte_at(i) > 0x39 { return DecimalError.Invalid }
+    }
+    guard let value = text.to_int() else { return DecimalError.TooLarge }
+    if value.abs() > 5000 { return DecimalError.TooLarge }
+    value
+}

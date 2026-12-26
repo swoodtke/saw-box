@@ -1,0 +1,32 @@
+//! One program that is every command. It is the one it was started as, through
+//! a link of that name, or the one its first argument names: `sawbox echo hi`.
+
+import std.env.{Env}
+import commands.paths.{base_name}
+import commands.table.{UNKNOWN_STATUS, command_names, is_command, run_command}
+import streams.{Streams}
+
+// For arguments that can't be read. It is not 1, which `test` means "false" by.
+static BAD_ARGUMENTS: Int = 2
+
+func main() -> Int {
+    let args = try Env.args() catch {
+        print_error("sawbox: {error}")
+        return BAD_ARGUMENTS
+    }
+    let own_name = if args.is_empty() { "sawbox" } else { base_name(args[0], "") }
+    if is_command(own_name) {
+        var streams = Streams.standard(own_name)
+        return run_command(&args[1..], &var streams)
+    }
+    if args.len() < 2 {
+        for name in command_names() { print(name) }
+        return 0
+    }
+    if not is_command(args[1]) {
+        print_error("sawbox: {args[1]}: no such command")
+        return UNKNOWN_STATUS
+    }
+    var streams = Streams.standard(args[1])
+    run_command(&args[2..], &var streams)
+}

@@ -1,0 +1,148 @@
+//! `seq`.
+
+import conversion.{Amount, Conversion}
+import decimal.{Decimal, DecimalError}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+static USAGE_STATUS: Int = 1
+
+// What `-f` gives: one conversion and the text on either side of it.
+struct NumberFormat {
+    before: String
+    conversion: Conversion
+    after: String
+}
+
+func seq_usage(streams: &var Streams) -> Int {
+    streams.show_usage("seq [-w] [-f FORMAT] [-s SEPARATOR] [FIRST [STEP]] LAST")
+    USAGE_STATUS
+}
+
+/// `seq [-w] [-f FORMAT] [-s SEPARATOR] [FIRST [STEP]] LAST`.
+///
+/// The numbers are exact: each is `FIRST` and a whole count of `STEP`s, and is
+/// written with as many decimal places as the longer of the two has. `-w`
+/// makes them all as long as the longest with zeros in front.
+public func run_seq(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var reader = OptionReader("f:s:w", negative_numbers: true)
+    var format: NumberFormat? = None
+    var separator = "\n"
+    var equal_width = false
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return seq_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x66 -> {
+                format = try parse_format(option.value) catch {
+                    streams.complain("{option.value}: {error}")
+                    return USAGE_STATUS
+                }
+            },
+            case 0x73 -> { separator = option.value },
+            case _ -> { equal_width = true }
+        }
+    }
+    if equal_width && format.is_some() {
+        streams.complain("-f and -w exclude each other")
+        return seq_usage(&var streams)
+    }
+    let start = reader.operands()
+    let count = args.len() - start
+    if count < 1 || count > 3 { return seq_usage(&var streams) }
+    var numbers: Vector<Decimal> = []
+    for i in start..args.len() {
+        try! numbers.push(try parse_number(args[i], &var streams) catch { return USAGE_STATUS })
+    }
+    let one = Decimal(units: 1, places: 0)
+    let first = if count > 1 { numbers[0] } else { one }
+    let step = if count > 2 { numbers[1] } else { one }
+    let last = numbers[count - 1]
+    if step.units == 0 {
+        streams.complain("the step is zero")
+        return USAGE_STATUS
+    }
+
+    // All three as whole numbers of the smallest place any of them has.
+    let shown = first.places.max(step.places)
+    let places = shown.max(last.places)
+    guard let from = first.units_at(places) else { return out_of_range(&var streams) }
+    guard let by = step.units_at(places) else { return out_of_range(&var streams) }
+    guard let to = last.units_at(places) else { return out_of_range(&var streams) }
+    if (by > 0 && from > to) || (by < 0 && from < to) { return 0 }
+    var extra = 1
+    for _ in shown..places { extra *= 10 }
+    var width = 0
+    if equal_width {
+        guard let span = to.checked_subtract(from) else { return out_of_range(&var streams) }
+        let end = from + span / by * by
+        width = (Decimal(units: from / extra, places: shown).to_text().len()
+            .max(Decimal(units: end / extra, places: shown).to_text().len()))
+    }
+    var value = from
+    while {
+        let number = Decimal(units: value / extra, places: shown)
+        if let format = format {
+            try streams.out.write(format.before)
+            // The text of a decimal is always a number to `to_float`.
+            try streams.out.write(format.conversion.float(number.to_text().to_float()!))
+            try streams.out.write(format.after)
+        } else {
+            try streams.out.write(number.to_text(width: width))
+        }
+        guard let next = value.checked_add(by) else { break }
+        if (by > 0 && next > to) || (by < 0 && next < to) { break }
+        value = next
+        try streams.out.write(separator)
+    }
+    try streams.out.write("\n")
+    0
+}
+
+func out_of_range(streams: &var Streams) -> Int {
+    streams.complain("{DecimalError.TooLarge}")
+    USAGE_STATUS
+}
+
+func parse_number(text: String, streams: &var Streams) -> Result<Decimal, DecimalError> {
+    try Decimal.parse(text) catch {
+        streams.complain("{text}: {error}")
+        return error
+    }
+}
+
+// Reads a format, which holds one conversion of a number and no other.
+func parse_format(text: String) -> Result<NumberFormat, String> {
+    var before = StringBuilder()
+    var after = StringBuilder()
+    var conversion: Conversion? = None
+    var at = 0
+    while at < text.len() {
+        let byte = text.byte_at(at)
+        if byte == 0x25 {
+            if at + 1 < text.len() && text.byte_at(at + 1) == 0x25 {
+                at += 1
+            } else {
+                if conversion.is_some() { return "more than one conversion" }
+                let found = try Conversion.parse(&text, at, "aAeEfFgG") catch { return "{error}" }
+                if found.argument != 0 || from_argument(&found.width) || from_argument(&found.precision) {
+                    return "there are no arguments to take"
+                }
+                at = found.next
+                conversion = found
+                continue
+            }
+        }
+        if conversion.is_some() { try! after.append(byte) } else { try! before.append(byte) }
+        at += 1
+    }
+    guard let found = conversion else { return "no conversion" }
+    NumberFormat(before: before.build(), conversion: found, after: after.build())
+}
+
+func from_argument(amount: &Amount) -> Bool {
+    match amount { case FromArgument -> true, case _ -> false }
+}

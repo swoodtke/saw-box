@@ -1,0 +1,60 @@
+//! `basename` and `dirname`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+
+// Runs `NAME` with `args` and holds what it writes, on both streams, and its
+// status to what is wanted.
+func check(name: String, args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory(name)
+    let got = run_command(&args[..], &var streams)
+    let line = "{name} {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+
+static BASENAME_USAGE_STATUS: Int = 1
+
+func basename_usage() -> String {
+    "usage: basename PATH [SUFFIX] | basename [-a] [-s SUFFIX] PATH...\n"
+}
+
+func main() {
+    check("basename", ["/usr/lib/libc.so"], "libc.so\n")
+    check("basename", ["/usr/lib/libc.so", ".so"], "libc\n")
+    check("basename", ["/usr/lib///"], "lib\n")
+    check("basename", ["plain"], "plain\n")
+    check("basename", ["/"], "/\n")
+    check("basename", ["////"], "/\n")
+    check("basename", [""], "\n")
+    // A suffix that is all of the name stays, and one that isn't there does
+    // nothing.
+    check("basename", ["a/.so", ".so"], ".so\n")
+    check("basename", ["a.so.old", ".so"], "a.so.old\n")
+    check("basename", ["a.so/", ".so"], "a\n")
+    check("basename", ["two words/new\nline"], "new\nline\n")
+    check("basename", ["--", "-a"], "-a\n")
+    check("basename", ["-"], "-\n")
+    check("basename", ["-a", "x/1", "y/2", "z/3"], "1\n2\n3\n")
+    check("basename", ["-s", ".c", "x/a.c", "y/b.c"], "a\nb\n")
+    check("basename", ["-as.c", "x/a.c"], "a\n")
+    check("basename", [], "", complaint: basename_usage(), status: BASENAME_USAGE_STATUS)
+    check("basename", ["a", "b", "c"], "", complaint: basename_usage(), status: BASENAME_USAGE_STATUS)
+    check("basename", ["-z", "a"], "", complaint: "basename: unknown option -z\n{basename_usage()}",
+          status: BASENAME_USAGE_STATUS)
+
+    check("dirname", ["/usr/lib/libc.so"], "/usr/lib\n")
+    check("dirname", ["/usr//lib///"], "/usr\n")
+    check("dirname", ["/usr"], "/\n")
+    check("dirname", ["///usr"], "/\n")
+    check("dirname", ["///"], "/\n")
+    check("dirname", ["usr"], ".\n")
+    check("dirname", ["usr/"], ".\n")
+    check("dirname", [""], ".\n")
+    check("dirname", ["a/b", "c/d/e"], "a\nc/d\n")
+    check("dirname", ["--", "-a/b"], "-a\n")
+    check("dirname", [], "", complaint: "usage: dirname PATH...\n", status: 1)
+    check("dirname", ["-x"], "", complaint: "dirname: unknown option -x\nusage: dirname PATH...\n", status: 1)
+}

@@ -1,0 +1,45 @@
+//! `true`, `false`, `clear`, `yes` and the program's table of commands.
+
+import sawbox.commands.table.{command_names, is_command, run_command}
+import sawbox.streams.{Output, Streams}
+
+// Runs `NAME` with `args` and holds what it writes, on both streams, and its
+// status to what is wanted.
+func check(name: String, args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory(name)
+    let got = run_command(&args[..], &var streams)
+    let line = "{name} {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+
+func main() {
+    check("true", [], "")
+    check("true", ["--help", "x"], "")
+    check("false", [], "", status: 1)
+    check("false", ["x"], "", status: 1)
+    check("clear", [], "\u{1B}[H\u{1B}[2J\u{1B}[3J")
+    check("clear", ["x"], "", complaint: "usage: clear\n", status: 1)
+    check("nosuch", [], "", complaint: "nosuch: no such command\n", status: 127)
+    check("yes", ["-n"], "", complaint: "yes: unknown option -n\nusage: yes [STRING...]\n", status: 1)
+
+    yes_until_full([], "y\ny\ny\n")
+    yes_until_full(["a b", "", "c"], "a b  c\na b  c\n")
+    yes_until_full(["--", "-n"], "-n\n-n\n")
+    // One empty string is a string.
+    yes_until_full([""], "\n\n\n\n")
+
+    for name in command_names() { assert(is_command(name), "{name} is not in the table") }
+    assert(not is_command("sawbox"), "sawbox is no command")
+}
+
+// `yes` ends only when its output does.
+func yes_until_full(args: Vector<String>, want: String) {
+    var streams = Streams(name: "yes", out: Output.limited(want.len()), err: Output.memory())
+    let status = run_command(&args[..], &var streams)
+    assert(status == 1, "yes on a full disk: status {status}")
+    assert(streams.out.text().starts_with(want), "yes wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == "yes: standard output: no space left\n", "yes complained <{streams.err.text()}>")
+}

@@ -1,0 +1,81 @@
+//! The backslash escapes of `echo -e` and `printf`.
+
+/// Whose rules apply. They differ in how an octal number is written.
+public enum EscapeStyle {
+    /// `echo -e`: `\0`, then up to three digits.
+    case Echo,
+    /// The format of `printf`: one to three digits.
+    case Format,
+    /// An argument of `printf`'s `%b`: either.
+    case Argument
+}
+
+/// What a backslash and the text after it stand for.
+public enum Escape {
+    /// One byte. `next` is the offset of the text after the escape.
+    case Byte(value: UInt8, next: Int),
+    /// `\c`: nothing more is written.
+    case Stop,
+    /// No escape: the backslash stands for itself.
+    case Literal,
+    /// `\x` with no digit after it.
+    case MissingDigits
+}
+
+/// Reads the escape whose backslash is at `at` in `text`.
+public func read_escape(text: &String, at: Int, style: EscapeStyle) -> Escape {
+    let start = at + 1
+    if start >= text.len() { return Escape.Literal }
+    let letter = text.byte_at(start)
+    let in_format = match style { case Format -> true, case _ -> false }
+    let in_echo = match style { case Echo -> true, case _ -> false }
+    if letter >= 0x30 && letter <= 0x37 {
+        if letter == 0x30 && not in_format { return read_digits(&text, start + 1, 8, 3) }
+        if in_echo { return Escape.Literal }
+        return read_digits(&text, start, 8, 3)
+    }
+    let value: UInt8 = match letter as UInt8 {
+        case 0x5C -> 0x5C,                      // \\
+        case 0x61 -> 0x07,                      // \a
+        case 0x62 -> 0x08,                      // \b
+        case 0x65 -> 0x1B,                      // \e
+        case 0x66 -> 0x0C,                      // \f
+        case 0x6E -> 0x0A,                      // \n
+        case 0x72 -> 0x0D,                      // \r
+        case 0x74 -> 0x09,                      // \t
+        case 0x76 -> 0x0B,                      // \v
+        case 0x63 -> { return Escape.Stop },    // \c
+        case 0x78 -> {                          // \x
+            if start + 1 >= text.len() || digit_value(text.byte_at(start + 1)) >= 16 {
+                return Escape.MissingDigits
+            }
+            return read_digits(&text, start + 1, 16, 2)
+        },
+        case quote if in_format && (quote == 0x22 || quote == 0x27) -> quote,
+        case _ -> { return Escape.Literal }
+    }
+    Escape.Byte(value: value, next: start + 1)
+}
+
+// Up to `most` digits from `from` on. No digits are zero, and of a number too
+// large for a byte the low eight bits count.
+func read_digits(text: &String, from: Int, radix: Int, most: Int) -> Escape {
+    var value = 0
+    var next = from
+    while next < text.len() && next - from < most {
+        let digit = digit_value(text.byte_at(next))
+        if digit >= radix { break }
+        value = value * radix + digit
+        next += 1
+    }
+    Escape.Byte(value: UInt8.from(truncating: value), next: next)
+}
+
+/// The value of a digit in any radix up to 16, and 16 for anything else.
+public func digit_value(byte: Byte) -> Int {
+    let code = byte as Int
+    if code >= 0x30 && code <= 0x39 { return code - 0x30 }
+    if code >= 0x61 && code <= 0x66 { return code - 0x61 + 10 }
+    if code >= 0x41 && code <= 0x46 { return code - 0x41 + 10 }
+    16
+}

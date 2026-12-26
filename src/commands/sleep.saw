@@ -1,0 +1,60 @@
+//! `sleep`.
+
+import decimal.{Decimal, DecimalError}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+static NANOSECOND_PLACES: Int = 9
+
+/// The nanoseconds in `text`: seconds, or minutes, hours or days when an `m`,
+/// `h` or `d` follows the number. A part of a nanosecond counts as a whole one,
+/// so a sleep is never too short.
+public func parse_interval(text: String) -> Result<Int, DecimalError> {
+    let unit = if text.is_empty() { 0 } else { text.byte_at(text.len() - 1) as Int }
+    let seconds = match unit { case 0x73 -> 1, case 0x6D -> 60, case 0x68 -> 3_600, case 0x64 -> 86_400, case _ -> 0 }
+    let number = if seconds == 0 { text } else { text.substring(0, text.len() - 1) }
+    let value = try Decimal.parse(number)
+    if number.starts_with("-") { return DecimalError.Invalid }
+    guard let total = value.units.checked_multiply(seconds.max(1)) else { return DecimalError.TooLarge }
+    if value.places <= NANOSECOND_PLACES {
+        guard let whole = Decimal(units: total, places: value.places).units_at(NANOSECOND_PLACES) else {
+            return DecimalError.TooLarge
+        }
+        return whole
+    }
+    var left = total
+    var part = false
+    for _ in NANOSECOND_PLACES..value.places {
+        if left % 10 != 0 { part = true }
+        left = left / 10
+    }
+    if part { left + 1 } else { left }
+}
+
+/// `sleep TIME...`: waits for the sum of its operands.
+public func run_sleep(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var reader = OptionReader("", negative_numbers: true)
+    let _ = try reader.next(&args) catch {
+        streams.complain("{error}")
+        streams.show_usage("sleep TIME[smhd]...")
+        return 1
+    }
+    if reader.operands() == args.len() {
+        streams.show_usage("sleep TIME[smhd]...")
+        return 1
+    }
+    var total = 0
+    for i in reader.operands()..args.len() {
+        let interval = try parse_interval(args[i]) catch {
+            streams.complain("{args[i]}: {error}")
+            return 1
+        }
+        guard let sum = total.checked_add(interval) else {
+            streams.complain("{args[i]}: {DecimalError.TooLarge}")
+            return 1
+        }
+        total = sum
+    }
+    sleep(Duration.ns(total as UInt64))
+    0
+}

@@ -1,0 +1,191 @@
+//! Where a command writes: its output, and its complaints.
+//!
+//! A command is handed a `Streams` and never prints for itself, so a test can
+//! run it on memory. Output is gathered and written in large pieces, because
+//! each write is a system call, or on sawos a message to a server.
+
+import std.data.{Data}
+
+// How much is gathered before it is written.
+static CHUNK: Int = 1 << 14
+// The most that `memory` keeps. A command that never stops writing then fails
+// its test, and doesn't fill the machine.
+static MEMORY_LIMIT: Int = 1 << 24
+
+/// Why output could not be written.
+public enum OutputError {
+    /// The bytes are not UTF-8 text, and `print` writes nothing else.
+    case NotText,
+    /// The place it goes to has no room left.
+    case Full
+}
+
+extension OutputError: Error {
+    func format(&self, into: &var StringBuilder) {
+        let text = match self {
+            case NotText -> "cannot write bytes that are not UTF-8 text",
+            case Full -> "no space left"
+        }
+        try! into.append(text)
+    }
+}
+
+enum Target {
+    case StandardOutput,
+    case StandardError,
+    // Keeps `room` bytes, for a test to look at, and refuses the next, as a
+    // full disk does.
+    case Limited(room: Int)
+}
+
+/// A gathered stream of bytes.
+public struct Output: NoCopy {
+    private pending: Data
+    private target: Target
+    // The first error in writing out what was gathered. Those bytes are gone, so
+    // every later `flush` answers it, whoever ignored it before.
+    private failure: OutputError?
+}
+
+extension Output {
+    /// Output that is kept, for `text` to return. It has room for more than any
+    /// test should write, and then fails.
+    public static func memory() -> Output { Output.limited(MEMORY_LIMIT) }
+
+    /// Output that is kept until it passes `room` bytes, and then fails.
+    public static func limited(room: Int) -> Output {
+        Output(pending: Data(), target: Target.Limited(room: room), failure: None)
+    }
+
+    static func standard(target: Target) -> Output {
+        Output(pending: Data(), target: target, failure: None)
+    }
+
+    /// Adds `text`.
+    public func write(&var self, text: String) -> Result<Void, OutputError> {
+        for byte in text.bytes() { try! self.pending.push(byte) }
+        self.settle()
+    }
+
+    /// Adds `bytes`.
+    public func write_bytes(&var self, bytes: Data) -> Result<Void, OutputError> {
+        try! self.pending.append(bytes)
+        self.settle()
+    }
+
+    /// Adds one byte.
+    public func write_byte(&var self, byte: UInt8) -> Result<Void, OutputError> {
+        try! self.pending.push(byte)
+        self.settle()
+    }
+
+    /// Adds `byte`, `count` times.
+    public func write_repeated(&var self, byte: UInt8, count: Int) -> Result<Void, OutputError> {
+        for _ in 0..count { try self.write_byte(byte) }
+        return
+    }
+
+    // Writes what is gathered once there is enough of it.
+    func settle(&var self) -> Result<Void, OutputError> {
+        match self.target {
+            case Limited(room) -> {
+                if self.pending.len() <= room { return }
+                // Whoever ignores the error and writes on adds nothing either.
+                self.pending = try! self.pending.slice(0, room)!.detached()
+                return OutputError.Full
+            },
+            case _ -> {}
+        }
+        if self.pending.len() < CHUNK { return }
+        // A character cut by the end of the chunk waits for the rest of it.
+        self.send(whole_characters(&self.pending))
+    }
+
+    /// Writes everything gathered so far. Fails when any of the output, now or
+    /// before, could not be written.
+    public func flush(&var self) -> Result<Void, OutputError> {
+        try self.send(self.pending.len())
+        if let failure = self.failure { return failure }
+        return
+    }
+
+    // Writes the first `count` bytes gathered and keeps the rest.
+    func send(&var self, count: Int) -> Result<Void, OutputError> {
+        let to_error = match self.target {
+            case StandardOutput -> false,
+            case StandardError -> true,
+            case _ -> { return }
+        }
+        if count == 0 { return }
+        let bytes = self.pending.slice(0, count)!
+        self.pending = try! self.pending.slice(count, self.pending.len())!.detached()
+        let text = try bytes.to_string() catch {
+            if self.failure.is_none() { self.failure = OutputError.NotText }
+            return OutputError.NotText
+        }
+        if to_error { print_error(text, terminator: "") } else { print(text, terminator: "") }
+        return
+    }
+
+    /// What a `memory` or `limited` output holds. Panics when that is not text;
+    /// `bytes` returns it as it is.
+    public func text(&self) -> String { try! self.pending.to_string() }
+
+    /// What a `memory` or `limited` output holds.
+    public func bytes(&self) -> Data { self.pending }
+}
+
+/// How many of `bytes` come before a character that is cut off at their end.
+public func whole_characters(bytes: &Data) -> Int {
+    let length = bytes.len()
+    var start = length
+    // A character is at most four bytes, and all but its first are 10xxxxxx.
+    while start > 0 && length - start < 4 {
+        start -= 1
+        let byte = bytes[start]
+        if (byte & 0xC0) == 0x80 { continue }
+        let size = if byte >= 0xF0 { 4 } else if byte >= 0xE0 { 3 } else if byte >= 0xC0 { 2 } else { 1 }
+        return if start + size > length { start } else { length }
+    }
+    length
+}
+
+/// What a command has to write to, and the name it complains under.
+public struct Streams: NoCopy {
+    /// The name the command was started by.
+    name: String
+    /// Standard output.
+    out: Output
+    /// Standard error.
+    err: Output
+}
+
+extension Streams {
+    /// The program's own output and error.
+    public static func standard(name: String) -> Streams {
+        Streams(name: name, out: Output.standard(Target.StandardOutput),
+                err: Output.standard(Target.StandardError))
+    }
+
+    /// Streams that keep what is written, for a test.
+    public static func memory(name: String) -> Streams {
+        Streams(name: name, out: Output.memory(), err: Output.memory())
+    }
+
+    /// Writes `NAME: problem` to standard error.
+    ///
+    /// What the command has written comes out first, so the two are in order on
+    /// a terminal. Errors on the way are dropped: there is nowhere left to
+    /// report them, and output that failed is reported when the command ends.
+    public func complain(&var self, problem: String) {
+        let _ = self.out.flush()
+        let _ = self.err.write("{self.name}: {problem}\n")
+        let _ = self.err.flush()
+    }
+
+    /// Writes `usage: ` and `synopsis` to standard error.
+    public func show_usage(&var self, synopsis: String) {
+        let _ = self.err.write("usage: {synopsis}\n")
+        let _ = self.err.flush()
+    }
+}

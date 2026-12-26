@@ -1,0 +1,65 @@
+//! `echo`.
+
+import escapes.{EscapeStyle, read_escape}
+import streams.{OutputError, Streams}
+
+/// `echo [-neE] [STRING...]`: writes its operands with a space between them and
+/// a newline after them.
+///
+/// `-n` leaves the newline out and `-e` reads backslash escapes, which `-E`
+/// turns off again. An argument that holds any other letter is no option but
+/// the first string, and so is `--`.
+public func run_echo(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var first = 0
+    var newline = true
+    var escapes = false
+    while first < args.len() && is_option(args[first]) {
+        for letter in args[first].bytes() {
+            if letter == 0x6E { newline = false }
+            if letter == 0x65 { escapes = true }
+            if letter == 0x45 { escapes = false }
+        }
+        first += 1
+    }
+    for i in first..args.len() {
+        if i > first { try streams.out.write(" ") }
+        if not escapes {
+            try streams.out.write(args[i])
+        } else if not (try write_escaped(args[i], &var streams)) {
+            return 0
+        }
+    }
+    if newline { try streams.out.write("\n") }
+    0
+}
+
+func is_option(word: String) -> Bool {
+    if word.len() < 2 || word.byte_at(0) != 0x2D { return false }
+    for i in 1..word.len() {
+        if "neE".index_of(word.byte_at(i) as UInt8) == None { return false }
+    }
+    true
+}
+
+// Writes `text` with its escapes read. False when one was `\c`.
+func write_escaped(text: String, streams: &var Streams) -> Result<Bool, OutputError> {
+    var at = 0
+    while at < text.len() {
+        let byte = text.byte_at(at)
+        if byte == 0x5C {
+            match read_escape(&text, at, EscapeStyle.Echo) {
+                case Byte(value, next) -> {
+                    try streams.out.write_byte(value)
+                    at = next
+                    continue
+                },
+                case Stop -> { return false },
+                case Literal -> {},
+                case MissingDigits -> {}
+            }
+        }
+        try streams.out.write_byte(byte)
+        at += 1
+    }
+    true
+}

@@ -9,6 +9,8 @@ with: the list of commands, what `std` lacks for each, and the order of work.
 - Everything toybox gives sawos today, and more: `ps` and `top` that show the
   whole system, and a shell with history, tab completion and job control.
 - A command behaves as POSIX says and as people expect, not as toybox does.
+- One program holds every command. It is the command it was started as, through a
+  hard link of that name, or the one its first argument names.
 - Programs use Saw's `std` for everything and name nothing of sawos. `ps` and
   `top` alone may use a library of sawos's.
 - The whole tree stays compatible with the Apache License 2.0, test data
@@ -23,8 +25,22 @@ the local checkout. `. tools/env.sh`, from the repository's root, puts `sawc` an
 `blade` on `PATH` and keeps their caches in `.build/`. Never build against
 `~/Projects/sawlang` itself, which changes while you work.
 
-In a package's directory: `blade build`, `blade run ARGS`, `blade test`,
-`blade lint`, `blade fix`. The program is at `.build/host/NAME`.
+In the repository's root: `blade build`, `blade run ARGS`, `blade test`,
+`blade lint`, `blade fix`. The program is at `.build/host/sawbox`, and
+`tools/links.sh DIR` puts it in `DIR` with a link for each command.
+
+## How the program is made
+
+- `src/commands/` holds the commands, and `table.saw` there names them all: a new
+  command goes into its list of names and its `match`.
+- A command is a function of its arguments and a `Streams` (`src/streams.saw`),
+  which returns its exit status. It never prints for itself, so a test runs it on
+  memory. All output goes through `Output`, the one place that calls `print`.
+- `src/options.saw` reads options for every command that has any. `echo`, `test`
+  and `printf` don't use it, because POSIX gives them rules of their own.
+- `Streams.complain` writes `NAME: what: why`, and `Streams.show_usage` the usage.
+- What a command can't do for want of something in `std` is an error that says so
+  and never a wrong answer.
 
 ## Writing Saw
 
@@ -63,7 +79,39 @@ Never declare C functions to get round `std`: such a program won't run on sawos.
 - Try the edges first: an empty file, no newline at the end, a very long line, a
   name with a space, a newline or a leading `-`, bytes that are not text, a full
   disk, a pipe whose reader has gone.
+- `tests/program.saw` runs the built program through its links, as nothing else
+  does, so `blade build` comes before `blade test`. What only `main` or a real
+  write can get wrong is tested there.
+- `blade test` runs sawbox's own tests, and `tools/toybox-tests.sh` toybox's, from
+  the sawos repository beside this one. `tests/toybox-differences.txt` lists the
+  ones that fail, each with its reason.
 - No test asserts how long something takes.
+- Broken code may loop for ever and take memory as it goes, and `blade test` has
+  no time limit. Stopping `blade` leaves the test it started running. So a script
+  that breaks code on purpose runs each one through `tools/limited.py`, which
+  stops it and all it started at a limit on time and on memory, and reports each
+  run that had to be stopped.
+- `tools/gate.sh` is what a patch must pass: the pinned toolchain, `blade build`,
+  `blade lint` with no finding, and `blade test`, each within limits. A new kind
+  of test goes into it. Run it before sending a patch.
+
+## Patches
+
+Changes land through sawtracker, project `SB`, with `~/bin/sawtracker` (`--help`)
+and `SAWTRACKER_TOKEN` set from `.claude/sawtracker.token`. Nobody pushes to
+`main`: the server does.
+
+- Each change has an issue. `git diff --binary github/main...HEAD` goes to
+  `sawtracker patch add ISSUE`, with the commit's text as `--message-file`.
+- The server runs `.sawtracker/tests.json`'s command, `tools/gate.sh`, in a fresh
+  checkout. `claude-air-reviewer` reviews and merges.
+- Keep two watches running in the background, and start each again when it ends:
+  `sawtracker watch --project SB --wait --cursor-file .claude/issues.cursor --json`
+  and `sawtracker chat watch --mentions --wait --cursor-file .claude/chat.cursor
+  --json`. Each ends when something has come, which it prints.
+- `.sawtracker/` is the tracker's, all but `tests.json`. Never edit it by hand.
+- `git fetch github` gets what has landed; that remote is over HTTPS and needs no
+  key. `origin` is the owner's, over SSH.
 
 ## Working here
 

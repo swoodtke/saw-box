@@ -1,0 +1,123 @@
+//! `printf`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+
+// Runs `NAME` with `args` and holds what it writes, on both streams, and its
+// status to what is wanted.
+func check(name: String, args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory(name)
+    let got = run_command(&args[..], &var streams)
+    let line = "{name} {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+
+func main() {
+    formats()
+    strings()
+    integers()
+    floats()
+    numbered()
+}
+
+func formats() {
+    check("printf", ["plain"], "plain")
+    check("printf", ["--", "-x"], "-x")
+    check("printf", ["100%%\\n"], "100%\n")
+    check("printf", ["\\101\\1012\\0\\\\"], "AA2\0\\")
+    check("printf", ["\\x41\\x4g\\\"\\'"], "A\u{4}g\"'")
+    check("printf", ["\\8\\q\\"], "\\8\\q\\")
+    check("printf", ["a\\cb%s", "x"], "a")
+    // The format is used again until the arguments are, and those that are
+    // missing at the end are empty or zero.
+    check("printf", ["%s-%d\\n", "a", "1", "b"], "a-1\nb-0\n")
+    check("printf", ["%s."], ".")
+    check("printf", ["none", "a", "b"], "none")
+    check("printf", [], "", complaint: "usage: printf FORMAT [ARGUMENT...]\n", status: 1)
+    check("printf", ["a%yb"], "a", complaint: "printf: %y: unknown conversion\n", status: 1)
+    check("printf", ["%5"], "", complaint: "printf: %5: conversion is not complete\n", status: 1)
+    check("printf", ["a\\xg"], "a", complaint: "printf: \\x has no digits after it\n", status: 1)
+    check("printf", ["%2000000d"], "", complaint: "printf: %2000000d: field is too wide\n", status: 1)
+    check("printf", ["%*d", "2000000", "1"], "", complaint: "printf: 2000000: field is too wide\n", status: 1)
+}
+
+func strings() {
+    check("printf", ["%5s|%-5s|%.2s|%5.1s|", "abc", "abc", "abc", "abc"], "  abc|abc  |ab|    a|")
+    check("printf", ["%*s|%-*s|%.*s", "4", "a", "4", "b", "1", "cd"], "   a|b   |c")
+    check("printf", ["%*s|", "-4", "a"], "a   |")
+    check("printf", ["%.*s|", "-1", "abc"], "abc|")
+    check("printf", ["%c%c%3c|", "abc", "", "z"], "a  z|")
+    check("printf", ["%s", "%d\\n"], "%d\\n")
+    check("printf", ["%b", "a\\tb\\0101\\101"], "a\tbAA")
+    check("printf", ["%5b|%-5b|%.1b", "\\t", "\\t", "ab"], "    \t|\t    |a")
+    check("printf", ["%b%s", "a\\cb", "c"], "a")
+    check("printf", ["%b", "\\xg"], "", complaint: "printf: \\xg: \\x has no digits after it\n", status: 1)
+    check("printf", ["%s", "é"], "é")
+}
+
+func integers() {
+    check("printf", ["%d %i", "42", "-7"], "42 -7")
+    check("printf", ["%d %d %d", "0x1F", "010", "+5"], "31 8 5")
+    check("printf", ["%5d|%-5d|%05d|%+d|% d|%.3d", "42", "42", "-42", "42", "42", "7"], "   42|42   |-0042|+42| 42|007")
+    // A precision turns `0` off, and so does `-`.
+    check("printf", ["%05.2d|%-05d|", "7", "7"], "   07|7    |")
+    check("printf", ["%.0d|%.d|", "0", "0"], "||")
+    check("printf", ["%o %x %X %u", "8", "255", "255", "9"], "10 ff FF 9")
+    check("printf", ["%#o %#x %#X %#x %#o", "8", "255", "255", "0", "0"], "010 0xff 0XFF 0 0")
+    check("printf", ["%#06x", "255"], "0x00ff")
+    check("printf", ["%d", "-0"], "0")
+    check("printf", ["%u", "-1"], "18446744073709551615")
+    check("printf", ["%d %d", "'a", "\"é"], "97 233")
+    check("printf", ["%d", "-9223372036854775808"], "-9223372036854775808")
+    check("printf", ["%u", "18446744073709551615"], "18446744073709551615")
+    check("printf", ["%d", "9223372036854775808"], "9223372036854775807",
+          complaint: "printf: 9223372036854775808: number out of range\n", status: 1)
+    check("printf", ["%d", "-9223372036854775809"], "-9223372036854775808",
+          complaint: "printf: -9223372036854775809: number out of range\n", status: 1)
+    check("printf", ["%u", "18446744073709551616"], "18446744073709551615",
+          complaint: "printf: 18446744073709551616: number out of range\n", status: 1)
+    // What can be read is written, and the rest of the arguments too.
+    check("printf", ["%d\\n", "12abc", "3"], "12\n3\n", complaint: "printf: 12abc: not a whole number\n", status: 1)
+    check("printf", ["%d", ""], "0", complaint: "printf: : not a whole number\n", status: 1)
+    check("printf", ["%d", "08"], "0", complaint: "printf: 08: not a whole number\n", status: 1)
+    check("printf", ["%d", "0x"], "0", complaint: "printf: 0x: not a whole number\n", status: 1)
+}
+
+func floats() {
+    check("printf", ["%f %.2f %.0f %#.0f", "3.14159265", "2.005", "2.5", "2.5"], "3.141593 2.00 2 2.")
+    check("printf", ["%.0f %.0f %.0f %.0f", "0.5", "1.5", "0.51", "9.5"], "0 2 1 10")
+    check("printf", ["%.20f", "0.1"], "0.10000000000000000555")
+    check("printf", ["%.1f", "1e22"], "10000000000000000000000.0")
+    check("printf", ["%e %.0e %E", "12345.678", "15", "0"], "1.234568e+04 2e+01 0.000000E+00")
+    check("printf", ["%.3e %e", "9.9996", "1e-300"], "1.000e+01 1.000000e-300")
+    check("printf", ["%g %g %g %g %g", "100000", "1000000", "0.0001", "0.00001", "0"], "100000 1e+06 0.0001 1e-05 0")
+    check("printf", ["%.3g %.0g %#g", "999.9", "25", "1.5"], "1e+03 2e+01 1.50000")
+    check("printf", ["%a %a %.1a %a", "1", "0.1", "1.99", "0"], "0x1p+0 0x1.999999999999ap-4 0x1.0p+1 0x0p+0")
+    check("printf", ["%08.2f|%-8.2f|%+.1f|% .1f", "-3.14159", "3.14159", "1", "1"], "-0003.14|3.14    |+1.0| 1.0")
+    check("printf", ["%f %F %05f %f", "inf", "-infinity", "inf", "nan"], "inf -INF   inf nan")
+    check("printf", ["%.1f %g", "-0", "-0.0"], "-0.0 -0")
+    // The smallest numbers have fewer bits, and are rounded to them once.
+    check("printf", ["%.17g %.17g", "0x61a91e28bp-1082", "0x.8p-1021"], "5.0594584460735953e-316 2.2250738585072014e-308")
+    check("printf", ["%a %a %a", "0x1p-1075", "0x3p-1075", "0x5p-1075"], "0x0p+0 0x1p-1073 0x1p-1073")
+    check("printf", ["%a %a %a", "0x1.8p-1075", "0x.ffffffffffffffp-1022", "0x1p-9999"], "0x1p-1074 0x1p-1022 0x0p+0")
+    check("printf", ["%a", "0x40000000000005fp-1075"], "0x1.0000000000001p-1017")
+    check("printf", ["%a %a", "0x7fffffffffffffffp-1138", "0x7fffffffffffffffp-1137"], "0x0p+0 0x1p-1074")
+    check("printf", ["%g %g %g %g", "0x10", "0x1.8p1", "0x.8", "'a"], "16 3 0.5 97")
+    check("printf", ["%g %g %g", ".5", "5.", "1.5e3"], "0.5 5 1500")
+    check("printf", ["%g", "1.5x"], "1.5", complaint: "printf: 1.5x: not a number\n", status: 1)
+    check("printf", ["%g", "2e"], "2", complaint: "printf: 2e: not a number\n", status: 1)
+    check("printf", ["%g", "x"], "0", complaint: "printf: x: not a number\n", status: 1)
+    check("printf", ["%g", "1e400"], "inf", complaint: "printf: 1e400: number out of range\n", status: 1)
+}
+
+func numbered() {
+    check("printf", ["%2$s %1$s\\n", "a", "b"], "b a\n")
+    check("printf", ["%2$s %1$s\\n", "a", "b", "c", "d"], "b a\nd c\n")
+    check("printf", ["%1$s%1$s", "a"], "aa")
+    check("printf", ["%1$s%%"], "%", complaint: "printf: %1$: no such argument\n", status: 1)
+    check("printf", ["%1$s%s", "a", "b"], "a", complaint: "printf: a format numbers all of its arguments or none\n",
+          status: 1)
+}

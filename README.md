@@ -6,15 +6,30 @@ and the rest. They behave as POSIX says, use Saw's standard library for
 everything, and are built from one source for macOS and for
 [sawos](https://github.com/swoodtke/sawos).
 
-No command is written yet. `sawbox.md` says what is planned.
+One program, `sawbox`, is all of them: it is the command it was started as,
+through a link of that name, or the one its first argument names. `sawbox` alone
+lists what there is so far, and `sawbox.md` says what is planned.
 
 ## Setting up
 
 ```bash
 tools/toolchain.sh      # fetches and builds the Saw release in sawlang.pin
 . tools/env.sh          # points this shell at it
-blade --help
+blade build             # makes .build/host/sawbox
+blade test
+tools/links.sh DIR      # puts it in DIR, with a link for each command
 ```
+
+## What it can't do yet
+
+Each of these waits for something in Saw's standard library:
+
+- Output that is not UTF-8 text, such as `printf '\377'`, is an error.
+- Output that can't be written, to a full disk or a closed descriptor, ends the
+  program with a panic and status 134, where it should be a complaint and 1.
+- An argument that is not UTF-8 text is an error, with status 2.
+- `test` can't tell a file's mode, owner or kind of device, nor a terminal, nor
+  which of two files changed first within a second. It says so, with status 2.
 
 ## Licence
 

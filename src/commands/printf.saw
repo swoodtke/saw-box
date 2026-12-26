@@ -1,0 +1,246 @@
+//! `printf`.
+
+import std.data.{Data}
+import arguments.{read_float, read_integer}
+import conversion.{Amount, Conversion}
+import escapes.{EscapeStyle, read_escape}
+import streams.{OutputError, Streams}
+
+static SIGNED_LIMIT: UInt64 = 1 << 63
+
+// What comes after a part of the format has been written.
+enum Flow {
+    case Continue,
+    // `\c`: nothing more is written, and that is no failure.
+    case Stop,
+    // A mistake that leaves nothing sensible to go on with.
+    case Fail
+}
+
+// The arguments after the format, and which of them have been used.
+struct Operands {
+    // The next one that a conversion with no number takes.
+    next: Int
+    // What `%1$` names in this pass over the format.
+    base: Int
+    // The one after the last that any conversion of this pass took.
+    reached: Int
+    numbered: Bool
+    in_order: Bool
+    // Whether an argument was not what its conversion wants.
+    failed: Bool
+}
+
+extension Operands {
+    // The argument for a conversion, by its number or, with 0, the next.
+    func take(&var self, args: &[String], number: Int) -> String? {
+        let index = if number > 0 { self.base + number - 1 } else { self.next }
+        if number == 0 { self.next += 1 }
+        self.reached = self.reached.max(index + 1)
+        if index < args.len() { args[index] } else { None }
+    }
+}
+
+/// `printf FORMAT [ARGUMENT...]`: writes the format with its escapes read and
+/// its conversions filled in from the arguments, again and again until they are
+/// used up.
+public func run_printf(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    let first = if args.len() > 0 && args[0] == "--" { 1 } else { 0 }
+    if first >= args.len() {
+        streams.show_usage("printf FORMAT [ARGUMENT...]")
+        return 1
+    }
+    let format = args[first]
+    let start = first + 1
+    var operands = Operands(next: start, base: start, reached: start, numbered: false, in_order: false,
+                            failed: false)
+    while {
+        let before = operands.base
+        match try write_pass(&format, &args, &var operands, &var streams) {
+            case Continue -> {},
+            case Stop -> break,
+            case Fail -> { return 1 }
+        }
+        if operands.reached == before || operands.reached >= args.len() { break }
+        operands.base = operands.reached
+        operands.next = operands.reached
+    }
+    if operands.failed { 1 } else { 0 }
+}
+
+// Writes the format once.
+func write_pass(format: &String, args: &[String], operands: &var Operands,
+                streams: &var Streams) -> Result<Flow, OutputError> {
+    var at = 0
+    while at < format.len() {
+        let byte = format.byte_at(at)
+        if byte == 0x5C {
+            match read_escape(&format, at, EscapeStyle.Format) {
+                case Byte(value, next) -> {
+                    try streams.out.write_byte(value)
+                    at = next
+                    continue
+                },
+                case Stop -> { return Flow.Stop },
+                case Literal -> {},
+                case MissingDigits -> {
+                    streams.complain("\\x has no digits after it")
+                    return Flow.Fail
+                }
+            }
+        } else if byte == 0x25 {
+            if at + 1 < format.len() && format.byte_at(at + 1) == 0x25 {
+                at += 1
+            } else {
+                var conversion = try Conversion.parse(&format, at, "diouxXfFeEgGaAcsb") catch {
+                    streams.complain("{error}")
+                    return Flow.Fail
+                }
+                match try convert(&var conversion, &args, &var operands, &var streams) {
+                    case Continue -> {},
+                    case other -> { return other }
+                }
+                at = conversion.next
+                continue
+            }
+        }
+        try streams.out.write_byte(byte)
+        at += 1
+    }
+    Flow.Continue
+}
+
+// Writes one conversion and its argument.
+func convert(conversion: &var Conversion, args: &[String], operands: &var Operands,
+             streams: &var Streams) -> Result<Flow, OutputError> {
+    if conversion.argument > 0 { operands.numbered = true } else { operands.in_order = true }
+    let starred = from_argument(&conversion.width) || from_argument(&conversion.precision)
+    if operands.numbered && (operands.in_order || starred) {
+        streams.complain("a format numbers all of its arguments or none")
+        return Flow.Fail
+    }
+    for part in 0..2 {
+        let precision = part == 1
+        let given = if precision { conversion.precision } else { conversion.width }
+        if not from_argument(&given) { continue }
+        let text = operands.take(&args, 0) ?? "0"
+        let number = integer_of(text, true, &var operands, &var streams)
+        let value = if number.magnitude > (Int.max as UInt64) { Int.max } else { number.magnitude as Int }
+        if not conversion.set_amount(if number.negative { 0 - value } else { value }, precision) {
+            streams.complain("{text}: field is too wide")
+            return Flow.Fail
+        }
+    }
+    let argument = operands.take(&args, conversion.argument)
+    if conversion.argument > 0 && argument == None {
+        streams.complain("%{conversion.argument}$: no such argument")
+        operands.failed = true
+    }
+    match conversion.letter as UInt8 {
+        case 0x73 -> { try write_field(&conversion, try! (argument ?? "").to_data(), &var streams) },
+        case 0x63 -> {
+            let text = try! (argument ?? "").to_data()
+            // One byte, and a precision says nothing about it.
+            conversion.precision = Amount.Given(value: 1)
+            try write_field(&conversion, text, &var streams)
+        },
+        case 0x62 -> { return try write_escaped(&conversion, argument ?? "", &var streams) },
+        case 0x64 -> { try write_integer(&conversion, argument ?? "0", true, &var operands, &var streams) },
+        case 0x69 -> { try write_integer(&conversion, argument ?? "0", true, &var operands, &var streams) },
+        case 0x75 -> { try write_integer(&conversion, argument ?? "0", false, &var operands, &var streams) },
+        case 0x6F -> { try write_integer(&conversion, argument ?? "0", false, &var operands, &var streams) },
+        case letter if (letter | 0x20) == 0x78 -> {
+            try write_integer(&conversion, argument ?? "0", false, &var operands, &var streams)
+        },
+        case _ -> {
+            let text = argument ?? "0"
+            let number = read_float(text)
+            if not number.complete { reject(text, "not a number", &var operands, &var streams) }
+            if number.overflowed { reject(text, "number out of range", &var operands, &var streams) }
+            try streams.out.write(conversion.float(number.value))
+        }
+    }
+    Flow.Continue
+}
+
+func from_argument(amount: &Amount) -> Bool {
+    match amount { case FromArgument -> true, case _ -> false }
+}
+
+// Complains of an argument. What could be read of it is written all the same.
+func reject(text: String, problem: String, operands: &var Operands, streams: &var Streams) {
+    streams.complain("{text}: {problem}")
+    operands.failed = true
+}
+
+struct Number {
+    magnitude: UInt64
+    negative: Bool
+}
+
+// The whole number in `text`, or as near to it as 64 bits come.
+func integer_of(text: String, signed: Bool, operands: &var Operands, streams: &var Streams) -> Number {
+    let number = read_integer(text)
+    if not number.complete { reject(text, "not a whole number", &var operands, &var streams) }
+    let limit = if not signed { UInt64.max } else if number.negative { SIGNED_LIMIT } else { SIGNED_LIMIT - 1 }
+    if number.overflowed || number.magnitude > limit {
+        reject(text, "number out of range", &var operands, &var streams)
+        return Number(magnitude: limit, negative: signed && number.negative)
+    }
+    if signed || not number.negative {
+        return Number(magnitude: number.magnitude, negative: number.negative && number.magnitude > 0)
+    }
+    // An unsigned conversion takes a negative number modulo two to the 64th.
+    Number(magnitude: 0u64 &- number.magnitude, negative: false)
+}
+
+func write_integer(conversion: &Conversion, text: String, signed: Bool, operands: &var Operands,
+                   streams: &var Streams) -> Result<Void, OutputError> {
+    let number = integer_of(text, signed, &var operands, &var streams)
+    streams.out.write(conversion.integer(number.magnitude, number.negative))
+}
+
+// Writes `bytes` in the field, and no more of them than the precision says.
+func write_field(conversion: &Conversion, bytes: Data, streams: &var Streams) -> Result<Void, OutputError> {
+    let length = match conversion.precision {
+        case Given(most) -> bytes.len().min(most),
+        case _ -> bytes.len()
+    }
+    let blanks = conversion.padding(length)
+    if not conversion.left { try streams.out.write_repeated(0x20, blanks) }
+    try streams.out.write_bytes(bytes.slice(0, length)!)
+    if conversion.left { try streams.out.write_repeated(0x20, blanks) }
+    return
+}
+
+// `%b`: writes `text` with its escapes read.
+func write_escaped(conversion: &Conversion, text: String, streams: &var Streams) -> Result<Flow, OutputError> {
+    var bytes = Data()
+    var flow = Flow.Continue
+    var at = 0
+    while at < text.len() {
+        let byte = text.byte_at(at)
+        if byte == 0x5C {
+            match read_escape(&text, at, EscapeStyle.Argument) {
+                case Byte(value, next) -> {
+                    try! bytes.push(value)
+                    at = next
+                    continue
+                },
+                case Stop -> {
+                    flow = Flow.Stop
+                    break
+                },
+                case Literal -> {},
+                case MissingDigits -> {
+                    streams.complain("{text}: \\x has no digits after it")
+                    return Flow.Fail
+                }
+            }
+        }
+        try! bytes.push(byte)
+        at += 1
+    }
+    try write_field(&conversion, bytes, &var streams)
+    flow
+}

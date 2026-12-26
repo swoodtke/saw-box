@@ -15,7 +15,11 @@ version=$(pin version)
 sha=$(pin sha)
 [ -n "$version" ] && [ -n "$sha" ] || fail "sawlang.pin lacks a version or a sha"
 
-[ -e .toolchain ] || git clone --quiet --no-checkout "$repo" .toolchain
+[ -e .toolchain/.git ] || git clone --quiet --no-checkout "$repo" .toolchain
+# With a broken `.git` there, git would take the repository above for this one,
+# and check sawlang out over it.
+[ "$(git -C .toolchain rev-parse --show-toplevel 2>/dev/null)" = "$(cd .toolchain && pwd -P)" ] ||
+    fail "$(cd .toolchain && pwd -P) is no whole checkout of sawlang; remove it and run this again"
 git -C .toolchain cat-file -e "$sha^{commit}" 2>/dev/null ||
     git -C .toolchain fetch --quiet --tags "$repo"
 if [ "$(git -C .toolchain rev-parse HEAD)" != "$sha" ] ||

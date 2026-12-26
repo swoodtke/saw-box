@@ -1,0 +1,46 @@
+//! `sleep`.
+
+import sawbox.commands.sleep.{parse_interval}
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+
+// Runs `NAME` with `args` and holds what it writes, on both streams, and its
+// status to what is wanted.
+func check(name: String, args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory(name)
+    let got = run_command(&args[..], &var streams)
+    let line = "{name} {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+
+static SECOND: Int = 1_000_000_000
+
+func interval(text: String, want: Int) {
+    let got = try! parse_interval(text)
+    assert(got == want, "{text} is {got} ns, not {want}")
+}
+
+func main() {
+    interval("1", SECOND)
+    interval("0", 0)
+    interval("0.25", SECOND / 4)
+    interval(".5s", SECOND / 2)
+    interval("2m", 120 * SECOND)
+    interval("1.5h", 5_400 * SECOND)
+    interval("1d", 86_400 * SECOND)
+    interval("0.0000000001", 1)
+    interval("1.0000000000", SECOND)
+
+    check("sleep", ["0"], "")
+    check("sleep", ["0", "0.001"], "")
+    check("sleep", [], "", complaint: "usage: sleep TIME[smhd]...\n", status: 1)
+    check("sleep", ["-1"], "", complaint: "sleep: -1: not a number\n", status: 1)
+    check("sleep", ["1x"], "", complaint: "sleep: 1x: not a number\n", status: 1)
+    check("sleep", ["s"], "", complaint: "sleep: s: not a number\n", status: 1)
+    check("sleep", [""], "", complaint: "sleep: : not a number\n", status: 1)
+    check("sleep", ["99999999999d"], "", complaint: "sleep: 99999999999d: number out of range\n", status: 1)
+    check("sleep", ["9000000000", "9000000000"], "", complaint: "sleep: 9000000000: number out of range\n", status: 1)
+}
