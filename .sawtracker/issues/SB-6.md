@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":192,"closed":"","created":"1798274870","id":"SB-6","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":2,"sequence":48,"stage":"backlog","status":"open","title":"cut and uniq, and reading line by line","updated":"1798274901"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":192,"closed":"","created":"1798274870","id":"SB-6","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":3,"sequence":49,"stage":"backlog","status":"open","title":"cut and uniq, and reading line by line","updated":"1798274943"}
 ---
 
 
@@ -11,4 +11,7 @@ The next of the text tools of `sawbox.md`, section 8: `cut` and `uniq`, as POSIX
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":76,"created":"1798274901","id":"c1"} -->
 Submitted patch SB-6.p1 (revision 1): cut and uniq, and reading line by line
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798274943","id":"c2"} -->
+Tests passed for SB-6.p1 (revision 1)
 
