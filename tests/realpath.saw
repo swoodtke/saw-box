@@ -1,0 +1,168 @@
+//! `realpath`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.path.{Path}
+import std.process.{Command}
+
+// Runs `realpath` with `args`, parted by blanks, in the scratch directory, and
+// holds what it writes, on both streams, and its status to what is wanted. `T`
+// stands for that directory in what is wanted.
+func check(args: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("realpath")
+    var words: Vector<String> = []
+    let parts = try! args.split(" ")
+    for part in parts.iter() { if not part.is_empty() { try! words.push(part) } }
+    let got = run_command(&words[..], &var streams)
+    let top = (try! Directory.current()).as_string()
+    let wrote = streams.out.text().replace(top, "T")
+    assert(wrote == want, "realpath {args}: wrote <{wrote}>, not <{want}>")
+    assert(streams.err.text() == complaint, "realpath {args}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "realpath {args}: status {got}, not {status}")
+}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+func main() {
+    let scratch = ".build/test-realpath"
+    shell("rm -rf {scratch} && mkdir -p {scratch}/one/two/three && cd {scratch} && touch file && ln -s ./one uno && ln -s one/two dos && ln -s missing dangling && ln -s a b && ln -s b a && ln -s file/ slashed && ln -s ../two/.. one/two/up")
+    try! Directory.set_current(Path(scratch))
+    whole()
+    needed()
+    kept_links()
+    from_elsewhere()
+    mistakes()
+}
+
+func whole() {
+    check(".", "T\n")
+    check("file", "T/file\n")
+    check("./one//two/", "T/one/two\n")
+    check("one/two/..", "T/one\n")
+    // A link leads where it leads, and `..` goes back from there.
+    check("uno/two", "T/one/two\n")
+    check("dos/..", "T/one\n")
+    check("dos/up/two", "T/one/two\n")
+    check("-P dos/..", "T/one\n")
+    check("/", "/\n")
+    check("/..", "/\n")
+    check("//./", "/\n")
+    check("file one", "T/file\nT/one\n")
+    check("-z file one", "T/file\0T/one\0")
+    // With `-L` it goes back before.
+    check("-L dos/..", "T\n")
+    check("-L dos/../one", "T/one\n")
+    check("-L uno/two", "T/one/two\n")
+    check("-L missing/x", "", complaint: "realpath: missing/x: No such file or directory\n", status: 1)
+    check("-LP dos/..", "T/one\n")
+}
+
+func needed() {
+    let none = "No such file or directory\n"
+    check("missing", "T/missing\n")
+    check("missing/", "T/missing\n")
+    check("-E uno/missing", "T/one/missing\n")
+    check("missing/sub", "", complaint: "realpath: missing/sub: {none}", status: 1)
+    check("missing/..", "", complaint: "realpath: missing/..: {none}", status: 1)
+    check("-e file", "T/file\n")
+    check("-e missing", "", complaint: "realpath: missing: {none}", status: 1)
+    check("-m missing/sub/../x", "T/missing/x\n")
+    check("-m missing/../../test-realpath/uno", "T/one\n")
+    check("-m file/x", "T/file/x\n")
+    // The last one counts.
+    check("-em missing/x", "T/missing/x\n")
+    check("-me missing", "", complaint: "realpath: missing: {none}", status: 1)
+    check("-eE missing", "T/missing\n")
+    let file: Vector<String> = ["file/", "file/.", "file/..", "file/x"]
+    for path in file.iter() {
+        check(path, "", complaint: "realpath: {path}: Not a directory\n", status: 1)
+        check("-e {path}", "", complaint: "realpath: {path}: Not a directory\n", status: 1)
+    }
+    // A link that leads nowhere.
+    check("-e dangling", "", complaint: "realpath: dangling: {none}", status: 1)
+    check("dangling", "", complaint: "realpath: dangling: it leads through a link to nothing: not supported\n", status: 1)
+    // A directory that may not be entered can't be told to lack the file.
+    shell("mkdir shut && chmod 0 shut")
+    check("shut", "T/shut\n")
+    check("shut/f", "", complaint: "realpath: shut/f: Permission denied\n", status: 1)
+    check("-e shut/f", "", complaint: "realpath: shut/f: Permission denied\n", status: 1)
+    check("-m shut/f", "T/shut/f\n")
+    shell("chmod 700 shut && rmdir shut")
+    // One that leads round to itself.
+    let round = "Too many levels of symbolic links"
+    check("a", "", complaint: "realpath: a: {round}\n", status: 1)
+    check("-e b", "", complaint: "realpath: b: {round}\n", status: 1)
+    check("-E a", "", complaint: "realpath: a: {round}\n", status: 1)
+    check("a/x", "", complaint: "realpath: a/x: {round}\n", status: 1)
+    check("-m a a/x a/../file", "T/a\nT/a/x\nT/file\n")
+    check("-s a", "T/a\n")
+    check("-s a/x", "", complaint: "realpath: a/x: {round}\n", status: 1)
+    check("-es a", "", complaint: "realpath: a: {round}\n", status: 1)
+    check("-m dangling", "", complaint: "realpath: dangling: it leads through a link to nothing: not supported\n", status: 1)
+    // One that can't be told doesn't stop the rest, and `-q` says nothing of it.
+    check("missing/x file", "T/file\n", complaint: "realpath: missing/x: {none}", status: 1)
+    check("-q missing/x file", "T/file\n", status: 1)
+}
+
+func kept_links() {
+    check("-s uno/two", "T/uno/two\n")
+    check("-sP uno/two", "T/one/two\n")
+    check("-sL uno/two", "T/one/two\n")
+    check("-Ps uno/two", "T/uno/two\n")
+    check("-Ls dos/..", "T\n")
+    check("-sLP dos/..", "T/one\n")
+    check("-s dos/..", "T\n")
+    check("-s dangling", "T/dangling\n")
+    check("-ms dangling/x", "T/dangling/x\n")
+    check("-es dos/up/two", "T/dos/up/two\n")
+    check("-es dangling", "", complaint: "realpath: dangling: No such file or directory\n", status: 1)
+    check("-Ls dos/..", "T\n")
+    check("-Ls uno/two", "T/uno/two\n")
+    // It begins where the shell says that it is.
+    let here = (try! Directory.current()).as_string()
+    try! Directory.set_current(Path("uno"))
+    try! Env.set("PWD", "{here}/uno")
+    var streams = Streams.memory("realpath")
+    let kept: Vector<String> = ["-s", "two"]
+    let _ = run_command(&kept[..], &var streams)
+    assert(streams.out.text() == "{here}/uno/two\n", "realpath -s two: <{streams.out.text()}>")
+    check("two", "T/two\n")
+    let _ = Env.unset("PWD")
+    try! Directory.set_current(Path(here))
+}
+
+func from_elsewhere() {
+    check("--relative-to=one one/two", "two\n")
+    check("--relative-to=one/two/three .", "../../..\n")
+    check("--relative-to one one", ".\n")
+    check("--relative-to=dos file one/two/three", "../../file\nthree\n")
+    check("--relative-to=on -m one", "../one\n")
+    check("--relative-to=/ -m /a/b", "a/b\n")
+    check("--relative-to=/a -m /", "..\n")
+    check("--relative-to=/a/b -m /c", "../../c\n")
+    // Under the base from there, and elsewhere from the root.
+    check("--relative-base=one/two one one/two one/two/three", "T/one\n.\nthree\n")
+    check("--relative-base=one --relative-to=one/two one one/two/three file", "..\nthree\nT/file\n")
+    check("--relative-base=one/two --relative-to=. one/two/three", "T/one/two/three\n")
+    check("--relative-base=on -m one", "T/one\n")
+    check("--relative-to=missing/x file", "", complaint: "realpath: missing/x: No such file or directory\n", status: 1)
+    check("--relative-base=missing/x file", "", complaint: "realpath: missing/x: No such file or directory\n", status: 1)
+}
+
+func mistakes() {
+    let usage = "usage: realpath [-e | -E | -m] [-LPqsz] [--relative-to=DIR] [--relative-base=DIR] FILE...\n"
+    check("", "", complaint: usage, status: 1)
+    check("-x", "", complaint: "realpath: unknown option -x\n{usage}", status: 1)
+    check("--relative-to", "", complaint: "realpath: option --relative-to needs a value\n{usage}", status: 1)
+    var streams = Streams.memory("realpath")
+    let empty: Vector<String> = [""]
+    assert(run_command(&empty[..], &var streams) == 1, "realpath took an empty path")
+    assert(streams.err.text() == "realpath: : No such file or directory\n", "an empty path: <{streams.err.text()}>")
+}

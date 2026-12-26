@@ -20,3 +20,14 @@ cut -d newline	A line holds no newline, so none has this delimiter and each goes
 cat binary	`print` writes no bytes that are not text.
 tr -t one arg	A translation needs two strings, and one alone is a mistake.
 md5sum -c multiple	It gives an option after an operand, which POSIX makes an operand.
+realpath --relative-to	It gives an option after an operand, which POSIX makes an operand.
+realpath --relative-to3	It gives an option after an operand, which POSIX makes an operand.
+realpath --relative-to4	It gives an option after an operand, which POSIX makes an operand.
+realpath --relative-base	It gives an option after an operand, which POSIX makes an operand.
+mkdir (default permissions)	The Mac's `stat` has no `-c`. The mode is right.
+pwd -P2	The Mac's `stat` has no `-c`.
+mkdir -m 124	`std` can set no mode, so `-m` is refused.
+mkdir -p -m 653	`std` can set no mode, so `-m` is refused.
+mkdir -p -m 777 (022 umask)	`std` can set no mode, so `-m` is refused.
+mkdir -p -m 777 (377 umask)	`std` can set no mode, so `-m` is refused.
+mkdir continue after fail	`std` can set no mode, so `-m` is refused.

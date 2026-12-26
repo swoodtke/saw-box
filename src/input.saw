@@ -4,7 +4,7 @@ import std.console
 import std.data.{Data}
 import std.file.{File}
 import std.path.{Path}
-import std.systemerror.{SystemError}
+import std.systemerror.{SystemError, SystemErrorKind}
 
 // How much one read asks for.
 static PIECE: Int = 1 << 16
@@ -109,8 +109,20 @@ public func reason(error: SystemError) -> String {
             case 27 -> "File too large",
             case 28 -> "No space left on device",
             case 30 -> "Read-only file system",
+            // But for these: Linux has the first number, and the Mac the other.
+            case 39 -> "Directory not empty",
+            case 66 -> "Directory not empty",
+            case 36 -> "File name too long",
+            case 63 -> "File name too long",
+            case 40 -> "Too many levels of symbolic links",
+            case 62 -> "Too many levels of symbolic links",
             case _ -> "{error}"
         },
         case other -> other.describe()
     }
+}
+
+/// Whether a link leads round to itself.
+public func is_loop(error: SystemError) -> Bool {
+    error.kind() == SystemErrorKind.Unknown && (error.code() == 40 || error.code() == 62)
 }

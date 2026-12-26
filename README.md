@@ -39,6 +39,8 @@ Each of these waits for something in Saw's standard library:
 - `tail -f` looks for more ten times a second, since nothing tells it of a
   change. `tail -F` notices a new file of the same size only when it grows.
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.
+- `mkdir` can't set a mode, so `-m` is refused, and `-p` fails under a mask that
+  takes the owner's own rights away, such as 377.
 - `test` can't tell a file's mode, owner or kind of device, nor a terminal, nor
   which of two files changed first within a second. It says so, with status 2.
 

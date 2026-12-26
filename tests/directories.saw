@@ -1,0 +1,109 @@
+//! `pwd`, `mkdir` and `rmdir`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.path.{Path}
+import std.process.{Command}
+
+// Runs `line`, a command and its arguments parted by blanks, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(line: String, want: String, complaint: String = "", status: Int = 0) {
+    var words: Vector<String> = []
+    let parts = try! line.split(" ")
+    for part in parts.iter() { if not part.is_empty() { try! words.push(part) } }
+    var streams = Streams.memory(words[0])
+    let got = run_command(&words[1..], &var streams)
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+func is_there(path: String) -> Bool { Directory.exists(Path(path)) }
+
+func main() {
+    let scratch = ".build/test-directories"
+    shell("rm -rf {scratch} && mkdir -p {scratch}/real && ln -s real {scratch}/link && ln -s . {scratch}/real/self && touch {scratch}/file")
+    try! Directory.set_current(Path(scratch))
+    where_it_is()
+    making()
+    removing()
+}
+
+func where_it_is() {
+    let here = (try! Directory.current()).as_string()
+    try! Directory.set_current(Path("link"))
+    // By the shell's name for it, when that is one.
+    try! Env.set("PWD", "{here}/link")
+    check("pwd", "{here}/link\n")
+    check("pwd -L", "{here}/link\n")
+    check("pwd -P", "{here}/real\n")
+    check("pwd -LP", "{here}/real\n")
+    check("pwd -PL", "{here}/link\n")
+    check("pwd --physical", "{here}/real\n")
+    let wrong: Vector<String> = ["walrus", "self", "link", "", here, "{here}/./link", "{here}/link/../link", "{here}/link/.", "/nowhere"]
+    for path in wrong.iter() {
+        try! Env.set("PWD", path)
+        check("pwd", "{here}/real\n")
+    }
+    let _ = Env.unset("PWD")
+    check("pwd", "{here}/real\n")
+    check("pwd x", "", complaint: "usage: pwd [-L | -P]\n", status: 1)
+    check("pwd -x", "", complaint: "pwd: unknown option -x\nusage: pwd [-L | -P]\n", status: 1)
+    try! Directory.set_current(Path(here))
+}
+
+func making() {
+    check("mkdir a b", "")
+    assert(is_there("a") && is_there("b"), "mkdir a b made too little")
+    check("mkdir a c", "", complaint: "mkdir: a: File exists\n", status: 1)
+    assert(is_there("c"), "mkdir stopped at a")
+    check("mkdir file", "", complaint: "mkdir: file: File exists\n", status: 1)
+    var long = StringBuilder()
+    for _ in 0..300 { try! long.append("x") }
+    let name = long.build()
+    check("mkdir {name}", "", complaint: "mkdir: {name}: File name too long\n", status: 1)
+    check("mkdir d/e", "", complaint: "mkdir: d/e: No such file or directory\n", status: 1)
+    assert(not is_there("d"), "mkdir made d")
+    check("mkdir -v v", "mkdir: created directory 'v'\n")
+    // With `-p` all that is missing, and nothing else.
+    check("mkdir -pv d/e//f/", "mkdir: created directory 'd'\nmkdir: created directory 'd/e'\nmkdir: created directory 'd/e//f/'\n")
+    assert(is_there("d/e/f"), "mkdir -p made too little")
+    check("mkdir -pv d/e d/e/g a", "mkdir: created directory 'd/e/g'\n")
+    check("mkdir --parents --verbose link/h", "mkdir: created directory 'link/h'\n")
+    assert(is_there("real/h"), "mkdir -p did not follow the link")
+    check("mkdir -p file", "", complaint: "mkdir: file: File exists\n", status: 1)
+    check("mkdir -p file/x i", "", complaint: "mkdir: file: File exists\n", status: 1)
+    assert(is_there("i"), "mkdir -p stopped at file")
+    let here = (try! Directory.current()).as_string()
+    check("mkdir -p {here}/j/k /", "")
+    assert(is_there("j/k"), "mkdir -p from the root made too little")
+    check("mkdir -m 700 n", "", complaint: "mkdir: -m: not supported\n", status: 1)
+    check("mkdir", "", complaint: "usage: mkdir [-pv] DIR...\n", status: 1)
+    check("mkdir -x", "", complaint: "mkdir: unknown option -x\nusage: mkdir [-pv] DIR...\n", status: 1)
+}
+
+func removing() {
+    check("rmdir a missing file b", "",
+          complaint: "rmdir: missing: No such file or directory\nrmdir: file: Not a directory\n", status: 1)
+    assert(not is_there("a") && not is_there("b"), "rmdir left a or b")
+    check("rmdir d", "", complaint: "rmdir: d: Directory not empty\n", status: 1)
+    check("rmdir -v c", "rmdir: removed directory 'c'\n")
+    // With `-p` up to the first that holds something else.
+    check("rmdir -pv d/e/f/", "rmdir: removed directory 'd/e/f/'\n", complaint: "rmdir: d/e: Directory not empty\n", status: 1)
+    check("rmdir --parents --verbose d/e/g",
+          "rmdir: removed directory 'd/e/g'\nrmdir: removed directory 'd/e'\nrmdir: removed directory 'd'\n")
+    assert(is_there("."), "rmdir -p went too far")
+    check("rmdir ./j/k", "")
+    assert(is_there("j"), "rmdir without -p removed j")
+    check("rmdir", "", complaint: "usage: rmdir [-pv] DIR...\n", status: 1)
+    check("rmdir -x", "", complaint: "rmdir: unknown option -x\nusage: rmdir [-pv] DIR...\n", status: 1)
+}

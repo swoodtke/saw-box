@@ -1,0 +1,197 @@
+//! `realpath`.
+
+import std.file.{File, FileKind}
+import std.path.{Path}
+import std.systemerror.{SystemErrorKind}
+import directories.{current}
+import input.{is_loop, reason}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+// What `OptionReader` answers for a name that has no letter.
+static RELATIVE_TO: UInt8 = 1
+
+// How much of a path has to be there.
+enum Needed {
+    // `-e`: all of it.
+    case All,
+    // `-E`: all but the last component.
+    case Parents,
+    // `-m`: nothing.
+    case Nothing
+}
+
+@synthesize
+extension Needed: Equatable {}
+
+struct Request {
+    needed: Needed
+    // `-s`: links are left as they are.
+    keeps_links: Bool
+    // `-L`: a `..` goes back before links are followed, and `-P` after.
+    logical: Bool
+    // The current directory, by the way the shell went there with `-s`.
+    here: String
+}
+
+/// `realpath [-e | -E | -m] [-LPqsz] [--relative-to=DIR] [--relative-base=DIR]
+/// FILE...`: writes each path from the root, with no link, `.` or `..` in it.
+public func run_realpath(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var needed = Needed.Parents
+    var keeps_links = false
+    var logical = false
+    var quiet = false
+    var ending = 0x0Au8
+    var relative_to: String? = None
+    var relative_base: String? = None
+    var reader = OptionReader("ELPemqsz\u{1}:\u{2}:", names: "canonicalize-existing=e canonicalize-missing=m logical=L no-symlinks=s physical=P quiet=q strip=s zero=z relative-to=\u{1} relative-base=\u{2}")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return realpath_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x45 -> { needed = Needed.Parents },
+            // The last of `-L`, `-P` and `-s` counts.
+            case 0x4C -> {
+                logical = true
+                keeps_links = false
+            },
+            case 0x50 -> {
+                logical = false
+                keeps_links = false
+            },
+            case 0x65 -> { needed = Needed.All },
+            case 0x6D -> { needed = Needed.Nothing },
+            case 0x71 -> { quiet = true },
+            case 0x73 -> { keeps_links = true },
+            case 0x7A -> { ending = 0 },
+            case letter -> { if letter == RELATIVE_TO { relative_to = option.value } else { relative_base = option.value } }
+        }
+    }
+    if reader.operands() == args.len() { return realpath_usage(&var streams) }
+    guard let here = current(keeps_links, &var streams) else { return 1 }
+    let request = Request(needed: needed, keeps_links: keeps_links, logical: logical, here: here)
+
+    var to: String? = None
+    if let given = relative_to {
+        to = try resolved(given, &request) catch {
+            streams.complain("{given}: {error}")
+            return 1
+        }
+    }
+    var base: String? = None
+    if let given = relative_base {
+        base = try resolved(given, &request) catch {
+            streams.complain("{given}: {error}")
+            return 1
+        }
+    }
+    var status = 0
+    for i in reader.operands()..args.len() {
+        var path = try resolved(args[i], &request) catch {
+            if not quiet { streams.complain("{args[i]}: {error}") }
+            status = 1
+            continue
+        }
+        // What is not under the base stays as it is.
+        let near = if let root = base { is_under(path, root) && is_under(to ?? root, root) } else { true }
+        if near && let from = to ?? base { path = relative(path, from) }
+        try streams.out.write(path)
+        try streams.out.write_byte(ending)
+    }
+    status
+}
+
+func realpath_usage(streams: &var Streams) -> Int {
+    streams.show_usage("realpath [-e | -E | -m] [-LPqsz] [--relative-to=DIR] [--relative-base=DIR] FILE...")
+    1
+}
+
+// The path from the root, or what is wrong with it.
+//
+// It is walked from its beginning, and what has been walked never holds a link,
+// so a `..` takes away its last component. With `-s` it may hold some, and `..`
+// goes back past one all the same.
+func resolved(path: String, request: &Request) -> Result<String, String> {
+    if path.is_empty() { return .Err(error: "No such file or directory") }
+    if request.logical && not request.keeps_links {
+        // As if nothing were a link, and then once more.
+        let plain = Request(needed: Needed.Nothing, keeps_links: true, logical: false, here: request.here)
+        let links = Request(needed: request.needed, keeps_links: false, logical: false, here: request.here)
+        return resolved(try resolved(path, &plain), &links)
+    }
+    var walked = if path.starts_with("/") { "/" } else { request.here }
+    let parts = try! path.split("/")
+    var last = parts.len()
+    while last > 0 && parts[last - 1].is_empty() { last -= 1 }
+    var is_there = true
+    for i in 0..last {
+        let part = parts[i]
+        if part.is_empty() || part == "." || part == ".." {
+            // These ask for a directory.
+            if not part.is_empty() && request.needed != Needed.Nothing { try need_directory(walked, is_there) }
+            if part == ".." { walked = above(walked) }
+            continue
+        }
+        if request.needed != Needed.Nothing { try need_directory(walked, is_there) }
+        walked = if walked == "/" { "/{part}" } else { "{walked}/{part}" }
+        let data = try File.metadata(Path(walked)) catch {
+            let missing = error.kind() == SystemErrorKind.NotFound
+            if request.needed == Needed.All || (request.needed == Needed.Parents && not missing) { return .Err(error: reason(error)) }
+            is_there = false
+            continue
+        }
+        if data.kind != FileKind.SymbolicLink { continue }
+        let target = try Path(walked).canonical() catch {
+            // With `-m` one that leads round to itself is no worse than a file that
+            // isn't there.
+            if is_loop(error) && request.needed != Needed.Nothing && not request.keeps_links { return .Err(error: reason(error)) }
+            if (is_loop(error) || request.keeps_links) && request.needed != Needed.All { continue }
+            // `std` can't read where a link leads that leads nowhere.
+            return .Err(error: if request.needed == Needed.All { reason(error) } else { "it leads through a link to nothing: not supported" })
+        }
+        if not request.keeps_links { walked = target.as_string() }
+    }
+    // A slash at the end asks for a directory too, if there is anything.
+    if last < parts.len() && is_there && request.needed != Needed.Nothing { try need_directory(walked, true) }
+    .Ok(value: walked)
+}
+
+func need_directory(path: String, is_there: Bool) -> Result<Void, String> {
+    if not is_there { return "No such file or directory" }
+    let target = try Path(path).canonical() catch { return reason(error) }
+    let data = try File.metadata(target) catch { return reason(error) }
+    if data.kind != FileKind.Directory { return "Not a directory" }
+    return
+}
+
+// A path from the root without its last component.
+func above(path: String) -> String {
+    var at = path.len()
+    while at > 0 && path.byte_at(at - 1) != 0x2F { at -= 1 }
+    if at <= 1 { "/" } else { path.substring(0, at - 1) }
+}
+
+// Whether `path` is `root` or in it.
+func is_under(path: String, root: String) -> Bool {
+    path == root || root == "/" || path.starts_with("{root}/")
+}
+
+// The way to `path` from the directory `from`.
+func relative(path: String, from: String) -> String {
+    if path == from { return "." }
+    var common = from
+    var way = StringBuilder()
+    while not is_under(path, common) {
+        common = above(common)
+        if way.len() > 0 { try! way.append("/") }
+        try! way.append("..")
+    }
+    if path != common {
+        if way.len() > 0 { try! way.append("/") }
+        try! way.append(path.substring(if common == "/" { 1 } else { common.len() + 1 }, path.len()))
+    }
+    way.build()
+}
