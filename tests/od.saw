@@ -1,0 +1,209 @@
+//! `od`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `od` with `args` and `input` as standard input, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(args: Vector<String>, input: Data, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("od", input: input)
+    let got = run_command(&args[..], &var streams)
+    let line = "od {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func text(value: String) -> Data { try! value.to_data() }
+
+func bytes(values: Vector<Int>) -> Data {
+    var data = Data()
+    for value in values.iter() { try! data.push(value as UInt8) }
+    data
+}
+
+func repeated(value: Int, count: Int) -> Data {
+    var data = Data()
+    for _ in 0..count { try! data.push(value as UInt8) }
+    data
+}
+
+func main() {
+    check([], text("abcde"), "0000000 061141 062143 000145\n0000005\n")
+    check([], text(""), "0000000\n")
+    addresses()
+    integers()
+    characters()
+    floating()
+    lines()
+    parts()
+    files()
+    mistakes()
+}
+
+func addresses() {
+    let long = text("0123456789abcdefX")
+    let first = " 30 31 32 33 34 35 36 37 38 39 61 62 63 64 65 66\n"
+    check(["-Ad", "-tx1"], long, "0000000{first}0000016 58\n0000017\n")
+    check(["-Ao", "-tx1"], long, "0000000{first}0000020 58\n0000021\n")
+    check(["-Ax", "-tx1"], long, "000000{first}000010 58\n000011\n")
+    check(["-An", "-tx1"], long, "{first} 58\n")
+}
+
+func integers() {
+    let all = bytes([0x01, 0x00, 0xFF, 0x7F, 0x00, 0x80, 0xFE, 0xFF])
+    check(["-An", "-tx1"], all, " 01 00 ff 7f 00 80 fe ff\n")
+    check(["-An", "-tx2"], all, " 0001 7fff 8000 fffe\n")
+    check(["-An", "-tx4"], all, " 7fff0001 fffe8000\n")
+    check(["-An", "-tx8"], all, " fffe80007fff0001\n")
+    check(["-An", "-to1"], all, " 001 000 377 177 000 200 376 377\n")
+    check(["-An", "-to2"], all, " 000001 077777 100000 177776\n")
+    check(["-An", "-to4"], all, " 17777600001 37777500000\n")
+    check(["-An", "-to8"], all, " 1777764000017777600001\n")
+    check(["-An", "-tu1"], all, "   1   0 255 127   0 128 254 255\n")
+    check(["-An", "-tu2"], all, "     1 32767 32768 65534\n")
+    check(["-An", "-tu4"], all, " 2147418113 4294868992\n")
+    check(["-An", "-tu8"], all, " 18446321863391903745\n")
+    check(["-An", "-td1"], all, "    1    0   -1  127    0 -128   -2   -1\n")
+    check(["-An", "-td2"], all, "      1  32767 -32768     -2\n")
+    check(["-An", "-td4"], all, "  2147418113      -98304\n")
+    check(["-An", "-td8"], all, "     -422210317647871\n")
+    // Four bytes when the type doesn't say, and the sizes of C by letter.
+    check(["-An", "-tx"], all, " 7fff0001 fffe8000\n")
+    check(["-An", "-txCxSxIxL"], bytes([1, 0, 0, 0, 0, 0, 0, 0]),
+          " 01 00 00 00 00 00 00 00\n  0001  0000  0000  0000\n    00000001    00000000\n        0000000000000001\n")
+    // The short names.
+    check(["-An", "-b"], text("a"), " 141\n")
+    check(["-An", "-d"], all, "     1 32767 32768 65534\n")
+    check(["-An", "-o"], all, " 000001 077777 100000 177776\n")
+    check(["-An", "-s"], all, "      1  32767 -32768     -2\n")
+    check(["-An", "-x"], all, " 0001 7fff 8000 fffe\n")
+    // What is missing at the end is zeros.
+    check(["-An", "-tx4"], bytes([1, 2, 3, 4, 5]), " 04030201 00000005\n")
+    check(["-An", "-td2"], bytes([0xFF]), "    255\n")
+}
+
+func characters() {
+    check(["-An", "-c"], text("\0\u{7}\u{8}\t\n\u{B}\u{C}\r\\ a\u{1}\u{7F}"),
+          "  \\0  \\a  \\b  \\t  \\n  \\v  \\f  \\r   \\       a 001 177\n")
+    // A character stands over its first byte, and marks over the others. One of
+    // two columns has a blank less.
+    check(["-An", "-c"], text("é世x"), "   é  **  世  **  **   x\n")
+    check(["-An", "-c"], text("e\u{301}\u{85}"), "   e 314 201 302 205\n")
+    check(["-An", "-c"], bytes([0xC3, 0x28, 0xFF, 0xE4, 0xB8]), " 303   ( 377 344 270\n")
+    // It may go on into the next line, but not past what is asked for.
+    check(["-An", "-w", "2", "-c"], text("a世b"), "   a  世\n  **  **\n   b\n")
+    check(["-An", "-w", "1", "-c"], text("世"), "  世\n  **\n  **\n")
+    check(["-An", "-w", "1", "-c"], text("𝄞"), "   𝄞\n  **\n  **\n  **\n")
+    check(["-An", "-N", "2", "-c"], text("a世b"), "   a 344\n")
+    var names = Data()
+    for i in 0..=0x21 { try! names.push(i as UInt8) }
+    try! names.push(0x7F)
+    try! names.push(0xE1)
+    check(["-An", "-ta"], names,
+          " nul soh stx etx eot enq ack bel  bs  ht  nl  vt  ff  cr  so  si\n dle dc1 dc2 dc3 dc4 nak syn etb can  em sub esc  fs  gs  rs  us\n  sp   ! del   a\n")
+    check(["-An", "-a"], text("a"), "   a\n")
+}
+
+func floating() {
+    let pad = "             "
+    check(["-An", "-tf8"], bytes([0x9A, 0x99, 0x99, 0x99, 0x99, 0x99, 0xB9, 0x3F]), "                      0.1\n")
+    check(["-An", "-tf"], bytes([0, 0, 0, 0, 0, 0, 0xF0, 0xBF]), "                       -1\n")
+    check(["-An", "-tfD"], bytes([1, 0, 0, 0, 0, 0, 0, 0]), "    4.94065645841247e-324\n")
+    check(["-An", "-tfD"], bytes([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xEF, 0x7F]), "  1.7976931348623157e+308\n")
+    check(["-An", "-tfF"], bytes([0xCD, 0xCC, 0xCC, 0x3D]), "{pad}0.1\n")
+    check(["-An", "-tf4"], bytes([1, 0, 0, 0]), "      1.4013e-45\n")
+    check(["-An", "-tf4"], bytes([0xFF, 0xFF, 0x7F, 0x7F]), "   3.4028235e+38\n")
+    // Eight digits, since seven are nearer to the number below, which is half as
+    // far away as the one above.
+    check(["-An", "-tf4"], bytes([0, 0, 0, 0x0C]), "   9.8607613e-32\n")
+    // Nine digits, since eight would do for its neighbour.
+    check(["-An", "-tf4"], bytes([0x7F, 0xA3, 0xE3, 0xAE]), " -1.03518076e-10\n")
+    check(["-An", "-tf4"], bytes([0, 0, 0x80, 0x7F, 0, 0, 0x80, 0xFF, 0, 0, 0xC0, 0x7F, 0, 0, 0, 0x80]),
+          "{pad}inf            -inf             nan              -0\n")
+}
+
+func lines() {
+    // Lines like the last one are a single `*`, but for the last, which may be
+    // short.
+    let zeros = repeated(0, 100)
+    let row = " 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n"
+    check(["-tx1"], zeros, "0000000{row}*\n0000140 00 00 00 00\n0000144\n")
+    check(["-v", "-An", "-tx1"], repeated(0, 48), "{row}{row}{row}")
+    check(["-An", "-tx1"], repeated(0, 48), "{row}*\n")
+    // Alike as bytes and not as characters: the second begins inside one.
+    check(["-An", "-w2", "-c"], bytes([0xA9, 0xC3, 0xA9, 0xC3, 0xA9, 0xC3]), " 251   é\n  **   é\n  ** 303\n")
+    check(["-An", "-w2", "-c"], bytes([0xA9, 0xC3, 0xA9, 0xC3, 0xA9, 0xC3, 0xA9, 0xC3, 0xA9]), " 251   é\n  **   é\n*\n  **\n")
+    check(["-An", "-w2", "-c"], bytes([0x41, 0xC3, 0x41, 0xC3, 0xA9]), "   A 303\n   A   é\n  **\n")
+    check(["-An", "-w1", "-tx1"], text("aab"), " 61\n*\n 62\n")
+    check(["-An", "-w1", "-tx1"], text("aaabbb"), " 61\n*\n 62\n*\n")
+    // Alike but for the rest of the character that comes after.
+    check(["-An", "-w2", "-c"], bytes([0xA9, 0xC3, 0xA9, 0xC3, 0xA9, 0xC3, 0xAA]), " 251   é\n  **   é\n  **   ê\n  **\n")
+    check(["-An", "-w4", "-tx2"], text("abcdef"), " 6261 6463\n 6665\n")
+    // A line that never ends.
+    check(["-w", "9223372036854775807", "-tx1"], text("ab"), "0000000 61 62\n0000002\n")
+    check(["-w", "9223372036854775806", "-tx2"], text("ab"), "0000000 6261\n0000002\n")
+    // Several types, one under the other.
+    check(["-tx1", "-c"], text("ab"), "0000000  61  62\n          a   b\n0000002\n")
+    check(["-An", "-to8x4"], repeated(0, 8), "  0000000000000000000000\n    00000000    00000000\n")
+    check(["-tx1u2"], text("abcd"), "0000000 61 62 63 64\n        25185 25699\n0000004\n")
+}
+
+func parts() {
+    check(["-An", "-tx1", "-j", "2"], text("abcd"), " 63 64\n")
+    check(["-tx1", "-j2", "-N1"], text("abcd"), "0000002 63\n0000003\n")
+    check(["-tx1", "-j4"], text("abcd"), "0000004\n")
+    check(["-j2", "-N0"], text("abcd"), "0000002\n")
+    check(["-j0x1", "-An", "-tx1"], text("abc"), " 62 63\n")
+    check(["-N", "010", "-An", "-tx1"], text("0123456789"), " 30 31 32 33 34 35 36 37\n")
+    check(["-N", "0xa", "-An", "-tx1"], text("0123456789abc"), " 30 31 32 33 34 35 36 37 38 39\n")
+    let long = repeated(0x61, 1_100_000)
+    check(["-j1b", "-N1", "-Ad", "-tx1"], long, "0000512 61\n0000513\n")
+    check(["-j1k", "-N1", "-Ad", "-tx1"], long, "0001024 61\n0001025\n")
+    check(["-j1m", "-N1", "-Ad", "-tx1"], long, "1048576 61\n1048577\n")
+    // Here `b` is a digit.
+    check(["-j0x1b", "-N1", "-Ad", "-tx1"], long, "0000027 61\n0000028\n")
+    check(["-j5"], text("abcd"), "", complaint: "od: there is less to read than -j skips\n", status: 1)
+}
+
+func files() {
+    let scratch = Path(".build/test-od")
+    let _ = Directory.create_all(scratch)
+    let one = scratch.join("one").as_string()
+    let two = scratch.join("two").as_string()
+    let _ = try! (try! File.create(Path(one))).write(text("abc"))
+    let _ = try! (try! File.create(Path(two))).write(text("def"))
+
+    // One after another, as if they were one.
+    check(["-An", "-tx2", one, two], text(""), " 6261 6463 6665\n")
+    check(["-tx1", "-j4", "-N3", one, two, "-"], text("ghi"), "0000004 65 66 67\n0000007\n")
+    check(["-An", "-tx1", one, "{one}x", two], text(""), " 61 62 63 64 65 66\n",
+          complaint: "od: {one}x: No such file or directory\n", status: 1)
+
+    try! File.remove(Path(one))
+    try! File.remove(Path(two))
+    try! Directory.remove(scratch)
+}
+
+func mistakes() {
+    let usage = "usage: od [-abcdosvx] [-A BASE] [-j SKIP] [-N COUNT] [-t TYPES]... [-w BYTES] [FILE...]\n"
+    check(["-y"], text(""), "", complaint: "od: unknown option -y\n{usage}", status: 1)
+    check(["-Ay"], text(""), "", complaint: "od: -A y: not one of d, n, o and x\n", status: 1)
+    check(["-A", "do"], text(""), "", complaint: "od: -A do: not one of d, n, o and x\n", status: 1)
+    check(["-t", ""], text(""), "", complaint: "od: -t : no type\n", status: 1)
+    check(["-t", "x1y"], text(""), "", complaint: "od: -t x1y: the types are a, c, d, f, o, u and x\n", status: 1)
+    check(["-t", "a1"], text(""), "", complaint: "od: -t a1: the types are a, c, d, f, o, u and x\n", status: 1)
+    check(["-t", "x3"], text(""), "", complaint: "od: -t x3: a number has 1, 2, 4 or 8 bytes\n", status: 1)
+    check(["-t", "fL"], text(""), "", complaint: "od: -t fL: a floating-point number has 4 or 8 bytes\n", status: 1)
+    check(["-t", "f2"], text(""), "", complaint: "od: -t f2: a floating-point number has 4 or 8 bytes\n", status: 1)
+    check(["-w0"], text(""), "", complaint: "od: -w 0: not a multiple of 2, the size of the largest type\n", status: 1)
+    check(["-w6", "-tx4"], text(""), "", complaint: "od: -w 6: not a multiple of 4, the size of the largest type\n", status: 1)
+    let wrong: Vector<String> = ["", "x", "0x", "08", "1kk", "1K", "-1", "9223372036854775808", "0xg", "9007199254740992k"]
+    for amount in wrong.iter() {
+        check(["-N", amount], text(""), "", complaint: "od: -N {amount}: not a number of bytes\n", status: 1)
+    }
+}

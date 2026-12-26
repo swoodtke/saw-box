@@ -1,0 +1,162 @@
+//! `cmp`.
+
+import std.data.{Data}
+import arguments.{read_count}
+import input.{Input, reason, title}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+static SAME: Int = 0
+static DIFFERENT: Int = 1
+/// The status of a `cmp` that failed; 1 says that the files differ.
+public static CMP_FAILED: Int = 2
+
+// One of the two files.
+struct Side: NoCopy {
+    operand: String
+    input: Input
+    // What was read, and how much of it was compared.
+    held: Data
+    at: Int
+}
+
+extension Side {
+    // Makes sure that there is something to compare, and returns how much, or 0
+    // at the end. An error is what is wrong.
+    func fill(&var self) -> Result<Int, String> {
+        if self.at == self.held.len() {
+            self.held = try self.input.read() catch { return "{title(self.operand)}: {reason(error)}" }
+            self.at = 0
+        }
+        self.held.len() - self.at
+    }
+
+    // Passes over `count` bytes, or as many as there are.
+    func skip(&var self, count: Int) -> Result<Void, String> {
+        var left = count
+        while left > 0 {
+            let passed = (try self.fill()).min(left)
+            if passed == 0 { return }
+            self.at += passed
+            left -= passed
+        }
+        return
+    }
+}
+
+/// `cmp [-ls] [-n BYTES] FILE1 [FILE2 [SKIP1 [SKIP2]]]`: says where two files
+/// differ first, or with `-l` everywhere, or with `-s` nothing: then the status
+/// is all there is, for an error too.
+///
+/// Without a second file it is standard input. `-n` compares no more than so
+/// many bytes, and a skip passes over the beginning of its file.
+public func run_cmp(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var lists = false
+    var silent = false
+    var most = Int.max
+    var reader = OptionReader("ln:s")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return cmp_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x6C -> { lists = true },
+            case 0x73 -> { silent = true },
+            case _ -> {
+                guard let count = read_count(option.value) else {
+                    streams.complain("{option.value}: not a number of bytes")
+                    return CMP_FAILED
+                }
+                most = count
+            }
+        }
+    }
+    if lists && silent {
+        streams.complain("-l and -s exclude each other")
+        return cmp_usage(&var streams)
+    }
+    let first = reader.operands()
+    let count = args.len() - first
+    if count < 1 || count > 4 { return cmp_usage(&var streams) }
+    var sides: Vector<Side> = []
+    for i in 0..2 {
+        let operand = if i < count { args[first + i] } else { "-" }
+        var skip = 0
+        if i + 2 < count {
+            guard let bytes = read_count(args[first + i + 2]) else {
+                streams.complain("{args[first + i + 2]}: not a number of bytes")
+                return CMP_FAILED
+            }
+            skip = bytes
+        }
+        guard var input = streams.open(operand, quiet: silent) else { return CMP_FAILED }
+        var side = Side(operand: operand, input: move input, held: Data(), at: 0)
+        try side.skip(skip) catch {
+            if not silent { streams.complain(error) }
+            return CMP_FAILED
+        }
+        try! sides.push(move side)
+    }
+
+    var status = SAME
+    // How many bytes were the same or were listed, how many newlines were among
+    // them, and whether one of these was the last.
+    var bytes = 0
+    var lines = 0
+    var after_line = true
+    while bytes < most {
+        let one = try sides[0].fill() catch {
+            if not silent { streams.complain(error) }
+            return CMP_FAILED
+        }
+        let two = try sides[1].fill() catch {
+            if not silent { streams.complain(error) }
+            return CMP_FAILED
+        }
+        if one == 0 && two == 0 { break }
+        if one == 0 || two == 0 {
+            if not silent {
+                let name = sides[if one == 0 { 0 } else { 1 }].operand
+                let place = if bytes == 0 {
+                    " which is empty"
+                } else if lists {
+                    " after byte {bytes}"
+                } else if after_line {
+                    " after byte {bytes}, line {lines}"
+                } else {
+                    " after byte {bytes}, in line {lines + 1}"
+                }
+                streams.complain("EOF on {name}{place}")
+            }
+            return DIFFERENT
+        }
+        let length = one.min(two).min(most - bytes)
+        for i in 0..length {
+            let a = sides[0].held[sides[0].at + i]
+            let b = sides[1].held[sides[1].at + i]
+            if a != b {
+                status = DIFFERENT
+                if silent { return DIFFERENT }
+                if not lists {
+                    try streams.out.write("{sides[0].operand} {sides[1].operand} differ: char {bytes + i + 1}, line {lines + 1}\n")
+                    return DIFFERENT
+                }
+                let octal = a.to_string(radix: 8)
+                try streams.out.write("{bytes + i + 1} {octal} {b.to_string(radix: 8)}\n")
+            }
+            after_line = a == 0x0A
+            if after_line { lines += 1 }
+        }
+        bytes += length
+        sides[0].at += length
+        sides[1].at += length
+    }
+    status
+}
+
+func cmp_usage(streams: &var Streams) -> Int {
+    streams.show_usage("cmp [-l | -s] [-n BYTES] FILE1 [FILE2 [SKIP1 [SKIP2]]]")
+    CMP_FAILED
+}

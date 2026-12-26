@@ -2,9 +2,11 @@
 
 import basics.{run_clear, run_false, run_true, run_yes}
 import cat.{run_cat}
+import cmp.{CMP_FAILED, run_cmp}
 import cut.{run_cut}
 import echo.{run_echo}
 import head.{run_head}
+import od.{run_od}
 import paths.{run_basename, run_dirname}
 import printf.{run_printf}
 import seq.{run_seq}
@@ -12,6 +14,7 @@ import sleep.{run_sleep}
 import sort.{SORT_FAILED, run_sort}
 import streams.{OutputError, Streams}
 import tail.{run_tail}
+import tee.{run_tee}
 import test.{run_bracket, run_test}
 import tr.{run_tr}
 import uniq.{run_uniq}
@@ -22,9 +25,9 @@ public static UNKNOWN_STATUS: Int = 127
 
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
-    ["[", "basename", "cat", "clear", "cut", "dirname", "echo", "false",
-     "head", "printf", "seq", "sleep", "sort", "tail", "test", "tr", "true",
-     "uniq", "wc", "yes"]
+    ["[", "basename", "cat", "clear", "cmp", "cut", "dirname", "echo", "false",
+     "head", "od", "printf", "seq", "sleep", "sort", "tail", "tee", "test",
+     "tr", "true", "uniq", "wc", "yes"]
 }
 
 /// Whether there is a command called `name`.
@@ -46,7 +49,9 @@ public func run_command(args: &[String], streams: &var Streams) -> Int {
 
 // The status for output that can't be written. A command whose 1 is an answer
 // has another for it.
-func output_failed(name: String) -> Int { if name == "sort" { SORT_FAILED } else { 1 } }
+func output_failed(name: String) -> Int {
+    match name { case "sort" -> SORT_FAILED, case "cmp" -> CMP_FAILED, case _ -> 1 }
+}
 
 func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
     match streams.name {
@@ -54,16 +59,19 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "basename" -> run_basename(&args, &var streams),
         case "cat" -> run_cat(&args, &var streams),
         case "clear" -> run_clear(&args, &var streams),
+        case "cmp" -> run_cmp(&args, &var streams),
         case "cut" -> run_cut(&args, &var streams),
         case "dirname" -> run_dirname(&args, &var streams),
         case "echo" -> run_echo(&args, &var streams),
         case "false" -> run_false(&args, &var streams),
         case "head" -> run_head(&args, &var streams),
+        case "od" -> run_od(&args, &var streams),
         case "printf" -> run_printf(&args, &var streams),
         case "seq" -> run_seq(&args, &var streams),
         case "sleep" -> run_sleep(&args, &var streams),
         case "sort" -> run_sort(&args, &var streams),
         case "tail" -> run_tail(&args, &var streams),
+        case "tee" -> run_tee(&args, &var streams),
         case "test" -> run_test(&args, &var streams),
         case "tr" -> run_tr(&args, &var streams),
         case "true" -> run_true(&args, &var streams),

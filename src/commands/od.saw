@@ -1,0 +1,458 @@
+//! `od`.
+//!
+//! Numbers of more than one byte have the lowest byte first, as on every machine
+//! this runs on.
+
+import std.data.{Data}
+import arguments.{read_float}
+import characters.{STRAY, decode}
+import conversion.{Conversion}
+import input.{Input, reason, title}
+import options.{OptionReader, name_of}
+import streams.{OutputError, Streams}
+import width.{width_of}
+
+// How many bytes a line has, when `-w` doesn't say.
+static LINE: Int = 16
+// How far a character may go on into the next line.
+static BEYOND: Int = 3
+// A line that is longer than any file is as good as this one, and a place in it
+// can still be counted. A multiple of the size of every type.
+static LONGEST: Int = 1 << 40
+
+enum Kind {
+    case Name,
+    case Character,
+    case Signed,
+    case Floating,
+    case Octal,
+    case Unsigned,
+    case Hexadecimal
+}
+
+@synthesize
+extension Kind: Equatable {}
+
+// One way to write the bytes.
+struct Format {
+    kind: Kind
+    // How many bytes make one item, and how many columns the longest one takes.
+    size: Int
+    columns: Int
+    // The columns with the blanks in front, which put items of all formats that
+    // are of the same bytes under each other.
+    field: Int
+}
+
+// The files one after another, less what is skipped, and no more than wanted.
+struct Source: NoCopy {
+    files: Vector<String>
+    next: Int
+    input: Input?
+    skip: Int
+    left: Int
+    failed: Bool
+}
+
+extension Source {
+    // The next bytes, or none at the end of all.
+    func read(&var self, streams: &var Streams) -> Data {
+        while self.left > 0 || self.skip > 0 {
+            if &var input = self.input {
+                let piece = try input.read() catch {
+                    streams.complain("{title(self.files[self.next - 1])}: {reason(error)}")
+                    self.failed = true
+                    Data()
+                }
+                if not piece.is_empty() {
+                    let from = self.skip.min(piece.len())
+                    self.skip -= from
+                    let to = piece.len().min(from.saturating_add(self.left))
+                    self.left -= to - from
+                    if from == to { continue }
+                    return piece.slice(from, to)!
+                }
+                self.input = None
+            }
+            if self.next == self.files.len() { return Data() }
+            self.input = streams.open(self.files[self.next])
+            if self.input.is_none() { self.failed = true }
+            self.next += 1
+        }
+        Data()
+    }
+}
+
+/// `od [-abcdosvx] [-A BASE] [-j SKIP] [-N COUNT] [-t TYPES]... [-w BYTES]
+/// [FILE...]`: writes the bytes of all the files as numbers or characters.
+/// `-w` says how many a line has.
+public func run_od(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var formats: Vector<Format> = []
+    var base = 0x6Fu8
+    var all = false
+    var line = LINE
+    var skip = 0
+    var most = Int.max
+    var reader = OptionReader("A:abcdj:N:ost:vw:x")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return od_usage(&var streams)
+        }
+        guard let option = found else { break }
+        let letter = option.letter as UInt8
+        match letter {
+            case 0x76 -> { all = true },
+            case 0x41 -> {
+                if option.value.len() != 1 || "dnox".index_of(option.value.byte_at(0) as UInt8) == None {
+                    streams.complain("-A {option.value}: not one of d, n, o and x")
+                    return 1
+                }
+                base = option.value.byte_at(0) as UInt8
+            },
+            case 0x74 -> {
+                try read_types(option.value, &var formats) catch {
+                    streams.complain("-t {option.value}: {error}")
+                    return 1
+                }
+            },
+            case count if count == 0x6A || count == 0x4E || count == 0x77 -> {
+                guard let value = read_amount(option.value) else {
+                    streams.complain("-{name_of(option.letter)} {option.value}: not a number of bytes")
+                    return 1
+                }
+                if count == 0x6A { skip = value } else if count == 0x4E { most = value } else { line = value }
+            },
+            case _ -> {
+                let types = match letter {
+                    case 0x61 -> "a", case 0x62 -> "o1", case 0x63 -> "c", case 0x64 -> "u2", case 0x6F -> "o2", case 0x73 -> "d2",
+                    case _ -> "x2"
+                }
+                try! read_types(types, &var formats)
+            }
+        }
+    }
+    if formats.is_empty() { try! read_types("o2", &var formats) }
+    let largest = align(&var formats)
+    if line == 0 || line % largest != 0 {
+        streams.complain("-w {line}: not a multiple of {largest}, the size of the largest type")
+        return 1
+    }
+    var source = Source(files: [], next: 0, input: None, skip: skip, left: most, failed: false)
+    for i in reader.operands()..args.len() { try! source.files.push(args[i]) }
+    if source.files.is_empty() { try! source.files.push("-") }
+    dump(&var source, &formats, base, line.min(LONGEST), all, &var streams)
+}
+
+func od_usage(streams: &var Streams) -> Int {
+    streams.show_usage("od [-abcdosvx] [-A BASE] [-j SKIP] [-N COUNT] [-t TYPES]... [-w BYTES] [FILE...]")
+    1
+}
+
+// Reads a number of bytes: decimal, `0x` and hexadecimal, or `0` and octal, and
+// after it `b` for 512, `k` for 1024 or `m` for as many times that.
+func read_amount(text: String) -> Int? {
+    let hexadecimal = text.starts_with("0x") || text.starts_with("0X")
+    let radix = if hexadecimal { 16 } else if text.starts_with("0") { 8 } else { 10 }
+    var at = if hexadecimal { 2 } else { 0 }
+    let start = at
+    var value = 0
+    while at < text.len() {
+        let byte = text.byte_at(at) as Int
+        let digit = if byte >= 0x30 && byte <= 0x39 { byte - 0x30 } else if (byte | 0x20) >= 0x61 { (byte | 0x20) - 0x57 } else { 99 }
+        if digit >= radix { break }
+        guard let shifted = value.checked_multiply(radix) else { return None }
+        guard let next = shifted.checked_add(digit) else { return None }
+        value = next
+        at += 1
+    }
+    if at == start { return None }
+    if at == text.len() { return value }
+    if at + 1 != text.len() { return None }
+    match text.byte_at(at) as UInt8 {
+        case 0x62 -> value.checked_multiply(512),
+        case 0x6B -> value.checked_multiply(1024),
+        case 0x6D -> value.checked_multiply(1_048_576),
+        case _ -> None
+    }
+}
+
+// Reads the types of `-t` into `formats`. An error is what is wrong.
+func read_types(text: String, formats: &var Vector<Format>) -> Result<Void, String> {
+    if text.is_empty() { return "no type" }
+    var at = 0
+    while at < text.len() {
+        let letter = text.byte_at(at) as UInt8
+        at += 1
+        let kind = match letter {
+            case 0x61 -> Kind.Name, case 0x63 -> Kind.Character, case 0x64 -> Kind.Signed, case 0x66 -> Kind.Floating,
+            case 0x6F -> Kind.Octal, case 0x75 -> Kind.Unsigned, case 0x78 -> Kind.Hexadecimal,
+            case _ -> { return "the types are a, c, d, f, o, u and x" }
+        }
+        var size = match kind { case Name -> 1, case Character -> 1, case Floating -> 8, case _ -> 4 }
+        let sized = letter != 0x61 && letter != 0x63
+        let start = at
+        while sized && at < text.len() && text.byte_at(at) >= 0x30 && text.byte_at(at) <= 0x39 { at += 1 }
+        if at > start {
+            size = text.substring(start, at).to_int() ?? 0
+        } else if sized && at < text.len() {
+            let given = if letter == 0x66 {
+                match text.byte_at(at) as UInt8 { case 0x46 -> 4, case 0x44 -> 8, case 0x4C -> 16, case _ -> 0 }
+            } else {
+                match text.byte_at(at) as UInt8 { case 0x43 -> 1, case 0x53 -> 2, case 0x49 -> 4, case 0x4C -> 8, case _ -> 0 }
+            }
+            if given > 0 {
+                size = given
+                at += 1
+            }
+        }
+        if letter == 0x66 && size != 4 && size != 8 { return "a floating-point number has 4 or 8 bytes" }
+        if size != 1 && size != 2 && size != 4 && size != 8 { return "a number has 1, 2, 4 or 8 bytes" }
+        // The longest: `377`, `ffff`, `-128`, `65535` and so on.
+        let columns = match kind {
+            case Name -> 3, case Character -> 3,
+            case Signed -> if size == 1 { 4 } else if size == 2 { 6 } else if size == 4 { 11 } else { 20 },
+            case Unsigned -> if size == 1 { 3 } else if size == 2 { 5 } else if size == 4 { 10 } else { 20 },
+            case Octal -> (8 * size + 2) / 3,
+            case Hexadecimal -> 2 * size,
+            case Floating -> if size == 4 { 15 } else { 24 }
+        }
+        try! formats.push(Format(kind: kind, size: size, columns: columns, field: columns + 1))
+    }
+    return
+}
+
+// Widens the fields until items of the same bytes end in the same column, and
+// returns the size of the largest item. Every size is a power of two.
+func align(formats: &var Vector<Format>) -> Int {
+    var largest = 1
+    for i in 0..formats.len() { largest = largest.max(formats[i].size) }
+    var block = 0
+    for i in 0..formats.len() { block = block.max(formats[i].field * (largest / formats[i].size)) }
+    // So that it can be shared out evenly.
+    block = (block + largest - 1) / largest * largest
+    let single = formats.len() == 1
+    for i in 0..formats.len() { if not single { formats[i].field = block * formats[i].size / largest } }
+    largest
+}
+
+func dump(source: &var Source, formats: &Vector<Format>, base: UInt8, line: Int, all: Bool,
+          streams: &var Streams) -> Result<Int, OutputError> {
+    var held = Data()
+    var at = 0
+    var place = source.skip
+    var ended = false
+    // The line that was written last, as bytes, and how many of its first ones
+    // belong to a character of the line before. Then the same of the next line.
+    var before: Data? = None
+    var before_carried = 0
+    var carried = 0
+    var starred = false
+    var has_characters = false
+    for i in 0..formats.len() { if formats[i].kind == Kind.Character { has_characters = true } }
+    while {
+        while not ended && held.len() - at < line + BEYOND {
+            // The next read may wait.
+            if held.len() - at < line { try streams.out.pass_on() }
+            let piece = source.read(&var streams)
+            ended = piece.is_empty()
+            held = try! held.slice(at, held.len())!.detached()
+            try! held.append(piece)
+            at = 0
+        }
+        if source.skip > 0 {
+            streams.complain("there is less to read than -j skips")
+            return 1
+        }
+        let count = (held.len() - at).min(line)
+        if count == 0 { break }
+        // With the bytes that a character may go on into.
+        let bytes = held.slice(at, held.len().min(at + line + BEYOND))!
+        let next_carried = if has_characters { carried_over(&bytes[..], carried, count) } else { 0 }
+        let same = if let last = before {
+            // A character that goes on after the line is the same only when the
+            // rest of it is. A last line that is shorter is like no other.
+            (not all && carried == before_carried && carried == next_carried &&
+                same_bytes(&last[..], &bytes[..], line + carried))
+        } else {
+            false
+        }
+        if same {
+            if not starred { try streams.out.write("*\n") }
+            starred = true
+        } else {
+            starred = false
+            for i in 0..formats.len() {
+                let front = address(place, base)
+                try streams.out.write(if i == 0 { front } else { blanks(front.len()) })
+                try write_line(&bytes[..], count, carried, &formats[i], &var streams)
+            }
+            before = bytes
+            before_carried = carried
+        }
+        carried = next_carried
+        place += count
+        at += count
+    }
+    if base != 0x6E { try streams.out.write("{address(place, base)}\n") }
+    if source.failed { 1 } else { 0 }
+}
+
+func same_bytes(a: &[UInt8], b: &[UInt8], count: Int) -> Bool {
+    if a.len() < count || b.len() < count { return false }
+    for i in 0..count { if a[i] != b[i] { return false } }
+    true
+}
+
+func blanks(count: Int) -> String { try! " ".repeat(count: count.max(0)) }
+
+func padded(text: String, count: Int, with: String) -> String {
+    "{try! with.repeat(count: (count - text.len()).max(0))}{text}"
+}
+
+func address(place: Int, base: UInt8) -> String {
+    match base {
+        case 0x64 -> padded(place.to_string(), 7, "0"),
+        case 0x6F -> padded(place.to_string(radix: 8), 7, "0"),
+        case 0x78 -> padded(place.to_string(radix: 16), 6, "0"),
+        case _ -> ""
+    }
+}
+
+// Writes the first `count` of `bytes`, of which `carried` belong to a character
+// of the line before.
+func write_line(bytes: &[UInt8], count: Int, carried: Int, format: &Format,
+                streams: &var Streams) -> Result<Void, OutputError> {
+    var at = 0
+    var rest = carried
+    while at < count {
+        var text = ""
+        var columns = 0
+        match format.kind {
+            case Name -> { text = name(bytes[at] & 0x7F) },
+            case Character -> {
+                if rest > 0 {
+                    text = "**"
+                    rest -= 1
+                } else {
+                    let shown = character(&bytes, at)
+                    text = shown.text
+                    columns = shown.columns
+                    rest = shown.length - 1
+                }
+            },
+            case Floating -> { text = floating(number(&bytes, at, format.size), format.size) },
+            case _ -> { text = integer(number(&bytes, at, format.size), &format) }
+        }
+        if columns == 0 { columns = text.len() }
+        try streams.out.write_repeated(0x20, (format.field - columns).max(1))
+        try streams.out.write(text)
+        at += format.size
+    }
+    streams.out.write("\n")
+}
+
+// How many bytes after the first `count` belong to the last character of those.
+func carried_over(bytes: &[UInt8], carried: Int, count: Int) -> Int {
+    var at = carried
+    while at < count {
+        at += character(&bytes, at).length
+    }
+    at - count
+}
+
+func name(byte: UInt8) -> String {
+    if byte == 0x7F { return "del" }
+    if byte > 0x20 {
+        var text = StringBuilder()
+        try! text.append(Byte(byte))
+        return text.build()
+    }
+    let names = "nulsohstxetxeotenqackbel bs ht nl vt ff cr so sidledc1dc2dc3dc4naksynetbcan emsubesc fs gs rs us sp"
+    names.substring(3 * byte as Int, 3 * byte as Int + 3).trim()
+}
+
+// How `c` writes a character.
+struct Shown {
+    text: String
+    // How many bytes it has, and how many columns its text takes.
+    length: Int
+    columns: Int
+}
+
+// The character at `at`. What can't be seen is one byte in octal.
+func character(bytes: &[UInt8], at: Int) -> Shown {
+    let byte = bytes[at]
+    let escape = match byte {
+        case 0x00 -> "\\0", case 0x07 -> "\\a", case 0x08 -> "\\b", case 0x09 -> "\\t", case 0x0A -> "\\n",
+        case 0x0B -> "\\v", case 0x0C -> "\\f", case 0x0D -> "\\r",
+        case _ -> ""
+    }
+    if not escape.is_empty() { return Shown(text: escape, length: 1, columns: 2) }
+    let (value, length) = decode(&bytes, at, bytes.len())
+    if value < STRAY && width_of(value) > 0 {
+        return Shown(text: (try! Scalar(value: value)).to_string(), length: length, columns: width_of(value))
+    }
+    Shown(text: padded((byte as Int).to_string(radix: 8), 3, "0"), length: 1, columns: 3)
+}
+
+// The number of `size` bytes at `at`, with zeros for those that aren't there.
+func number(bytes: &[UInt8], at: Int, size: Int) -> UInt64 {
+    var value: UInt64 = 0
+    for i in 0..size { if at + i < bytes.len() { value = value | bytes[at + i] as UInt64 << (8 * i) } }
+    value
+}
+
+func integer(value: UInt64, format: &Format) -> String {
+    match format.kind {
+        case Octal -> padded(value.to_string(radix: 8), format.columns, "0"),
+        case Hexadecimal -> padded(value.to_string(radix: 16), format.columns, "0"),
+        case Signed -> {
+            let bits = 8 * format.size
+            if value >> (bits - 1) == 0 { return value.to_string() }
+            let magnitude = if bits == 64 { 0u64 &- value } else { (1u64 << bits) - value }
+            "-{magnitude}"
+        },
+        case _ -> value.to_string()
+    }
+}
+
+// The floating-point number whose `size` bytes `bits` has, in as few digits as
+// tell it from every other.
+func floating(bits: UInt64, size: Int) -> String {
+    let sign = if bits >> (8 * size - 1) == 1 { "-" } else { "" }
+    var value = 0.0
+    // A text that is nearer than this is read as the same number.
+    var near = 0.0
+    if size == 8 {
+        value = Float.from(bits: bits & ((1u64 << 63) - 1))
+    } else {
+        // 23 bits of fraction, under 8 of exponent.
+        let fraction = bits & 0x7F_FFFF
+        let exponent = (bits >> 23 & 0xFF) as Int
+        if exponent == 0xFF {
+            value = if fraction == 0 { 1.0 / 0.0 } else { 0.0 / 0.0 }
+        } else {
+            let whole = if exponent == 0 { fraction } else { fraction | 0x80_0000 }
+            let unit = power_of_two(exponent.max(1) - 150)
+            value = whole as Float * unit
+            // Half the way to the next one, which is half as far off below a power
+            // of two.
+            near = unit * (if fraction == 0 { 0.25 } else { 0.5 })
+        }
+    }
+    if value.is_nan() { return "nan" }
+    if not value.is_finite() { return "{sign}inf" }
+    // So many digits any of them has, and with so many they are all told apart.
+    let (few, enough) = if size == 4 { (6, 9) } else { (15, 17) }
+    for digits in few..=enough {
+        let format = "%.{digits}g"
+        let text = (try! Conversion.parse(&format, 0, "g")).float(value)
+        let back = read_float(text).value
+        if back == value || (back - value).abs() < near { return "{sign}{text}" }
+    }
+    panic("od: {value} can't be written")
+}
+
+// Two to the power of `power`, which a float must have all its bits for.
+func power_of_two(power: Int) -> Float { Float.from(bits: (power + 1023) as UInt64 << 52) }

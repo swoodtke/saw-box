@@ -1,0 +1,61 @@
+//! `tee`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `tee` with `args` and `input` as standard input, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("tee", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "tee {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func holds(path: String, want: String) {
+    var file = try! File.open(Path(path))
+    let got = try! (try! file.read()).to_string()
+    assert(got == want, "{path} holds <{got}>, not <{want}>")
+}
+
+func main() {
+    let scratch = Path(".build/test-tee")
+    let _ = Directory.create_all(scratch)
+    let one = scratch.join("one").as_string()
+    let two = scratch.join("two words").as_string()
+
+    check([], "a\nb", "a\nb")
+    check([one, two], "a\nb", "a\nb")
+    holds(one, "a\nb")
+    holds(two, "a\nb")
+    // A file that is there is emptied, or with `-a` added to.
+    check([one], "c", "c")
+    holds(one, "c")
+    check(["-a", one, two], "d\n", "d\n")
+    holds(one, "cd\n")
+    holds(two, "a\nbd\n")
+    check([one], "", "")
+    holds(one, "")
+    // Longer than a piece, which is 65,536 bytes.
+    let long = try! "é".repeat(count: 100_001)
+    check([one], long, long)
+    holds(one, long)
+    // One that can't be written doesn't stop the others.
+    check(["{one}x/y", two], "e", "e", complaint: "tee: {one}x/y: No such file or directory\n", status: 1)
+    holds(two, "e")
+    check([scratch.as_string(), two], "f", "f", complaint: "tee: {scratch.as_string()}: Is a directory\n", status: 1)
+    holds(two, "f")
+
+    check(["-x"], "", "", complaint: "tee: unknown option -x\nusage: tee [-a] [FILE...]\n", status: 1)
+    check(["-i"], "a", "", complaint: "tee: -i: not supported\n", status: 1)
+
+    try! File.remove(Path(one))
+    try! File.remove(Path(two))
+    try! Directory.remove(scratch)
+}

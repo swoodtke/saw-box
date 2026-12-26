@@ -75,7 +75,15 @@ extension Output {
     /// Output to the file at `path`, which is made, or emptied when it is there.
     /// What is gathered at the end is written by `flush` alone.
     public static func create(path: String) -> Result<Output, SystemError> {
-        let file = try File.create(Path(path))
+        Output.to(try File.create(Path(path)))
+    }
+
+    /// The same, but after what the file holds already.
+    public static func append(path: String) -> Result<Output, SystemError> {
+        Output.to(try File.open_append(Path(path)))
+    }
+
+    static func to(file: File) -> Output {
         Output(pending: Data(), target: Target.File, failure: None, file: move file)
     }
 
@@ -221,21 +229,21 @@ extension Streams {
     }
 
     /// Opens the file that an operand names, or standard input for `-`. When it
-    /// can't be read, complains and returns `None`.
-    public func open(&var self, operand: String) -> Input? {
+    /// can't be read, complains, unless it is to be `quiet`, and returns `None`.
+    public func open(&var self, operand: String, quiet: Bool = false) -> Input? {
         if operand == "-" {
             if let given = self.given { return Input.memory(given) }
             return try Input.standard() catch {
-                self.complain("{title(operand)}: {reason(error)}")
+                if not quiet { self.complain("{title(operand)}: {reason(error)}") }
                 return None
             }
         }
         if Directory.exists(Path(operand)) {
-            self.complain("{operand}: Is a directory")
+            if not quiet { self.complain("{operand}: Is a directory") }
             return None
         }
         try Input.open(operand) catch {
-            self.complain("{operand}: {reason(error)}")
+            if not quiet { self.complain("{operand}: {reason(error)}") }
             return None
         }
     }

@@ -31,6 +31,7 @@ func main() {
     standard_input()
     output_file()
     line_by_line()
+    copies()
     following()
     let _ = shell("rm -r $b")
 }
@@ -130,6 +131,8 @@ func line_by_line() {
     check("({writer}) | $b/cut -c1 >$b/out; cat $b/out $b/later 2>/dev/null; true", "a\n")
     check("rm $b/out; ({writer}) | $b/tail -n +1 >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
     check("rm $b/out; ({writer}) | $b/cat >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
+    check("rm $b/out; ({writer}) | $b/tee $b/out >$b/shown; cat $b/out $b/shown $b/later 2>/dev/null; true", "ab\nab\n")
+    check("rm $b/out; ({writer}) | $b/tee >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
     check("rm $b/out; ({writer}) | $b/tr a b >$b/out; cat $b/out $b/later 2>/dev/null; true", "bb\n")
     check("rm $b/out; ({writer}) | $b/head >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
     // Lines that come one by one.
@@ -229,4 +232,30 @@ func by_name() {
            complaints: "tail: f: another file now\n")
     // A name that is a link leads to the file.
     follow("-F h", "told; ln -s f h; see 1; echo 3 >>f; see '1\n3'", "1\n3\n", complaints: "tail: h: No such file or directory\n")
+}
+
+// `tee`, `cmp` and `od`, where a real file or output is what matters.
+func copies() {
+    // A file that takes no more stops neither the other nor the output, and nor
+    // does the output stop the files.
+    check("trap '' XFSZ; $b/seq 20000 >$b/all; (ulimit -f 1; $b/tee $b/some <$b/all 2>$b/err | $b/cmp - $b/all); sed s,$b,B, $b/err",
+          "tee: B/some: File too large\n")
+    check("(ulimit -f 1; trap '' XFSZ; $b/tee $b/some <$b/all >/dev/null 2>&1)", "", status: 1)
+    check("printf 'a\\377' >$b/raw; $b/tee $b/out <$b/raw 2>&1; $b/cmp $b/raw $b/out",
+          "atee: standard output: cannot write bytes that are not UTF-8 text\n")
+    check("$b/tee $b/out <$b/raw 2>/dev/null", "a", status: 1)
+    check("(cat $b/raw; sleep 0.2; echo b; sleep 0.2; echo c) | $b/tee $b/out >/dev/null 2>&1; $b/od -An -tx1 $b/out",
+          " 61 ff 62 0a 63 0a\n")
+    check("(head -c 20000 /dev/zero | $b/tr '\\0' x; printf '\\377%020000d' 1; sleep 0.2; echo c) | $b/tee $b/out >/dev/null 2>&1; $b/wc -c <$b/out",
+          "40003\n")
+    check("$b/tee $b/out <src 2>&1", "tee: standard input: Is a directory\n", status: 1)
+    // Bytes that are not text are only numbers here.
+    check("printf 'a\\376' | $b/cmp -l $b/raw -", "2 377 376\n", status: 1)
+    check("$b/cmp $b/raw - <src 2>&1", "cmp: standard input: Is a directory\n", status: 2)
+    check("$b/cmp -s $b/raw - <src 2>&1", "", status: 2)
+    check("$b/cmp -s - $b/raw 1 <src 2>&1", "", status: 2)
+    check("$b/cmp -s - $b/raw <&- 2>&1", "", status: 2)
+    check("$b/od <src 2>&1", "od: standard input: Is a directory\n0000000\n", status: 1)
+    // `od` writes a line as soon as it has one.
+    check("(printf '0123456789abcdefghi'; i=0; until [ -s $b/line ] || [ $i -ge 100 ]; do sleep 0.05; i=$((i + 1)); done; [ $i -lt 100 ] && echo in time >$b/told) | $b/od -An -c >$b/line; cat $b/told", "in time\n")
 }

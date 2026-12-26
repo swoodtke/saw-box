@@ -1,0 +1,74 @@
+//! `tee`.
+
+import input.{reason}
+import options.{OptionReader}
+import streams.{Output, OutputError, Streams}
+
+struct Target: NoCopy {
+    path: String
+    // `None` once a write to it has failed.
+    output: Output?
+}
+
+/// `tee [-a] [FILE...]`: copies standard input to standard output and to every
+/// file, or with `-a` to the end of every file.
+///
+/// What was read is written before the next read. A file that can't be written
+/// doesn't stop the others, and nor does standard output.
+public func run_tee(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var appends = false
+    var reader = OptionReader("ai")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            streams.show_usage("tee [-a] [FILE...]")
+            return 1
+        }
+        guard let option = found else { break }
+        if option.letter == 0x69 {
+            // `std` can ignore an interrupt, but a program that uses it for that
+            // can't yet be linked on every system it has to run on.
+            streams.complain("-i: not supported")
+            return 1
+        }
+        appends = true
+    }
+    var status = 0
+    var copies: Vector<Target> = []
+    for i in reader.operands()..args.len() {
+        let output = try (if appends { Output.append(args[i]) } else { Output.create(args[i]) }) catch {
+            streams.complain("{args[i]}: {reason(error)}")
+            status = 1
+            continue
+        }
+        try! copies.push(Target(path: args[i], output: move output))
+    }
+    guard var input = streams.open("-") else { return 1 }
+    var shown = true
+    while {
+        let piece = try input.read() catch {
+            streams.complain("standard input: {reason(error)}")
+            status = 1
+            break
+        }
+        if piece.is_empty() { break }
+        for i in 0..copies.len() {
+            var problem: OutputError? = None
+            if &var output = copies[i].output {
+                try output.write_bytes(piece) catch { problem = error }
+                try output.flush() catch { problem = error }
+            }
+            if let error = problem {
+                streams.complain("{copies[i].path}: {error}")
+                copies[i].output = None
+                status = 1
+            }
+        }
+        if shown {
+            // The first error is kept, and answered when the command ends.
+            try streams.out.write_bytes(piece) catch { shown = false }
+            try streams.out.pass_on() catch { shown = false }
+        }
+    }
+    status
+}

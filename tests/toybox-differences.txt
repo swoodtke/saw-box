@@ -3,10 +3,6 @@
 #
 # The tests of `test -b`, `-S` and `-r`, `-w` and `-x` that expect "false" pass
 # without meaning much: they can't tell it from the error sawbox gives.
-echo trailing nul	The Mac's `od` puts other blanks between bytes than the test expects.
-printf null	The Mac's `od` puts other blanks between bytes than the test expects.
-printf hex	The Mac's `od` puts other blanks between bytes than the test expects.
-printf \x	The Mac's `od` puts other blanks between bytes than the test expects.
 test -ot	The Mac's `touch` takes `-d` after a name for a file, so both files are of one second, which `std` can't tell apart.
 test -nt	The Mac's `touch` takes `-d` after a name for a file, so both files are of one second, which `std` can't tell apart.
 test -c	`std` does not tell pipes, sockets and devices from each other.
