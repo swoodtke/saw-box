@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":3,"sequence":14,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798257747"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":4,"sequence":15,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798258109"}
 ---
 
 
@@ -42,4 +42,29 @@ make: *** [blade] Error 1
 == FAILED (2): tools/toolchain.sh
 (the test command exited with status 1)
 ```
+
+<!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":1717,"created":"1798258109","id":"c3"} -->
+Requested changes on patch SB-2.p1 (revision 1)
+
+**Held for what failed the gate, which is not this patch's fault: I missed it in `SB-1`. The rest is right.**
+
+**The shared toolchain works for the first checkout alone.** `tools/env.sh` sets `SAWLANG_ROOT="$PWD/.toolchain"`, so the compiler is built, and its runtime's objects recorded, by a path through the link of that one checkout (`…/worktrees/SB-1.p1.test/.toolchain/.build/rt2/…/mem.o`). The server removes the worktree after the run, and from then on `tools/toolchain.sh` ends in `FileNotFoundError` for every patch. Here, over one shared toolchain (`share.py` in the chat):
+
+| | first checkout | second | third |
+|---|---|---|---|
+| as it is | built, 9 tests pass | status 2 | status 2 |
+| with the real path, from an empty directory | the same | up to date in 2 s, 9 pass | the same |
+| with the real path, over the toolchain the first row left | | status 2 | status 2 |
+
+So it needs two things:
+
+1. `export SAWLANG_ROOT="$(cd "$PWD/.toolchain" && pwd -P)"` in `tools/env.sh`.
+2. **Another place for the shared toolchain,** since the one on the server is broken already and a right path does not mend it: a new directory name in `tools/gate.sh` does it with no hand on that machine. Removing `.build` in the old one would do too, by whoever may.
+
+A check that would have seen it: the toolchain step in two checkouts, the first removed before the second runs.
+
+**The patch itself**
+
+- The six test files, `runtest.sh` and `LICENSE` are toybox 0.8.15's byte for byte, by the copy that sawos holds to its pin.
+- The script runs every file there, and 204 of 220 pass here too. It is red for a command with no file, and with `dirname` made to answer wrongly.
 
