@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":11,"sequence":22,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798259385"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"1798259405","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":12,"sequence":23,"stage":"backlog","status":"closed","title":"Toybox's tests in the tree and in the gate","updated":"1798259405"}
 ---
 
 
@@ -95,4 +95,7 @@ Approved patch SB-2.p1 (revision 2)
 
 <!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798259385","id":"c10"} -->
 Merged patch SB-2.p1 (revision 2) as c243347
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":132,"created":"1798259405","id":"c11","kind":"landing"} -->
+Landed as c243347 (`SB-2.p1` r2): toybox's tests are in the tree and in the gate, and the shared toolchain works for every checkout.
 
