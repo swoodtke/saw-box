@@ -101,7 +101,7 @@ func standard_input() {
     check("(read a; $b/tail -n 9) <$b/lines; (read a; $b/tail -c 99) <$b/lines", "2\n3\n4\n2\n3\n4\n")
     check("(read a; $b/tail -n 2; echo 5 >>$b/lines; cat) <$b/lines", "3\n4\n5\n")
     // An input that can't be read.
-    check("$b/wc <&- 2>&1", "wc: standard input: invalid descriptor\n", status: 1)
+    check("$b/wc <&- 2>&1", "wc: standard input: Bad file descriptor\n", status: 1)
     check("$b/wc <src 2>/dev/null", "", status: 1)
     check("$b/head <src 2>/dev/null", "", status: 1)
 }
@@ -111,7 +111,7 @@ func output_file() {
     check("printf 'b\\na\\n' >$b/lines; $b/sort -o $b/lines $b/lines; cat $b/lines", "a\nb\n")
     // Bytes that are not text can go to a file.
     check("printf '\\377\\na\\n' | $b/sort -o $b/lines && od -An -tx1 $b/lines | tr -d ' \\n'", "610aff0a")
-    check("echo a | $b/sort -o $b/none/x 2>&1 | sed \"s,$b,B,g\"", "sort: B/none/x: not found\n")
+    check("echo a | $b/sort -o $b/none/x 2>&1 | sed \"s,$b,B,g\"", "sort: B/none/x: No such file or directory\n")
     check("echo a | $b/sort -o $b/none/x 2>/dev/null", "", status: 2)
     // A file that takes no more: here by a limit, as a full disk would.
     check("trap '' XFSZ; ulimit -f 1; $b/seq 20000 | $b/sort -o $b/lines 2>/dev/null", "", status: 2)
@@ -129,6 +129,8 @@ func line_by_line() {
     let writer = "echo ab; for i in 0 1 2 3 4 5 6 7 8 9; do [ -s $b/out ] && exit; sleep 0.5; done; echo late >$b/later"
     check("({writer}) | $b/cut -c1 >$b/out; cat $b/out $b/later 2>/dev/null; true", "a\n")
     check("rm $b/out; ({writer}) | $b/tail -n +1 >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
+    check("rm $b/out; ({writer}) | $b/cat >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
+    check("rm $b/out; ({writer}) | $b/tr a b >$b/out; cat $b/out $b/later 2>/dev/null; true", "bb\n")
     check("rm $b/out; ({writer}) | $b/head >$b/out; cat $b/out $b/later 2>/dev/null; true", "ab\n")
     // Lines that come one by one.
     check("(for i in 1 2 3 4 5; do echo $i; sleep 0.1; done) | $b/tail -n 2", "4\n5\n")
@@ -137,6 +139,25 @@ func line_by_line() {
           "cut: standard output: cannot write bytes that are not UTF-8 text\n", status: 1)
     // A line that ends inside what would be the delimiter doesn't have it.
     check("printf 'a\\303\\nb\\303\\251c\\n' | $b/cut -s -d é -f2", "c\n")
+    // A character that comes in two parts.
+    check("(printf 'a\\303'; sleep 0.2; printf '\\251b') | $b/tr é e", "aeb")
+    check("(printf 'a\\303'; sleep 0.2; printf '\\251b') | $b/cat", "aéb")
+    // Bytes that are not text: each stands for itself, after all characters,
+    // and none is lost.
+    check("printf '\\377\\200a\\303' | $b/tr '\\200-\\377' '[x*]'", "xxax")
+    check("printf '\\377a\\376\\303\\251' | $b/tr -d '\\376\\377'", "aé")
+    check("printf '\\300\\200\\355\\240\\200\\364\\220\\200\\200\\342\\202a' | $b/tr -c a x", "xxxxxxxxxxxa")
+    check("printf '\\360\\200\\200\\200\\340\\200\\200\\365\\200' | $b/tr -c a x", "xxxxxxxxx")
+    check("printf '\\301\\277\\340\\237\\277\\360\\217\\277\\277\\371\\200\\200\\200' | $b/tr -c a x", "xxxxxxxxxxxxx")
+    check("printf '\\200\\201' | $b/tr -c '\\0-\\364\\217\\277\\277' 12", "12")
+    check("printf 'a\\377\\n' | $b/cat -v", "aM-^?\n")
+    check("$b/cat <src 2>&1 | grep -c '^cat: standard input: '", "1\n")
+    check("$b/tr a b <src 2>/dev/null", "", status: 1)
+    check("$b/cat <src 2>/dev/null", "", status: 1)
+    check("$b/cat <src 2>&1", "cat: standard input: Is a directory\n", status: 1)
+    check("$b/cat README.md/x 2>&1", "cat: README.md/x: Not a directory\n", status: 1)
+    check("trap '' XFSZ; ulimit -f 1; $b/seq 20000 | $b/sort -o $b/lines 2>&1 | sed s,$b,B,", "sort: B/lines: File too large\n")
+    check("echo a >$b/shut; chmod 0 $b/shut; $b/cat $b/shut 2>&1 | sed s,$b,B,", "cat: B/shut: Permission denied\n")
     // An input that fails, and output to a file that takes no more.
     check("$b/cut -b1 <src 2>/dev/null", "", status: 1)
     check("$b/uniq <src 2>/dev/null", "", status: 1)
@@ -177,7 +198,7 @@ func following() {
     follow("-s 0.5 -f f g", "see '==> f <==\n1\n\n==> g <==\n2'; echo 4 >>f; echo 3 >>g; see '==> f <==\n1\n\n==> g <==\n2\n3\n\n==> f <==\n4'",
            "==> f <==\n1\n\n==> g <==\n2\n3\n\n==> f <==\n4\n")
     // One that isn't there doesn't stop the other.
-    follow("-qf h f", "see 1; echo 3 >h; echo 4 >>f; see '1\n4'", "1\n4\n", complaints: "tail: h: not found\n")
+    follow("-qf h f", "see 1; echo 3 >h; echo 4 >>f; see '1\n4'", "1\n4\n", complaints: "tail: h: No such file or directory\n")
     // `-f` stays with the file, whatever becomes of its name.
     follow("-f f", "see 1; mv f h; echo 3 >f; echo 4 >>h; see '1\n4'", "1\n4\n")
     begun_anew()
@@ -198,7 +219,7 @@ func begun_anew() {
 
 // `-F` goes with the name.
 func by_name() {
-    follow("-F h", "told; echo 3 >h; see 3; echo 4 >>h; see '3\n4'", "3\n4\n", complaints: "tail: h: not found\n")
+    follow("-F h", "told; echo 3 >h; see 3; echo 4 >>h; see '3\n4'", "3\n4\n", complaints: "tail: h: No such file or directory\n")
     // What was added to the file before it went comes first.
     follow("-F f", "see 1; echo 3 >>f; mv f h; told; echo 45 >f; see '1\n3\n45'",
            "1\n3\n45\n", complaints: "tail: f: gone\n")
@@ -207,5 +228,5 @@ func by_name() {
     follow("-F f", "see 1; echo 3 >h; mv h f; sleep 0.2; echo 4 >>f; see '1\n3\n4'", "1\n3\n4\n",
            complaints: "tail: f: another file now\n")
     // A name that is a link leads to the file.
-    follow("-F h", "told; ln -s f h; see 1; echo 3 >>f; see '1\n3'", "1\n3\n", complaints: "tail: h: not found\n")
+    follow("-F h", "told; ln -s f h; see 1; echo 3 >>f; see '1\n3'", "1\n3\n", complaints: "tail: h: No such file or directory\n")
 }

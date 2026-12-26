@@ -1,5 +1,7 @@
 //! Characters in bytes that should be UTF-8, and blanks.
 
+import std.data.{Data}
+
 /// `count` characters on from `from`, or `end` when there are fewer.
 ///
 /// A byte that begins no character counts as one, with those after it that
@@ -43,4 +45,40 @@ public func find_character(bytes: &[UInt8], from: Int, end: Int, character: &Vec
         if same { return at }
     }
     end
+}
+
+/// What `decode` adds to a byte that belongs to no character.
+public static STRAY: Int = 0x11_0000
+
+/// The character at `at` and how many bytes it has. A byte that begins none, or
+/// one whose others don't come before `end`, is `STRAY` and itself, one long.
+public func decode(bytes: &[UInt8], at: Int, end: Int) -> (Int, Int) {
+    let first = bytes[at] as Int
+    if first < 0x80 { return (first, 1) }
+    let length = if first >= 0xF0 { 4 } else if first >= 0xE0 { 3 } else { 2 }
+    if first < 0xC0 || first > 0xF7 || at + length > end { return (STRAY + first, 1) }
+    var value = first & (0x7F >> length)
+    for i in 1..length {
+        let byte = bytes[at + i]
+        if (byte & 0xC0) != 0x80 { return (STRAY + first, 1) }
+        value = value << 6 | (byte & 0x3F) as Int
+    }
+    // Longer than it has to be, a surrogate, or past the last character.
+    let least = if length == 4 { 0x1_0000 } else if length == 3 { 0x800 } else { 0x80 }
+    if value < least || value > 0x10_FFFF || (value >= 0xD800 && value <= 0xDFFF) { return (STRAY + first, 1) }
+    (value, length)
+}
+
+/// Adds the bytes of `character`, or the byte that `decode` found stray.
+public func push_character(text: &var Data, character: Int) {
+    if character < 0x80 {
+        try! text.push(character as UInt8)
+    } else if character >= STRAY {
+        try! text.push((character - STRAY) as UInt8)
+    } else {
+        let more = if character < 0x800 { 1 } else if character < 0x1_0000 { 2 } else { 3 }
+        let mark = match more { case 1 -> 0xC0, case 2 -> 0xE0, case _ -> 0xF0 }
+        try! text.push((mark | character >> (6 * more)) as UInt8)
+        for i in 1..=more { try! text.push((0x80 | (character >> (6 * (more - i)) & 0x3F)) as UInt8) }
+    }
 }

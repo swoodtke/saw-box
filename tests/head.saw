@@ -86,8 +86,8 @@ func files() {
     check(["-qn1", one, two], "", "a\nc")
     // One that can't be read has no name above it, and doesn't stop the rest.
     check(["-n1", "{one}x", two, one], "", "==> {two} <==\nc\n==> {one} <==\na\n",
-          complaint: "head: {one}x: not found\n", status: 1)
-    check([scratch.as_string()], "", "", complaint: "head: {scratch.as_string()}: is a directory\n", status: 1)
+          complaint: "head: {one}x: No such file or directory\n", status: 1)
+    check([scratch.as_string()], "", "", complaint: "head: {scratch.as_string()}: Is a directory\n", status: 1)
 
     try! File.remove(Path(one))
     try! File.remove(Path(two))

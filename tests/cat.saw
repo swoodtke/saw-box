@@ -1,0 +1,79 @@
+//! `cat`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+
+// Runs `cat` with `args` and `input` as standard input, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("cat", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "cat {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func main() {
+    check([], "a\nb", "a\nb")
+    check(["-u"], "a\0é\n", "a\0é\n")
+    check([], "", "")
+    // Longer than a piece, which is 65,536 bytes, and cut inside a character.
+    let signs = try! "€".repeat(count: 50_000)
+    check([], signs, signs)
+    numbers()
+    marks()
+    files()
+}
+
+func numbers() {
+    check(["-n"], "a\n\nb", "     1\ta\n     2\t\n     3\tb")
+    check(["-b"], "a\n\nb\n", "     1\ta\n\n     2\tb\n")
+    check(["-nb"], "a\n\nb\n", "     1\ta\n\n     2\tb\n")
+    check(["-s"], "\n\n\na\n\n\n\nb\n\nc\n\n", "\na\n\nb\n\nc\n\n")
+    check(["-sn"], "a\n\n\nb\n", "     1\ta\n     2\t\n     3\tb\n")
+    var lines = StringBuilder()
+    for _ in 0..1_000_000 { try! lines.append("\n") }
+    var streams = Streams.memory("cat", input: try! lines.build().to_data())
+    let args: Vector<String> = ["-n"]
+    let _ = run_command(&args[..], &var streams)
+    assert(streams.out.text().ends_with("\n999999\t\n1000000\t\n"), "cat -n: the last lines are wrong")
+}
+
+func marks() {
+    check(["-E"], "a\t\u{1}\n\nb", "a\t\u{1}$\n$\nb")
+    check(["-T"], "a\t\u{1}\n", "a^I\u{1}\n")
+    check(["-v"], "a\t\0\u{1}\u{1F}\u{7F}\r\né\n", "a\t^@^A^_^?^M\nM-CM-)\n")
+    check(["-v"], "\u{80}\u{BF} ~", "M-BM-^@M-BM-? ~")
+    check(["-e"], "\t\u{1}\n", "\t^A$\n")
+    check(["-t"], "\t\u{1}\n", "^I^A\n")
+    check(["-A"], "\t\u{1}\n", "^I^A$\n")
+    check(["-nE"], "a\n", "     1\ta$\n")
+    check(["-sE"], "\n\n\na\n", "$\na$\n")
+}
+
+func files() {
+    let scratch = Path(".build/test-cat")
+    let _ = Directory.create_all(scratch)
+    let one = scratch.join("one").as_string()
+    let two = scratch.join("two").as_string()
+    let _ = try! (try! File.create(Path(one))).write(try! "a\nb".to_data())
+    let _ = try! (try! File.create(Path(two))).write(try! "c\n\n".to_data())
+
+    check([one, "-", two], "x", "a\nbxc\n\n")
+    // One text: the line and its number go on into the next file.
+    check(["-n", one, two, one], "", "     1\ta\n     2\tbc\n     3\t\n     4\ta\n     5\tb")
+    check(["-s", two, "-", one], "\n\n", "c\n\na\nb")
+    // One that can't be read doesn't stop the rest.
+    check([one, "{one}x", two], "", "a\nbc\n\n", complaint: "cat: {one}x: No such file or directory\n", status: 1)
+    check([scratch.as_string()], "", "", complaint: "cat: {scratch.as_string()}: Is a directory\n", status: 1)
+    check(["-x"], "", "", complaint: "cat: unknown option -x\nusage: cat [-AbeEnstTuv] [FILE...]\n", status: 1)
+
+    try! File.remove(Path(one))
+    try! File.remove(Path(two))
+    try! Directory.remove(scratch)
+}

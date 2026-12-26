@@ -101,7 +101,7 @@ func files() {
 
     check(["-b1", one, "-", one], "cd\n", "a\nc\na\n")
     // One that can't be read doesn't stop the rest.
-    check(["-b1", "{one}x", one], "", "a\n", complaint: "cut: {one}x: not found\n", status: 1)
+    check(["-b1", "{one}x", one], "", "a\n", complaint: "cut: {one}x: No such file or directory\n", status: 1)
 
     try! File.remove(Path(one))
     try! Directory.remove(scratch)

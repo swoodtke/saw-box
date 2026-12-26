@@ -1,0 +1,138 @@
+//! `cat`.
+
+import std.data.{Data}
+import input.{reason, title}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+// How wide the number of a line is, at least.
+static COLUMN: Int = 6
+
+// What is done to the bytes on their way.
+struct Shown {
+    numbered: Bool
+    // `-b`: no number for an empty line.
+    only_full: Bool
+    // `-s`: one empty line for several in a row.
+    squeezed: Bool
+    // `-E`, `-T` and `-v`: a `$` at the end of a line, `^I` for a tab, and what
+    // can't be seen as `^X` and `M-X`.
+    ends: Bool
+    tabs: Bool
+    hidden: Bool
+}
+
+// Where the output is. It goes on from one file to the next, as one text.
+struct State {
+    line: Int
+    at_start: Bool
+    // How many empty lines came last.
+    empty: Int
+}
+
+/// `cat [-AbeEnstTuv] [FILE...]`: writes the files one after another. `-e` is
+/// `-vE`, `-t` is `-vT`, and `-A` is `-vET`. `-u` asks for no delay, and there is
+/// none without it: what was read is written before the next read.
+public func run_cat(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var shown = Shown(numbered: false, only_full: false, squeezed: false, ends: false, tabs: false, hidden: false)
+    var plain = true
+    var reader = OptionReader("AbeEnstTuv")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            streams.show_usage("cat [-AbeEnstTuv] [FILE...]")
+            return 1
+        }
+        guard let option = found else { break }
+        let letter = option.letter as UInt8
+        match letter {
+            case 0x62 -> {
+                shown.numbered = true
+                shown.only_full = true
+            },
+            case 0x6E -> { shown.numbered = true },
+            case 0x73 -> { shown.squeezed = true },
+            case 0x75 -> { continue },
+            case _ -> {
+                let lower = letter | 0x20
+                if lower == 0x65 || letter == 0x41 { shown.ends = true }
+                if lower == 0x74 || letter == 0x41 { shown.tabs = true }
+                if letter != 0x45 && letter != 0x54 { shown.hidden = true }
+            }
+        }
+        plain = false
+    }
+    let first = reader.operands()
+    var state = State(line: 0, at_start: true, empty: 0)
+    var status = 0
+    for i in first..args.len().max(first + 1) {
+        let operand = if i < args.len() { args[i] } else { "-" }
+        guard var input = streams.open(operand) else {
+            status = 1
+            continue
+        }
+        while {
+            // The next read may wait.
+            try streams.out.pass_on()
+            let piece = try input.read() catch {
+                streams.complain("{title(operand)}: {reason(error)}")
+                status = 1
+                break
+            }
+            if piece.is_empty() { break }
+            try streams.out.write_bytes(if plain { piece } else { dressed(&piece[..], &shown, &var state) })
+        }
+    }
+    status
+}
+
+// `piece` as it is shown.
+func dressed(piece: &[UInt8], shown: &Shown, state: &var State) -> Data {
+    var text = Data()
+    for i in 0..piece.len() {
+        let byte = piece[i]
+        if state.at_start {
+            if byte == 0x0A {
+                state.empty += 1
+                if shown.squeezed && state.empty > 1 { continue }
+            } else {
+                state.empty = 0
+            }
+            if shown.numbered && not (shown.only_full && byte == 0x0A) {
+                state.line += 1
+                let number = state.line.to_string()
+                for _ in number.len()..COLUMN { try! text.push(0x20) }
+                for digit in number.bytes() { try! text.push(digit) }
+                try! text.push(0x09)
+            }
+        }
+        state.at_start = byte == 0x0A
+        if byte == 0x0A {
+            if shown.ends { try! text.push(0x24) }
+            try! text.push(byte)
+        } else if byte == 0x09 {
+            if shown.tabs { push_caret(&var text, byte) } else { try! text.push(byte) }
+        } else if shown.hidden {
+            push_visible(&var text, byte)
+        } else {
+            try! text.push(byte)
+        }
+    }
+    text
+}
+
+// `^A` for 1, `^?` for 127, and `M-` before what the byte is without its highest
+// bit.
+func push_visible(text: &var Data, byte: UInt8) {
+    let low = byte & 0x7F
+    if byte != low {
+        try! text.push(0x4D)
+        try! text.push(0x2D)
+    }
+    if low < 0x20 || low == 0x7F { push_caret(&var text, low) } else { try! text.push(low) }
+}
+
+func push_caret(text: &var Data, byte: UInt8) {
+    try! text.push(0x5E)
+    try! text.push(byte ^ 0x40)
+}

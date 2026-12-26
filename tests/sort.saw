@@ -202,13 +202,13 @@ func files() {
     check("{one} - {two}", "aa\n", "a\naa\nb\nc\n")
     // Options may come after the files, but not after `--`.
     check("{one} -r {two}", "", "c\nb\na\n")
-    check("{one} -- -r", "", "", complaint: "sort: -r: not found\n", status: 2)
+    check("{one} -- -r", "", "", complaint: "sort: -r: No such file or directory\n", status: 2)
     check("-- {one}", "", "a\nc\n")
     check("{one} {two} -o {one}", "", "")
     check(one, "", "a\nb\nc\n")
     // Nothing is written when a file can't be read.
-    check("{one} {one}x", "", "", complaint: "sort: {one}x: not found\n", status: 2)
-    check("-c {one}x", "", "", complaint: "sort: {one}x: not found\n", status: 2)
+    check("{one} {one}x", "", "", complaint: "sort: {one}x: No such file or directory\n", status: 2)
+    check("-c {one}x", "", "", complaint: "sort: {one}x: No such file or directory\n", status: 2)
     check("-c {two}", "", "")
 
     try! File.remove(Path(one))

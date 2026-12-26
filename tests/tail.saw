@@ -124,13 +124,13 @@ func files() {
     check(["-qn1", one, two], "", "b\nc")
     // One that can't be read has no name above it, and doesn't stop the rest.
     check(["-n1", "{one}x", two, one], "", "==> {two} <==\nc\n==> {one} <==\nb\n",
-          complaint: "tail: {one}x: not found\n", status: 1)
+          complaint: "tail: {one}x: No such file or directory\n", status: 1)
     // Standard input that has ended can't be followed, and nor can a file that
     // isn't there.
     check(["-f", "-n1"], "a\nb\n", "b\n")
     check(["-f", "-n1", "-"], "a\nb\n", "b\n")
     check(["-F", "-n1"], "a\nb\n", "b\n")
-    check(["-f", "{one}x"], "", "", complaint: "tail: {one}x: not found\n", status: 1)
+    check(["-f", "{one}x"], "", "", complaint: "tail: {one}x: No such file or directory\n", status: 1)
     try! File.remove(Path(one))
     try! File.remove(Path(two))
 }

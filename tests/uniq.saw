@@ -75,9 +75,9 @@ func files() {
     check(["-c", "-", two], "x\n", "")
     check([two], "", "      1 x\n")
     // Nothing is made for an input that isn't there.
-    check(["{one}x", "{two}x"], "", "", complaint: "uniq: {one}x: not found\n", status: 1)
+    check(["{one}x", "{two}x"], "", "", complaint: "uniq: {one}x: No such file or directory\n", status: 1)
     assert(not File.exists(Path("{two}x")), "uniq made {two}x")
-    check([one, "{one}x/y"], "", "", complaint: "uniq: {one}x/y: not found\n", status: 1)
+    check([one, "{one}x/y"], "", "", complaint: "uniq: {one}x/y: No such file or directory\n", status: 1)
 
     try! File.remove(Path(one))
     try! File.remove(Path(two))

@@ -20,6 +20,12 @@ blade test
 tools/links.sh DIR      # puts it in DIR, with a link for each command
 ```
 
+## Text
+
+Text is UTF-8, whatever `LANG` says. Its order is that of the characters'
+numbers, and capitals, small letters and the classes of `tr`, such as
+`[:alpha:]`, are those of ASCII: as in POSIX's own locale.
+
 ## What it can't do yet
 
 Each of these waits for something in Saw's standard library:
@@ -32,6 +38,7 @@ Each of these waits for something in Saw's standard library:
   is read to its end before a command begins.
 - `tail -f` looks for more ten times a second, since nothing tells it of a
   change. `tail -F` notices a new file of the same size only when it grows.
+- `cat FILE >>FILE` never ends: that the two are one file can't be told.
 - `test` can't tell a file's mode, owner or kind of device, nor a terminal, nor
   which of two files changed first within a second. It says so, with status 2.
 

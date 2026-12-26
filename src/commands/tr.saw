@@ -1,0 +1,487 @@
+//! `tr`.
+//!
+//! Characters are UTF-8, and the classes, such as `[:alpha:]`, hold ASCII alone.
+//! A byte that belongs to no character stands for itself, and comes after all of
+//! them in order.
+
+import std.data.{Data}
+import arguments.{read_count}
+import characters.{STRAY, decode, push_character}
+import input.{reason}
+import options.{OptionReader}
+import streams.{OutputError, Streams, whole_characters}
+
+static LAST_CHARACTER: Int = 0x10_FFFF
+// The numbers that UTF-8 leaves out.
+static FIRST_SURROGATE: Int = 0xD800
+static LAST_SURROGATE: Int = 0xDFFF
+// How many characters have an answer worked out beforehand.
+static QUICK: Int = 128
+static DELETED: Int = -1
+
+// Characters one after another in an array: `count` from `first` on, or with
+// `same` as many times `first`.
+struct Run {
+    first: Int
+    count: Int
+    same: Bool
+    // Whether it is `[:lower:]` or `[:upper:]`, whether it is another class, and
+    // whether it is `[x*]`, which is as long as it has to be.
+    is_case: Bool
+    is_class: Bool
+    fills: Bool
+}
+
+extension Run {
+    static func of(first: Int, count: Int) -> Run {
+        Run(first: first, count: count, same: false, is_case: false, is_class: false, fills: false)
+    }
+
+    func last(&self) -> Int { if self.same { self.first } else { self.first + self.count - 1 } }
+}
+
+// What one of the operands stands for.
+struct Array: NoCopy {
+    runs: Vector<Run>
+}
+
+extension Array {
+    func len(&self) -> Int {
+        var total = 0
+        for i in 0..self.runs.len() { total = total.saturating_add(self.runs[i].count) }
+        total
+    }
+
+    // The place of `character`, the last one when it has several.
+    func place_of(&self, character: Int) -> Int? {
+        var found: Int? = None
+        var before = 0
+        for i in 0..self.runs.len() {
+            let run = self.runs[i]
+            if run.count > 0 && character >= run.first && character <= run.last() {
+                found = before + (character - run.first)
+            }
+            before = before.saturating_add(run.count)
+        }
+        found
+    }
+
+    // The character at `place`, or the last one when there are not so many.
+    func at(&self, place: Int) -> Int {
+        var left = place
+        var last = 0
+        for i in 0..self.runs.len() {
+            let run = self.runs[i]
+            if left < run.count { return if run.same { run.first } else { run.first + left } }
+            left -= run.count
+            last = run.last()
+        }
+        last
+    }
+
+    // All that is not in this one, in order.
+    func complement(&self) -> Array {
+        var sorted = self.runs.copy()
+        sorted.sort_by_key { run in run.first }
+        var result = Array(runs: [])
+        var next = 0
+        for i in 0..sorted.len() {
+            result.add_all(next, sorted[i].first - 1)
+            next = next.max(sorted[i].last() + 1)
+        }
+        result.add_all(next, STRAY + 0xFF)
+        move result
+    }
+
+    // Leaves out what comes after the first `length` characters.
+    func cut(&var self, length: Int) {
+        var left = length
+        for i in 0..self.runs.len() {
+            self.runs[i].count = self.runs[i].count.min(left)
+            left -= self.runs[i].count
+        }
+    }
+
+    // Adds what there is from `first` to `last`.
+    func add_all(&var self, first: Int, last: Int) {
+        self.add(first, last.min(FIRST_SURROGATE - 1))
+        self.add(first.max(LAST_SURROGATE + 1), last.min(LAST_CHARACTER))
+        self.add(first.max(STRAY + 0x80), last)
+    }
+
+    func add(&var self, first: Int, last: Int) {
+        if first <= last { try! self.runs.push(Run.of(first, last - first + 1)) }
+    }
+}
+
+// One character of an operand, with its escape read.
+struct Unit {
+    character: Int
+    escaped: Bool
+}
+
+// Reads the escapes and characters of `text`.
+func read_units(text: String) -> Vector<Unit> {
+    // Octal escapes give bytes, and several may make one character.
+    var bytes = Data()
+    var escaped: Vector<Bool> = []
+    var at = 0
+    while at < text.len() {
+        var byte = text.byte_at(at) as UInt8
+        at += 1
+        var escape = false
+        if byte == 0x5C && at < text.len() {
+            escape = true
+            byte = text.byte_at(at) as UInt8
+            at += 1
+            if byte >= 0x30 && byte <= 0x37 {
+                var value = byte as Int - 0x30
+                for _ in 0..2 {
+                    if at == text.len() || text.byte_at(at) < 0x30 || text.byte_at(at) > 0x37 { break }
+                    let next = value * 8 + text.byte_at(at) as Int - 0x30
+                    // `\400` is `\40` and a `0`.
+                    if next > 0xFF { break }
+                    value = next
+                    at += 1
+                }
+                byte = value as UInt8
+            } else {
+                byte = match byte {
+                    case 0x61 -> 0x07, case 0x62 -> 0x08, case 0x66 -> 0x0C, case 0x6E -> 0x0A, case 0x72 -> 0x0D,
+                    case 0x74 -> 0x09, case 0x76 -> 0x0B,
+                    case other -> other
+                }
+            }
+        }
+        try! bytes.push(byte)
+        try! escaped.push(escape)
+    }
+    var units: Vector<Unit> = []
+    var i = 0
+    while i < bytes.len() {
+        let (character, length) = decode(&bytes[..], i, bytes.len())
+        try! units.push(Unit(character: character, escaped: escaped[i]))
+        i += length
+    }
+    move units
+}
+
+// Reads an operand. `second` says that it is the second one. An error is what is
+// wrong with it.
+func read_array(text: String, second: Bool) -> Result<Array, String> {
+    let units = read_units(text)
+    var array = Array(runs: [])
+    var at = 0
+    while at < units.len() {
+        if is_plain(&units, at, 0x5B) {
+            if let (run, next) = try read_brackets(&units, at, second) {
+                for i in 0..run.runs.len() { try! array.runs.push(run.runs[i]) }
+                at = next
+                continue
+            }
+        }
+        let first = units[at].character
+        at += 1
+        if is_plain(&units, at, 0x2D) && at + 1 < units.len() {
+            let last = units[at + 1].character
+            if last < first { return "a range ends before it begins" }
+            array.add_all(first, last)
+            at += 2
+        } else {
+            try! array.runs.push(Run.of(first, 1))
+        }
+    }
+    move array
+}
+
+func is_plain(units: &Vector<Unit>, at: Int, character: Int) -> Bool {
+    at < units.len() && units[at].character == character && not units[at].escaped
+}
+
+// Reads `[:class:]`, `[=x=]` or `[x*n]` at `at`, and returns it with where the
+// operand goes on, or `None` when the bracket is only a bracket.
+func read_brackets(units: &Vector<Unit>, at: Int, second: Bool) -> Result<(Array, Int)?, String> {
+    var runs = Array(runs: [])
+    if is_plain(&units, at + 1, 0x3A) || is_plain(&units, at + 1, 0x3D) {
+        let mark = units[at + 1].character
+        // `[=` may have the mark itself between the two.
+        for end in at + 3..units.len() - 1 {
+            if not is_plain(&units, end, mark) || not is_plain(&units, end + 1, 0x5D) { continue }
+            if mark == 0x3D {
+                if end != at + 3 { return "[= =] holds one character" }
+                try! runs.runs.push(Run.of(units[at + 2].character, 1))
+                return (move runs, end + 2)
+            }
+            var name = StringBuilder()
+            for i in at + 2..end {
+                // Every name is ASCII.
+                if units[i].character >= QUICK { return "there is no such class" }
+                try! name.append(Byte(units[i].character as UInt8))
+            }
+            guard let class = class_named(name.build()) else { return "there is no such class" }
+            return (move class, end + 2)
+        }
+        return None
+    }
+    if at + 2 >= units.len() || not is_plain(&units, at + 2, 0x2A) { return None }
+    var digits = StringBuilder()
+    var end = at + 3
+    while end < units.len() && units[end].character >= 0x30 && units[end].character <= 0x39 {
+        try! digits.append(Byte(units[end].character as UInt8))
+        end += 1
+    }
+    if not is_plain(&units, end, 0x5D) { return None }
+    if not second { return "[x*n] is for the second string" }
+    guard let count = repeat_count(digits.build()) else { return "a character is repeated too often" }
+    // More than there are characters is as good as that many.
+    var run = Run.of(units[at + 1].character, count.min(STRAY + 0x100))
+    run.same = true
+    run.fills = count == 0
+    try! runs.runs.push(run)
+    return (move runs, end + 1)
+}
+
+// The number in `[x*n]`: octal when it begins with a 0.
+func repeat_count(digits: String) -> Int? {
+    if digits.is_empty() { return 0 }
+    if not digits.starts_with("0") { return read_count(digits) }
+    var value = 0
+    for digit in digits.bytes() {
+        if digit > 0x37 { return None }
+        guard let next = value.checked_multiply(8) else { return None }
+        value = next + digit as Int - 0x30
+    }
+    value
+}
+
+func class_named(name: String) -> Array? {
+    var array = Array(runs: [])
+    match name {
+        case "alnum" -> {
+            array.add(0x30, 0x39)
+            array.add(0x41, 0x5A)
+            array.add(0x61, 0x7A)
+        },
+        case "alpha" -> {
+            array.add(0x41, 0x5A)
+            array.add(0x61, 0x7A)
+        },
+        case "blank" -> {
+            array.add(0x09, 0x09)
+            array.add(0x20, 0x20)
+        },
+        case "cntrl" -> {
+            array.add(0x00, 0x1F)
+            array.add(0x7F, 0x7F)
+        },
+        case "digit" -> array.add(0x30, 0x39),
+        case "graph" -> array.add(0x21, 0x7E),
+        case "lower" -> array.add(0x61, 0x7A),
+        case "print" -> array.add(0x20, 0x7E),
+        case "punct" -> {
+            array.add(0x21, 0x2F)
+            array.add(0x3A, 0x40)
+            array.add(0x5B, 0x60)
+            array.add(0x7B, 0x7E)
+        },
+        case "space" -> {
+            array.add(0x09, 0x0D)
+            array.add(0x20, 0x20)
+        },
+        case "upper" -> array.add(0x41, 0x5A),
+        case "xdigit" -> {
+            array.add(0x30, 0x39)
+            array.add(0x41, 0x46)
+            array.add(0x61, 0x66)
+        },
+        case _ -> { return None }
+    }
+    let is_case = name == "lower" || name == "upper"
+    for i in 0..array.runs.len() {
+        array.runs[i].is_case = is_case
+        array.runs[i].is_class = not is_case
+    }
+    move array
+}
+
+// Makes the second array fit the first: gives `[x*]` its length, and holds a
+// class in it to standing opposite the other case.
+func fit(second: &var Array, first: &Array) -> Result<Void, String> {
+    let length = first.len()
+    var before = 0
+    for i in 0..second.runs.len() {
+        if second.runs[i].is_class { return "of the classes, the second string takes lower and upper alone" }
+        if second.runs[i].is_case && not has_case_at(&first, before) {
+            return "lower and upper stand for each other only in the same place of both strings"
+        }
+        if second.runs[i].fills {
+            var after = 0
+            for j in i + 1..second.runs.len() { after += second.runs[j].count }
+            second.runs[i].count = (length - before - after).max(0)
+        }
+        before = before.saturating_add(second.runs[i].count)
+    }
+    return
+}
+
+func has_case_at(array: &Array, place: Int) -> Bool {
+    var before = 0
+    for i in 0..array.runs.len() {
+        if before == place && array.runs[i].is_case { return true }
+        before = before.saturating_add(array.runs[i].count)
+    }
+    false
+}
+
+// What `tr` does to a character.
+struct Work: NoCopy {
+    // What is deleted, or what is translated, by its place, to what is in
+    // `second`.
+    first: Array?
+    second: Array?
+    deletes: Bool
+    // What is written once when it comes several times in a row.
+    squeezed: Array?
+    // The answers for the first `QUICK` characters.
+    quick: Vector<Int>
+    quick_squeezed: Vector<Bool>
+}
+
+extension Work {
+    func result_of(&self, character: Int) -> Int {
+        if let first = self.first {
+            guard let place = first.place_of(character) else { return character }
+            if self.deletes { return DELETED }
+            if let second = self.second { return second.at(place) }
+        }
+        character
+    }
+
+    func is_squeezed(&self, character: Int) -> Bool {
+        if let set = self.squeezed { set.place_of(character).is_some() } else { false }
+    }
+
+    // Translates the characters of `bytes`. `last` is the one written before, or
+    // `DELETED` when there was none.
+    func apply(&self, bytes: &[UInt8], last: &var Int) -> Data {
+        var text = Data()
+        var at = 0
+        while at < bytes.len() {
+            var result = bytes[at] as Int
+            if result < QUICK {
+                result = self.quick[result]
+                at += 1
+            } else {
+                let (character, length) = decode(&bytes, at, bytes.len())
+                result = self.result_of(character)
+                at += length
+            }
+            if result == DELETED { continue }
+            if result == last && (if result < QUICK { self.quick_squeezed[result] } else { self.is_squeezed(result) }) { continue }
+            last = result
+            push_character(&var text, result)
+        }
+        text
+    }
+}
+
+/// `tr [-Ccdst] STRING1 [STRING2]`: copies standard input with the characters of
+/// the first string changed to those of the second, or deleted (`-d`), or
+/// written once where they are repeated (`-s`).
+///
+/// When the second string is shorter, its last character stands for the ones
+/// that are missing, or with `-t` the first string is cut to its length.
+public func run_tr(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+    var complement = false
+    var deletes = false
+    var squeezes = false
+    var truncates = false
+    var reader = OptionReader("Ccdst")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return tr_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x64 -> { deletes = true },
+            case 0x73 -> { squeezes = true },
+            case 0x74 -> { truncates = true },
+            case _ -> { complement = true }
+        }
+    }
+    let at = reader.operands()
+    let count = args.len() - at
+    let wanted = if deletes == squeezes { 2 } else { 1 }
+    if count != wanted && not (count == 2 && not deletes) { return tr_usage(&var streams) }
+    let translates = count == 2 && not deletes
+
+    var first = try read_array(args[at], false) catch {
+        streams.complain("{args[at]}: {error}")
+        return 1
+    }
+    if complement { first = first.complement() }
+    var work = Work(first: None, second: None, deletes: deletes, squeezed: None, quick: [],
+                    quick_squeezed: [])
+    if count == 2 {
+        let text = args[at + 1]
+        var second = try read_array(text, true) catch {
+            streams.complain("{text}: {error}")
+            return 1
+        }
+        if translates {
+            try fit(&var second, &first) catch {
+                streams.complain("{text}: {error}")
+                return 1
+            }
+            if second.len() == 0 && not truncates {
+                streams.complain("the second string is empty")
+                return 1
+            }
+            if truncates { first.cut(second.len()) }
+            if squeezes { work.squeezed = Array(runs: second.runs.copy()) }
+            work.second = move second
+        } else {
+            // Here `[x*]` has nothing to be as long as, and means the character.
+            for i in 0..second.runs.len() { if second.runs[i].fills { second.runs[i].count = 1 } }
+            work.squeezed = move second
+        }
+        work.first = move first
+    } else if squeezes {
+        work.squeezed = move first
+    } else {
+        work.first = move first
+    }
+    for character in 0..QUICK {
+        try! work.quick.push(work.result_of(character))
+        try! work.quick_squeezed.push(work.is_squeezed(character))
+    }
+    copy(&work, &var streams)
+}
+
+func tr_usage(streams: &var Streams) -> Int {
+    streams.show_usage("tr [-Cct] [-s] STRING1 STRING2 | tr -s | -d [-Cc] STRING1 | tr -ds [-Cc] STRING1 STRING2")
+    1
+}
+
+func copy(work: &Work, streams: &var Streams) -> Result<Int, OutputError> {
+    guard var input = streams.open("-") else { return 1 }
+    var last = DELETED
+    // A character that a piece cut waits here for the rest of it.
+    var held = Data()
+    while {
+        // The next read may wait.
+        try streams.out.pass_on()
+        let piece = try input.read() catch {
+            streams.complain("standard input: {reason(error)}")
+            return 1
+        }
+        if piece.is_empty() { break }
+        try! held.append(piece)
+        let whole = whole_characters(&held)
+        try streams.out.write_bytes(work.apply(&held[..whole], &var last))
+        held = try! held.slice(whole, held.len())!.detached()
+    }
+    try streams.out.write_bytes(work.apply(&held[..], &var last))
+    0
+}

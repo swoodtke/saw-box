@@ -31,7 +31,7 @@ extension OutputError: Error {
     func format(&self, into: &var StringBuilder) {
         let text = match self {
             case NotText -> "cannot write bytes that are not UTF-8 text",
-            case Full -> "no space left",
+            case Full -> "No space left on device",
             case Failed(reason) -> reason
         }
         try! into.append(text)
@@ -231,7 +231,7 @@ extension Streams {
             }
         }
         if Directory.exists(Path(operand)) {
-            self.complain("{operand}: is a directory")
+            self.complain("{operand}: Is a directory")
             return None
         }
         try Input.open(operand) catch {

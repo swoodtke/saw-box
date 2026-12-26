@@ -40,5 +40,5 @@ func main() {
     let args: Vector<String> = ["9"]
     let status = run_command(&args[..], &var streams)
     assert(status == 1, "seq on a full disk: status {status}")
-    assert(streams.err.text() == "seq: standard output: no space left\n", "seq complained <{streams.err.text()}>")
+    assert(streams.err.text() == "seq: standard output: No space left on device\n", "seq complained <{streams.err.text()}>")
 }

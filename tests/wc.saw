@@ -120,8 +120,8 @@ func files() {
     check(["-L", one, two, "-"], text("ab\n"), "      1 {one}\n      3 {two}\n      2 -\n      3 total\n")
     // One that can't be read doesn't stop the rest.
     check(["-l", "{one}x", one], text(""), "      2 {one}\n      2 total\n",
-          complaint: "wc: {one}x: not found\n", status: 1)
-    check(["-l", scratch.as_string()], text(""), "", complaint: "wc: {scratch.as_string()}: is a directory\n", status: 1)
+          complaint: "wc: {one}x: No such file or directory\n", status: 1)
+    check(["-l", scratch.as_string()], text(""), "", complaint: "wc: {scratch.as_string()}: Is a directory\n", status: 1)
 
     try! File.remove(Path(one))
     try! File.remove(Path(two))

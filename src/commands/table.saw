@@ -1,6 +1,7 @@
 //! Every command there is, by name.
 
 import basics.{run_clear, run_false, run_true, run_yes}
+import cat.{run_cat}
 import cut.{run_cut}
 import echo.{run_echo}
 import head.{run_head}
@@ -12,6 +13,7 @@ import sort.{SORT_FAILED, run_sort}
 import streams.{OutputError, Streams}
 import tail.{run_tail}
 import test.{run_bracket, run_test}
+import tr.{run_tr}
 import uniq.{run_uniq}
 import wc.{run_wc}
 
@@ -20,7 +22,8 @@ public static UNKNOWN_STATUS: Int = 127
 
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
-    ["[", "basename", "clear", "cut", "dirname", "echo", "false", "head", "printf", "seq", "sleep", "sort", "tail", "test", "true",
+    ["[", "basename", "cat", "clear", "cut", "dirname", "echo", "false",
+     "head", "printf", "seq", "sleep", "sort", "tail", "test", "tr", "true",
      "uniq", "wc", "yes"]
 }
 
@@ -49,6 +52,7 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
     match streams.name {
         case "[" -> run_bracket(&args, &var streams),
         case "basename" -> run_basename(&args, &var streams),
+        case "cat" -> run_cat(&args, &var streams),
         case "clear" -> run_clear(&args, &var streams),
         case "cut" -> run_cut(&args, &var streams),
         case "dirname" -> run_dirname(&args, &var streams),
@@ -61,6 +65,7 @@ func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
         case "sort" -> run_sort(&args, &var streams),
         case "tail" -> run_tail(&args, &var streams),
         case "test" -> run_test(&args, &var streams),
+        case "tr" -> run_tr(&args, &var streams),
         case "true" -> run_true(&args, &var streams),
         case "uniq" -> run_uniq(&args, &var streams),
         case "wc" -> run_wc(&args, &var streams),

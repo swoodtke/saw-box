@@ -1,0 +1,198 @@
+//! `tr`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+
+// Runs `tr` with `args` and `input` as standard input, and holds what it
+// writes, on both streams, and its status to what is wanted.
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("tr", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "tr {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func main() {
+    check(["a", "b"], "banana\n", "bbnbnb\n")
+    check(["abc", "xyz"], "aabbcc", "xxyyzz")
+    check(["a-c", "x-z"], "abcd", "xyzd")
+    // The last character of a short second string stands for the rest.
+    check(["abc", "xy"], "abc", "xyy")
+    check(["-t", "abc", "xy"], "abc", "xyc")
+    check(["-t", "abc", ""], "abc", "abc")
+    // It is the string that is cut, and of what is left the last place counts.
+    check(["-t", "aba", "xy"], "aab", "xxy")
+    check(["-t", "a-cb-d", "1-4"], "abcd", "143d")
+    check(["ab", "xyz"], "abz", "xyz")
+    // Of several places the last one counts.
+    check(["aba", "xyz"], "ab", "zy")
+    check(["é世", "e界"], "aé世", "ae界")
+    check(["a", "é"], "aba", "ébé")
+    check(["", "x"], "ab", "ab")
+    // The first and the last character of each length.
+    check(["a-g", "\u{7F}\u{80}\u{7FF}\u{800}\u{FFFF}\u{10000}\u{10FFFF}"], "abcdefg",
+          "\u{7F}\u{80}\u{7FF}\u{800}\u{FFFF}\u{10000}\u{10FFFF}")
+    check(["\u{7F}\u{80}\u{7FF}\u{800}\u{FFFF}\u{10000}\u{10FFFF}", "a-g"],
+          "\u{7F}\u{80}\u{7FF}\u{800}\u{FFFF}\u{10000}\u{10FFFF}", "abcdefg")
+    check(["--", "-", "+"], "a-b", "a+b")
+    deleting()
+    squeezing()
+    complements()
+    strings()
+    classes()
+    pieces()
+    mistakes()
+}
+
+func deleting() {
+    check(["-d", "a"], "banana", "bnn")
+    check(["-d", "a-m"], "banana", "nn")
+    check(["-d", "é"], "aéb", "ab")
+    check(["-ds", "a", "n"], "bannaana", "bn")
+    check(["-ds", "a", "b"], "abbaabnn", "bnn")
+}
+
+func squeezing() {
+    check(["-s", "a"], "aaabbbaa", "abbba")
+    check(["-s", "é"], "éééa", "éa")
+    check(["-s", "a", "b"], "aabbab", "b")
+    check(["-s", "ab", "xy"], "aabbccx", "xyccx")
+    check(["-s", "a", "x"], "bbaa", "bbx")
+    // `[x*]` that has nothing to fill holds no character.
+    check(["-s", "ab", "yz[x*]"], "xxaab", "xxyz")
+}
+
+func complements() {
+    check(["-cd", "a-c"], "aXbYc\n", "abc")
+    check(["-cd", "a-cb"], "abcd", "abc")
+    check(["-Cd", "a-c"], "aé世b", "ab")
+    check(["-c", "a-c", "."], "aXbé\n", "a.b..")
+    check(["-cs", "a-c", "."], "aXYbé\n", "a.b.")
+    check(["-cs", "a"], "aabbccaa", "aabcaa")
+    // In order: NUL is the first that is not in the string, and `!` the 34th.
+    check(["-c", "a", "xy"], "\0\u{1}\u{2}a", "xyya")
+    check(["-c", "\\0-\\37a", " -z"], " !\"a", " !\"a")
+    check(["-c", "b\\0-a", "123"], "abcde", "ab123")
+    check(["-ct", "\\0-a", "12"], "abcd", "a12d")
+    // The numbers that UTF-8 leaves out have no place.
+    check(["-c", "\\0-\u{D7FE}", "123"], "\u{D7FF}\u{E000}\u{E001}\u{E002}", "1233")
+    check(["-c", "\\0-\u{10FFFE}", "12"], "\u{10FFFE}\u{10FFFF}", "\u{10FFFE}1")
+}
+
+func strings() {
+    check(["\\n\\t", "  "], "a\nb\tc", "a b c")
+    check(["abcdefg", "\\a\\b\\f\\r\\v\\\\\\q"], "abcdefg", "\u{7}\u{8}\u{C}\r\u{B}\\q")
+    check(["\\141\\60", "x\\0"], "a0b", "x\0b")
+    check(["\\1411", "xy"], "a1", "xy")
+    check(["\\0011", "xy"], "\u{1}1", "xy")
+    check(["\\8", "x"], "8\\", "x\\")
+    check(["\\", "/"], "a\\b", "a/b")
+    // Three digits at most, and no more than a byte: `\400` is `\40` and `0`.
+    check(["\\400", "xy"], " 04", "xy4")
+    // Bytes that make a character are that character.
+    check(["\\303\\251", "e"], "é", "e")
+    check(["a", "\\303\\251"], "a", "é")
+    // A `-` at either end, or after an escape, is no range.
+    check(["--", "-a", "xy"], "-a", "xy")
+    check(["a-", "xy"], "a-b", "xyb")
+    check(["a\\-c", "xyz"], "a-bc", "xybz")
+    check(["a-a", "x"], "ab", "xb")
+    check(["a-c-e", "12345"], "abc-e", "12345")
+    check(["\\060-\\062", "a-c"], "0123", "abc3")
+    check(["à-é", "."], "aàçéê", "a...ê")
+    // Repeats.
+    check(["abcd", "x[y*2]z"], "abcd", "xyyz")
+    check(["abcd", "x[y*]z"], "abcd", "xyyz")
+    check(["abcd", "x[y*0]z"], "abcd", "xyyz")
+    check(["a-j", "[x*010]yz"], "abcdefghij", "xxxxxxxxyz")
+    check(["a-l", "[x*10]yz"], "abcdefghijkl", "xxxxxxxxxxyz")
+    check(["ab", "[x*][y*]"], "ab", "xx")
+    check(["ab", "yz[x*]"], "ab", "yz")
+    check(["-ds", "a", "[b*]"], "abb", "b")
+    check(["-ds", "a", "[b*3]"], "abb", "b")
+    let most = "9223372036854775807"
+    check(["ab", "[x*{most}]y"], "ab", "xx")
+    check(["ab", "[x*][y*{most}][z*{most}]"], "ab", "yy")
+    check(["ab", "[y*{most}][x*][z*{most}]"], "ab", "yy")
+    check(["-ds", "a", "[x*{most}]b-d"], "axxbbe", "xbe")
+    check(["ab", "[*"], "ab", "[*")
+    check(["abcd", "[x*y"], "abcd", "[x*y")
+    check(["abcde", "[x*2y"], "abcde", "[x*2y")
+    // Brackets that are only brackets.
+    check(["[a-c]", "[A-C]"], "[abc]", "[ABC]")
+    check(["[a]", "123"], "[a]", "123")
+    check(["\\[:digit:]", "x"], "1d:", "1xx")
+    check(["[:a", "123"], "[:a", "123")
+    check(["[=a", "123"], "[=a", "123")
+    check(["[", "x"], "[", "x")
+    check(["[==]", "1234"], "[=]", "134")
+    check(["[=a=b", "12345"], "[=ab", "1435")
+}
+
+func classes() {
+    check(["[:lower:]", "[:upper:]"], "aBz\n", "ABZ\n")
+    check(["[:upper:]", "[:lower:]"], "aBZ\n", "abz\n")
+    check(["x[:lower:]", "y[:upper:]"], "xay", "XAY")
+    check(["[:lower:]1", "[:upper:]2"], "a1", "A2")
+    check(["-s", "[:upper:]", "[:lower:]"], "AAbbC1", "abc1")
+    check(["[=a=]b", "xy"], "ab", "xy")
+    check(["[===]", "x"], "a=", "ax")
+    check(["[=]=]", "x"], "a]", "ax")
+    // Each class, by what `-cd` leaves of all that is ASCII.
+    var ascii = StringBuilder()
+    for i in 0..128 { try! ascii.append(Byte(i as UInt8)) }
+    let all = "{ascii.build()}é"
+    let digits = "0123456789"
+    let capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let small = "abcdefghijklmnopqrstuvwxyz"
+    let marks = ["!\"#$%&'()*+,-./", ":;<=>?@", "[\\]^_`", "\{|}~"]
+    check(["-cd", "[:alnum:]"], all, "{digits}{capitals}{small}")
+    check(["-cd", "[:alpha:]"], all, "{capitals}{small}")
+    check(["-cd", "[:blank:]"], all, "\t ")
+    check(["-cd", "[:digit:]"], all, digits)
+    check(["-cd", "[:lower:]"], all, small)
+    check(["-cd", "[:upper:]"], all, capitals)
+    check(["-cd", "[:punct:]"], all, "{marks[0]}{marks[1]}{marks[2]}{marks[3]}")
+    check(["-cd", "[:graph:]"], all, "{marks[0]}{digits}{marks[1]}{capitals}{marks[2]}{small}{marks[3]}")
+    check(["-cd", "[:print:]"], all, " {marks[0]}{digits}{marks[1]}{capitals}{marks[2]}{small}{marks[3]}")
+    check(["-cd", "[:space:]"], all, "\t\n\u{B}\u{C}\r ")
+    check(["-cd", "[:xdigit:]"], all, "{digits}ABCDEFabcdef")
+    check(["-d", "[:cntrl:]"], all, " {marks[0]}{digits}{marks[1]}{capitals}{marks[2]}{small}{marks[3]}é")
+}
+
+// Input comes in pieces of 65,536 bytes.
+func pieces() {
+    let signs = try! "€".repeat(count: 50_000)
+    check(["€", "e"], "{signs}\n", "{try! "e".repeat(count: 50_000)}\n")
+    check(["€", "e"], "x{signs}", "x{try! "e".repeat(count: 50_000)}")
+    check(["-s", "€"], "xy{signs}", "xy€")
+}
+
+func mistakes() {
+    let usage = "usage: tr [-Cct] [-s] STRING1 STRING2 | tr -s | -d [-Cc] STRING1 | tr -ds [-Cc] STRING1 STRING2\n"
+    check([], "", "", complaint: usage, status: 1)
+    check(["a"], "", "", complaint: usage, status: 1)
+    check(["-d", "a", "b"], "", "", complaint: usage, status: 1)
+    check(["-ds", "a"], "", "", complaint: usage, status: 1)
+    check(["a", "b", "c"], "", "", complaint: usage, status: 1)
+    check(["-s", "a", "b", "c"], "", "", complaint: usage, status: 1)
+    check(["-x"], "", "", complaint: "tr: unknown option -x\n{usage}", status: 1)
+    check(["a", ""], "", "", complaint: "tr: the second string is empty\n", status: 1)
+    check(["c-a", "x"], "", "", complaint: "tr: c-a: a range ends before it begins\n", status: 1)
+    check(["[:x:]", "x"], "", "", complaint: "tr: [:x:]: there is no such class\n", status: 1)
+    check(["[:é:]", "x"], "", "", complaint: "tr: [:é:]: there is no such class\n", status: 1)
+    check(["[:alphaé:]", "x"], "", "", complaint: "tr: [:alphaé:]: there is no such class\n", status: 1)
+    check(["[=ab=]", "x"], "", "", complaint: "tr: [=ab=]: [= =] holds one character\n", status: 1)
+    check(["[a*2]", "x"], "", "", complaint: "tr: [a*2]: [x*n] is for the second string\n", status: 1)
+    check(["a", "[a*9223372036854775808]"], "", "",
+          complaint: "tr: [a*9223372036854775808]: a character is repeated too often\n", status: 1)
+    check(["a", "[a*08]"], "", "", complaint: "tr: [a*08]: a character is repeated too often\n", status: 1)
+    check(["a", "[:digit:]"], "", "",
+          complaint: "tr: [:digit:]: of the classes, the second string takes lower and upper alone\n", status: 1)
+    let place = "lower and upper stand for each other only in the same place of both strings\n"
+    check(["a-z", "[:upper:]"], "", "", complaint: "tr: [:upper:]: {place}", status: 1)
+    check(["[:lower:]", "a[:upper:]"], "", "", complaint: "tr: a[:upper:]: {place}", status: 1)
+}

@@ -41,5 +41,5 @@ func yes_until_full(args: Vector<String>, want: String) {
     let status = run_command(&args[..], &var streams)
     assert(status == 1, "yes on a full disk: status {status}")
     assert(streams.out.text().starts_with(want), "yes wrote <{streams.out.text()}>, not <{want}>")
-    assert(streams.err.text() == "yes: standard output: no space left\n", "yes complained <{streams.err.text()}>")
+    assert(streams.err.text() == "yes: standard output: No space left on device\n", "yes complained <{streams.err.text()}>")
 }
