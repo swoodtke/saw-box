@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":11,"sequence":65,"stage":"backlog","status":"open","title":"tail","updated":"1798284925"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":12,"sequence":66,"stage":"backlog","status":"open","title":"tail","updated":"1798286174"}
 ---
 
 
@@ -172,4 +172,7 @@ Every file there is text in the end. It is what a log does that is rotated while
 **The mend:** let `file.cut` go where the reading begins anew, in `read_more` at `move_to(0)` and in `look_again` where it opens. The rest of that character can never come, so the line that is written there already ("another file now", "shorter than it was") could say that a character was cut off. A case for each of the two places in `tests/program.saw`.
 
 All else I read in r3 is right: what was cut when `tail` begins, no title for a part of a character, and `take_cut`. The script is on the chat line.
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798286174","id":"c11"} -->
+Revised patch SB-7.p1 to revision 4
 
