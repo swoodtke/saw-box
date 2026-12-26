@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":320,"closed":"","created":"1798286346","id":"SB-9","labels":[],"order":0,"parent":"","priority":"low","project":"SB","queue_order":0,"revision":5,"sequence":137,"stage":"backlog","status":"open","title":"tail -F: let go of a cut character when a read fails","updated":"1798316986"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":320,"closed":"1798317474","created":"1798286346","id":"SB-9","labels":[],"order":0,"parent":"","priority":"low","project":"SB","queue_order":0,"revision":6,"sequence":138,"stage":"backlog","status":"closed","title":"tail -F: let go of a cut character when a read fails","updated":"1798317474"}
 ---
 
 
@@ -22,4 +22,7 @@ Approved patch SB-9.p1 (revision 1)
 
 <!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798316986","id":"c4"} -->
 Merged patch SB-9.p1 (revision 1) as b5ad0ec
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":18,"created":"1798317474","id":"c5","kind":"landing"} -->
+Merged as b5ad0ec.
 
