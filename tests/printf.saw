@@ -56,6 +56,12 @@ func strings() {
     check("printf", ["%b%s", "a\\cb", "c"], "a")
     check("printf", ["%b", "\\xg"], "", complaint: "printf: \\xg: \\x has no digits after it\n", status: 1)
     check("printf", ["%s", "é"], "é")
+    // A letter of two, three or four bytes on either side of a conversion.
+    check("printf", ["é%d", "1"], "é1")
+    check("printf", ["é€😀 %s €%5d|%%😀\\n", "é", "7"], "é€😀 é €    7|%😀\n")
+    check("printf", ["é%é", "1"], "é", complaint: "printf: %é: unknown conversion\n", status: 1)
+    check("printf", ["€%5😀z", "1"], "€", complaint: "printf: %5😀: unknown conversion\n", status: 1)
+    check("printf", ["é%€"], "é", complaint: "printf: %€: unknown conversion\n", status: 1)
 }
 
 func integers() {

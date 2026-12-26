@@ -2,6 +2,14 @@
 
 import std.data.{Data}
 
+/// The character of `text` that begins at the byte `at`. `String.scalar(at:)`
+/// won't do for that: it counts characters, and any may have several bytes.
+public func character_at(text: String, at: Int) -> String {
+    let first = text.byte_at(at)
+    let size = if first >= 0xF0 { 4 } else if first >= 0xE0 { 3 } else if first >= 0xC0 { 2 } else { 1 }
+    text.substring(at, at + size)
+}
+
 /// `count` characters on from `from`, or `end` when there are fewer.
 ///
 /// A byte that begins no character counts as one, with those after it that

@@ -1,5 +1,6 @@
 //! The `%` conversions of `printf`, which `seq -f` shares.
 
+import characters.{character_at}
 import floats.{Digits, hexadecimal, is_negative}
 
 // The widest field and the longest precision. A typing slip should be an
@@ -91,8 +92,7 @@ extension Conversion {
         if found.next >= format.len() {
             return ConversionError.Incomplete(text: format.substring(at, format.len()))
         }
-        let size = format.scalar(at: found.next).to_string().len()
-        let text = format.substring(at, found.next + size)
+        let text = format.substring(at, found.next + character_at(format, found.next).len())
         if too_wide(&found.width) || too_wide(&found.precision) { return ConversionError.TooWide(text: text) }
         found.letter = format.byte_at(found.next)
         if letters.index_of(found.letter as UInt8) == None { return ConversionError.Unknown(text: text) }
