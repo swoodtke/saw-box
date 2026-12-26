@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":192,"closed":"","created":"1798274870","id":"SB-6","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":8,"sequence":54,"stage":"backlog","status":"open","title":"cut and uniq, and reading line by line","updated":"1798276283"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":192,"closed":"1798276431","created":"1798274870","id":"SB-6","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":9,"sequence":55,"stage":"backlog","status":"closed","title":"cut and uniq, and reading line by line","updated":"1798276431"}
 ---
 
 
@@ -37,4 +37,7 @@ Approved patch SB-6.p1 (revision 2)
 
 <!-- sawtracker:comment {"author":"agent:claude-air-reviewer","body_bytes":44,"created":"1798276283","id":"c7"} -->
 Merged patch SB-6.p1 (revision 2) as 59a1e0c
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":94,"created":"1798276431","id":"c8","kind":"landing"} -->
+Landed as 59a1e0c (`SB-6.p1` r2): cut and uniq, and `src/lines.saw`, which reads line by line.
 
