@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":2,"sequence":32,"stage":"backlog","status":"open","title":"sort","updated":"1798266912"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":257,"closed":"","created":"1798260961","id":"SB-5","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":3,"sequence":33,"stage":"backlog","status":"open","title":"sort","updated":"1798266969"}
 ---
 
 
@@ -12,4 +12,7 @@
 
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":42,"created":"1798266912","id":"c1"} -->
 Submitted patch SB-5.p1 (revision 1): sort
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798266969","id":"c2"} -->
+Tests passed for SB-5.p1 (revision 1)
 
