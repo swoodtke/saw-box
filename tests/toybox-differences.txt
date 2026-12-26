@@ -19,16 +19,4 @@ test -k	`std` does not give a file's mode.
 test -x 100	`std` does not give a file's mode.
 test -w 200	`std` does not give a file's mode.
 test -r 400	`std` does not give a file's mode.
-wc -L	`-L`, the width of the longest line, isn't there yet.
-wc -L 2	`-L`, the width of the longest line, isn't there yet.
-wc -L 3	`-L`, the width of the longest line, isn't there yet.
-wc -L 4	`-L`, the width of the longest line, isn't there yet.
-wc -L 5	`-L`, the width of the longest line, isn't there yet.
-wc -L 6	`-L`, the width of the longest line, isn't there yet.
-wc -L 7	`-L`, the width of the longest line, isn't there yet.
-wc -L 8	`-L`, the width of the longest line, isn't there yet.
-wc -L 9	`-L`, the width of the longest line, isn't there yet.
-wc -L 10	`-L`, the width of the longest line, isn't there yet.
-wc -Lm incoherence	`-L`, the width of the longest line, isn't there yet.
-wc -cmlLw wide	`-L`, the width of the longest line, isn't there yet.
 head file	It gives an option after an operand, which POSIX makes an operand.

@@ -1,0 +1,43 @@
+//! How wide characters are.
+
+import sawbox.width.{width_of}
+
+func check(first: Int, last: Int, want: Int) {
+    for character in first..=last {
+        assert(width_of(character) == want, "{character}: {width_of(character)} columns, not {want}")
+    }
+}
+
+func main() {
+    check(0x00, 0x1F, 0)
+    check(0x20, 0x7E, 1)
+    check(0x7F, 0x9F, 0)
+    // The soft hyphen shows, though it is of a hidden category.
+    check(0xA0, 0x2FF, 1)
+    check(0x300, 0x36F, 0)
+    check(0x370, 0x482, 1)
+    // The number signs over Arabic digits show.
+    check(0x600, 0x605, 1)
+    check(0x10FF, 0x10FF, 1)
+    check(0x1100, 0x115F, 2)
+    check(0x1160, 0x11FF, 0)
+    check(0x1200, 0x1200, 1)
+    check(0x200B, 0x200F, 0)
+    check(0x2028, 0x2029, 0)
+    check(0x20AC, 0x20AC, 1)
+    // Hidden comes before wide: the marks under Japanese and Chinese text.
+    check(0x3000, 0x3029, 2)
+    check(0x302A, 0x302D, 0)
+    check(0x4E00, 0x9FFF, 2)
+    check(0xAC00, 0xD7A3, 2)
+    check(0xFE00, 0xFE0F, 0)
+    check(0xFF01, 0xFF60, 2)
+    check(0xFF61, 0xFFDC, 1)
+    check(0x1_F600, 0x1_F64F, 2)
+    check(0x2_0000, 0x2_FFFD, 2)
+    // The last range of each table, and what follows it.
+    check(0x3_0000, 0x3_FFFD, 2)
+    check(0x3_FFFE, 0xE_0000, 1)
+    check(0xE_0100, 0xE_01EF, 0)
+    check(0xE_01F0, 0x10_FFFF, 1)
+}

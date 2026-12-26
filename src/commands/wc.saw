@@ -3,9 +3,12 @@
 import input.{reason, title}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
+import width.{width_of}
 
 // How wide a number is when others stand beside it.
 static COLUMN: Int = 7
+// How far apart a terminal's tab stops are.
+static TAB: Int = 8
 
 // Which of the counts to show.
 struct Shown {
@@ -13,6 +16,7 @@ struct Shown {
     words: Bool
     characters: Bool
     bytes: Bool
+    widest: Bool
 }
 
 // The counts of one file, or of all of them.
@@ -21,16 +25,19 @@ struct Counts {
     words: Int
     characters: Int
     bytes: Int
+    // The columns of the longest line.
+    widest: Int
 }
 
 extension Counts {
-    static func none() -> Counts { Counts(lines: 0, words: 0, characters: 0, bytes: 0) }
+    static func none() -> Counts { Counts(lines: 0, words: 0, characters: 0, bytes: 0, widest: 0) }
 
     func add(&var self, other: Counts) {
         self.lines += other.lines
         self.words += other.words
         self.characters += other.characters
         self.bytes += other.bytes
+        self.widest = self.widest.max(other.widest)
     }
 }
 
@@ -47,11 +54,15 @@ struct Counter {
     missing: Int
     least: UInt8
     most: UInt8
+    // Whether to measure lines, and the column the last one has come to.
+    measuring: Bool
+    column: Int
 }
 
 extension Counter {
-    init() -> Counter {
-        Counter(counts: Counts.none(), in_word: false, value: 0, missing: 0, least: 0x80, most: 0xBF)
+    init(measuring: Bool) -> Counter {
+        Counter(counts: Counts.none(), in_word: false, value: 0, missing: 0, least: 0x80, most: 0xBF,
+                measuring: measuring, column: 0)
     }
 
     func take(&var self, piece: &[UInt8]) {
@@ -61,6 +72,7 @@ extension Counter {
             if byte < 0x80 {
                 if self.missing > 0 { self.break_off() }
                 self.counts.characters += 1
+                if self.measuring { self.advance(byte as Int) }
                 if byte == 0x0A { self.counts.lines += 1 }
                 if byte == 0x20 || (byte >= 0x09 && byte <= 0x0D) { self.in_word = false } else { self.enter_word() }
             } else {
@@ -79,6 +91,7 @@ extension Counter {
                 self.most = 0xBF
                 if self.missing > 0 { return }
                 self.counts.characters += 1
+                if self.measuring { self.advance(self.value) }
                 if is_space(self.value) { self.in_word = false } else { self.enter_word() }
                 return
             }
@@ -99,6 +112,23 @@ extension Counter {
         } else {
             self.enter_word()
         }
+    }
+
+    // Moves the column past `character`, as a terminal's cursor. What goes back
+    // to the left begins another line, but for a backspace, which stays.
+    func advance(&var self, character: Int) {
+        if character == 0x0A || character == 0x0C || character == 0x0D {
+            self.end_line()
+        } else if character == 0x09 {
+            self.column += TAB - self.column % TAB
+        } else {
+            self.column += width_of(character)
+        }
+    }
+
+    func end_line(&var self) {
+        self.counts.widest = self.counts.widest.max(self.column)
+        self.column = 0
     }
 
     func begin(&var self, bits: UInt8, missing: Int) {
@@ -123,6 +153,7 @@ extension Counter {
 
     func finish(&var self) -> Counts {
         if self.missing > 0 { self.break_off() }
+        self.end_line()
         self.counts
     }
 }
@@ -138,39 +169,41 @@ func is_space(character: Int) -> Bool {
     }
 }
 
-/// `wc [-clmw] [FILE...]`: counts lines, words and bytes, or characters.
+/// `wc [-cLlmw] [FILE...]`: counts lines, words and bytes, or characters. `-L`
+/// gives the columns of the longest line.
 public func run_wc(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
-    var shown = Shown(lines: false, words: false, characters: false, bytes: false)
+    var shown = Shown(lines: false, words: false, characters: false, bytes: false, widest: false)
     var chosen = 0
-    var reader = OptionReader("clmw")
+    var reader = OptionReader("cLlmw")
     while {
         let found = try reader.next(&args) catch {
             streams.complain("{error}")
-            streams.show_usage("wc [-clmw] [FILE...]")
+            streams.show_usage("wc [-cLlmw] [FILE...]")
             return 1
         }
         guard let option = found else { break }
         match option.letter as UInt8 {
             case 0x63 -> { shown.bytes = true },
+            case 0x4C -> { shown.widest = true },
             case 0x6C -> { shown.lines = true },
             case 0x6D -> { shown.characters = true },
             case _ -> { shown.words = true }
         }
         chosen += 1
     }
-    if chosen == 0 { shown = Shown(lines: true, words: true, characters: false, bytes: true) }
+    if chosen == 0 { shown = Shown(lines: true, words: true, characters: false, bytes: true, widest: false) }
 
     let first = reader.operands()
     let files = args.len() - first
     var status = 0
     var total = Counts.none()
     if files == 0 {
-        guard let counts = count("-", &var streams) else { return 1 }
+        guard let counts = count("-", shown.widest, &var streams) else { return 1 }
         try write_counts(&counts, &shown, "", false, &var streams)
         return 0
     }
     for i in first..args.len() {
-        guard let counts = count(args[i], &var streams) else {
+        guard let counts = count(args[i], shown.widest, &var streams) else {
             status = 1
             continue
         }
@@ -182,9 +215,9 @@ public func run_wc(args: &[String], streams: &var Streams) -> Result<Int, Output
 }
 
 // The counts of one file, or `None` after a complaint.
-func count(operand: String, streams: &var Streams) -> Counts? {
+func count(operand: String, measuring: Bool, streams: &var Streams) -> Counts? {
     guard var input = streams.open(operand) else { return None }
-    var counter = Counter()
+    var counter = Counter(measuring: measuring)
     while {
         let piece = try input.read() catch {
             streams.complain("{title(operand)}: {reason(error)}")
@@ -205,6 +238,7 @@ func write_counts(counts: &Counts, shown: &Shown, name: String, aligned: Bool,
     if shown.words { try! numbers.push(counts.words) }
     if shown.characters { try! numbers.push(counts.characters) }
     if shown.bytes { try! numbers.push(counts.bytes) }
+    if shown.widest { try! numbers.push(counts.widest) }
     let width = if aligned || numbers.len() > 1 { COLUMN } else { 0 }
     for i in 0..numbers.len() {
         if i > 0 { try streams.out.write(" ") }

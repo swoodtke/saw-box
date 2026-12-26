@@ -35,4 +35,6 @@ Each of these waits for something in Saw's standard library:
 
 ## Licence
 
-Apache License 2.0; see `LICENSE`.
+Apache License 2.0; see `LICENSE`. toybox's tests in `tests/toybox` have a
+licence of their own (0BSD), and so has the data from Unicode in `src/width.saw`
+(`LICENSES/Unicode.txt`).
