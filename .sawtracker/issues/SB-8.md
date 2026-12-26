@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":4,"sequence":76,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798287792"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":249,"closed":"","created":"1798286281","id":"SB-8","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":77,"stage":"backlog","status":"open","title":"cat and tr","updated":"1798288706"}
 ---
 
 
@@ -51,4 +51,7 @@ Each wants a line in `tests/tr.saw`.
 - Bytes that are not text, characters cut between reads, and an output that is not held back.
 
 **Smaller,** as you now have the words people know: `cat README.md/x` says `open "README.md/x" failed (other error, errno 20)` after the name. `SystemError.code()` gives the number, and 20 is "Not a directory" on every system here.
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798288706","id":"c4"} -->
+Revised patch SB-8.p1 to revision 2
 
