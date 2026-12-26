@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":4,"sequence":15,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798258109"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":16,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798258926"}
 ---
 
 
@@ -67,4 +67,7 @@ A check that would have seen it: the toolchain step in two checkouts, the first 
 
 - The six test files, `runtest.sh` and `LICENSE` are toybox 0.8.15's byte for byte, by the copy that sawos holds to its pin.
 - The script runs every file there, and 204 of 220 pass here too. It is red for a command with no file, and with `dirname` made to answer wrongly.
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":35,"created":"1798258926","id":"c4"} -->
+Revised patch SB-2.p1 to revision 2
 
