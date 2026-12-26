@@ -10,9 +10,6 @@ import paths.{base_name}
 import prompts.{Prompter}
 import streams.{OutputError, Streams}
 
-// The system's number for a move to another file system, the same everywhere.
-static OTHER_FILE_SYSTEM: Int = 18
-
 /// `mv [-finv] SOURCE TARGET` and `mv [-finv] SOURCE... DIR`: gives files another
 /// name, or puts them into a directory. What is there already is replaced, with
 /// `-i` after a question and with `-n` not at all.
@@ -75,7 +72,7 @@ public func run_mv(args: &[String], streams: &var Streams) -> Result<Int, Output
             if spares || not prompter.agrees("replace '{place}'?", &var streams) { continue }
         }
         try File.rename(Path(source), Path(place)) catch {
-            let problem = if error.code() == OTHER_FILE_SYSTEM {
+            let problem = if error.kind() == SystemErrorKind.DifferentFileSystem {
                 "to another file system: not supported"
             } else if error.kind() == SystemErrorKind.InvalidArgument {
                 "it can't be moved into itself"
