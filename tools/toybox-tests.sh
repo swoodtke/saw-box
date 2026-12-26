@@ -3,20 +3,17 @@
 #
 #     tools/toybox-tests.sh [COMMAND...]
 #
-# The tests are read from the sawos repository beside this one, or from the
-# toybox tree that TOYBOX names. A test that `tests/toybox-differences.txt` lists
-# is expected to fail; any other failure, or a listed test that passes, makes
-# this script fail.
+# The tests are in `tests/toybox/`, one file for a command, and all of them run
+# when none is named. A test that `tests/toybox-differences.txt` lists is expected
+# to fail; any other failure, or a listed test that passes, makes this script
+# fail.
 set -o pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-toybox=${TOYBOX:-$root/../sawos/posix/toybox/upstream}
+toybox=$root/tests/toybox
 known=$root/tests/toybox-differences.txt
-[ -f "$toybox/scripts/runtest.sh" ] || {
-    echo "tools/toybox-tests.sh: no toybox tests in $toybox" >&2
-    exit 1
-}
-toybox=$(cd "$toybox" && pwd)
-[ $# -gt 0 ] || set -- basename dirname echo printf seq test
+if [ $# = 0 ]; then
+    for file in "$toybox"/*.test; do set -- "$@" "$(basename "$file" .test)"; done
+fi
 
 work=$(mktemp -d)
 trap 'chmod -R u+rwx "$work"; rm -rf "$work"' EXIT
@@ -24,21 +21,21 @@ trap 'chmod -R u+rwx "$work"; rm -rf "$work"' EXIT
 # macOS's bash can't read the last function, `txpect`, which holds a
 # conversation with a program. A test that calls it needs a newer bash.
 if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
-    cp "$toybox/scripts/runtest.sh" "$work/runtest.sh"
+    cp "$toybox/runtest.sh" "$work/runtest.sh"
 else
-    sed '/^txpect()/,$d' "$toybox/scripts/runtest.sh" >"$work/runtest.sh"
+    sed '/^txpect()/,$d' "$toybox/runtest.sh" >"$work/runtest.sh"
 fi
 
 run() {
     mkdir -p "$work/$1/testdir"
     cd "$work/$1/testdir" || exit 1
-    export PATH="$work/bin:$PATH" TESTDIR="$work/$1" LC_COLLATE=C FILES="$toybox/tests/files"
+    export PATH="$work/bin:$PATH" TESTDIR="$work/$1" LC_COLLATE=C
     export VERBOSE="all quiet" SHOWPASS=PASS SHOWFAIL=FAIL SHOWSKIP=SKIP
     # Says that this is not toybox, whose own extensions are then skipped.
     export TEST_HOST=1
     CMDNAME=$1 C="$work/bin/$1"
     . "$work/runtest.sh"
-    . "$toybox/tests/$1.test"
+    . "$toybox/$1.test"
 }
 
 status=0

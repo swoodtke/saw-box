@@ -28,7 +28,7 @@ if [ "$(git -C .toolchain rev-parse HEAD)" != "$sha" ] ||
 fi
 
 . tools/env.sh
-make -C .toolchain blade
+make -C "$SAWLANG_ROOT" blade
 found=$("$SAWC" --version)
 [ "$found" = "sawc $version" ] ||
     fail "the compiler says \`$found\`, and sawlang.pin says $version"

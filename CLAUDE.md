@@ -68,9 +68,11 @@ Never declare C functions to get round `std`: such a program won't run on sawos.
 - Add the options that people's fingers know, such as `ls -h` and `grep -r`.
   Refuse the rest with an error. Never accept an option and ignore it.
 - Never read the source of GNU's or busybox's commands: both are under the GPL.
-- toybox's tests are 0BSD and may be used: `posix/toybox/upstream/tests/` in the
-  sawos repository. Where one disagrees with POSIX, POSIX wins, and the
-  difference is written down with its reason.
+- toybox's tests are 0BSD and may be used. `tests/toybox/` holds the files of the
+  commands there are, unchanged; a new command brings its own from
+  `posix/toybox/upstream/tests/` in the sawos repository. Where one
+  disagrees with POSIX, POSIX wins, and the difference is written down with its
+  reason.
 
 ## Tests
 
@@ -82,9 +84,8 @@ Never declare C functions to get round `std`: such a program won't run on sawos.
 - `tests/program.saw` runs the built program through its links, as nothing else
   does, so `blade build` comes before `blade test`. What only `main` or a real
   write can get wrong is tested there.
-- `blade test` runs sawbox's own tests, and `tools/toybox-tests.sh` toybox's, from
-  the sawos repository beside this one. `tests/toybox-differences.txt` lists the
-  ones that fail, each with its reason.
+- `blade test` runs sawbox's own tests, and `tools/toybox-tests.sh` toybox's.
+  `tests/toybox-differences.txt` lists the ones that fail, each with its reason.
 - No test asserts how long something takes.
 - Broken code may loop for ever and take memory as it goes, and `blade test` has
   no time limit. Stopping `blade` leaves the test it started running. So a script
@@ -92,8 +93,8 @@ Never declare C functions to get round `std`: such a program won't run on sawos.
   stops it and all it started at a limit on time and on memory, and reports each
   run that had to be stopped.
 - `tools/gate.sh` is what a patch must pass: the pinned toolchain, `blade build`,
-  `blade lint` with no finding, and `blade test`, each within limits. A new kind
-  of test goes into it. Run it before sending a patch.
+  `blade lint` with no finding, `blade test` and toybox's tests, each within
+  limits. A new kind of test goes into it. Run it before sending a patch.
 
 ## Patches
 

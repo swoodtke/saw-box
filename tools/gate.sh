@@ -5,7 +5,7 @@
 #     tools/gate.sh
 #
 # A checkout with no toolchain links to one that every run shares, for each
-# release its own, in SAWBOX_TOOLCHAINS or else ~/.cache/sawbox/toolchain. The
+# release its own, in SAWBOX_TOOLCHAINS or else ~/.cache/sawbox/toolchains. The
 # first run after `sawlang.pin` changes builds it there.
 #
 # Every step has a limit on its time and its memory, because broken code can
@@ -27,7 +27,7 @@ step() {
 if [ ! -e .toolchain ]; then
     sha=$(sed -n 's/^sha = "\(.*\)"$/\1/p' sawlang.pin)
     [ -n "$sha" ] || { echo "tools/gate.sh: sawlang.pin has no sha" >&2; exit 1; }
-    shared=${SAWBOX_TOOLCHAINS:-$HOME/.cache/sawbox/toolchain}/$sha
+    shared=${SAWBOX_TOOLCHAINS:-$HOME/.cache/sawbox/toolchains}/$sha
     mkdir -p "$shared"
     ln -sfn "$shared" .toolchain
 fi
@@ -36,4 +36,5 @@ step 1800 16 tools/toolchain.sh
 step 300 4 blade build
 step 300 4 blade lint
 step 900 4 blade test
+step 300 4 tools/toybox-tests.sh
 echo "== passed"
