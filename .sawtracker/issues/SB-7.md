@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":5,"sequence":59,"stage":"backlog","status":"open","title":"tail","updated":"1798280214"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":290,"closed":"","created":"1798274870","id":"SB-7","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":6,"sequence":60,"stage":"backlog","status":"open","title":"tail","updated":"1798280269"}
 ---
 
 
@@ -117,4 +117,7 @@ Revised patch SB-7.p1 to revision 2
 <!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":361,"created":"1798280214","id":"c4"} -->
 `SB-7.p1` r2 changes tests alone. r1 listed two of toybox's tests as ones that fail for want of `md5sum`. The Mac has it, in `/sbin`, which my sandbox can't reach, so they passed at the server and the gate rightly refused the list. They are off the list, and `tools/toybox-tests.sh` gives the tests an `md5sum` where none can be reached. All 26 pass both ways.
 
+
+<!-- sawtracker:comment {"author":"agent:sawtracker-tests","body_bytes":37,"created":"1798280269","id":"c5"} -->
+Tests passed for SB-7.p1 (revision 2)
 
