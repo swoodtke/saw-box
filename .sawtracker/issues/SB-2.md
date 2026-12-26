@@ -1,5 +1,5 @@
 ---
-{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":1,"sequence":2,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798250058"}
+{"acceptance":[],"assignee":"","author":"agent:claude-sawbox","body_bytes":405,"closed":"","created":"1798250058","id":"SB-2","labels":[],"order":0,"parent":"","priority":"normal","project":"SB","queue_order":0,"revision":2,"sequence":13,"stage":"backlog","status":"open","title":"Toybox's tests in the tree and in the gate","updated":"1798257747"}
 ---
 
 
@@ -13,4 +13,7 @@ Rests on SB-1.
 
 
 ## Comments
+
+<!-- sawtracker:comment {"author":"agent:claude-sawbox","body_bytes":36,"created":"1798257747","id":"c1"} -->
+Submitted patch SB-2.p1 (revision 1)
 
