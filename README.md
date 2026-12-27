@@ -30,12 +30,7 @@ numbers, and capitals, small letters and the classes of `tr`, such as
 
 Each of these waits for something in Saw's standard library:
 
-- Output that is not UTF-8 text, such as `printf '\377'`, is an error.
-- Output that can't be written, to a full disk or a closed descriptor, ends the
-  program with a panic and status 134, where it should be a complaint and 1.
 - An argument that is not UTF-8 text is an error, with status 2.
-- Standard input is read through `/dev/stdin`. Where there is no such file, it
-  is read to its end before a command begins.
 - `tail -f` looks for more ten times a second, since nothing tells it of a
   change. `tail -F` notices a new file of the same size only when it grows.
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.

@@ -1,6 +1,5 @@
 //! Where a command reads: a file, or standard input, a piece at a time.
 
-import std.console
 import std.data.{Data}
 import std.file.{File}
 import std.path.{Path}
@@ -24,15 +23,7 @@ extension Input {
     }
 
     /// Standard input.
-    ///
-    /// `std.console` reads it by lines of text or to its end, and a command
-    /// that needs the first line of an endless input can use neither. So this
-    /// opens it by name, and reads it to its end where it has none.
-    public static func standard() -> Result<Input, SystemError> {
-        let opened = try? Input.open("/dev/stdin")
-        if let input = move opened { return move input }
-        Input.memory(try console.read_all())
-    }
+    public static func standard() -> Input { Input(file: File.stdin(), kept: Data()) }
 
     /// An input that holds `bytes`.
     public static func memory(bytes: Data) -> Input { Input(file: None, kept: bytes) }
@@ -115,6 +106,7 @@ public func reason(error: SystemError) -> String {
         case NotExecutable -> "Exec format error",
         case StorageFull -> "No space left on device",
         case FileTooLarge -> "File too large",
+        case BrokenPipe -> "Broken pipe",
         // `std` has no kind for these. The first number is the same everywhere. Of
         // each two after it Linux has the first, and the Mac the other.
         case Unknown -> match error.code() {

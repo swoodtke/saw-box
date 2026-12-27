@@ -253,7 +253,7 @@ func dump(source: &var Source, formats: &Vector<Format>, base: UInt8, line: Int,
     while {
         while not ended && held.len() - at < line + BEYOND {
             // The next read may wait.
-            if held.len() - at < line { try streams.out.pass_on() }
+            if held.len() - at < line { try streams.out.flush() }
             let piece = source.read(&var streams)
             ended = piece.is_empty()
             held = try! held.slice(at, held.len())!.detached()

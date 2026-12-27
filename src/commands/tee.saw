@@ -72,7 +72,7 @@ public func run_tee(args: &[String], streams: &var Streams) -> Result<Int, Outpu
         if shown {
             // The first error is kept, and answered when the command ends.
             try streams.out.write_bytes(piece) catch { shown = false }
-            try streams.out.pass_on() catch { shown = false }
+            try streams.out.flush() catch { shown = false }
         }
     }
     status

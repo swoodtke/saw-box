@@ -88,7 +88,7 @@ func copy_start(input: &var Input, operand: String, amount: Amount,
     var left = match amount { case Lines(count) -> count, case Bytes(count) -> count }
     while left > 0 {
         // The next read may wait.
-        try streams.out.pass_on()
+        try streams.out.flush()
         let piece = try input.read() catch {
             streams.complain("{title(operand)}: {reason(error)}")
             return false

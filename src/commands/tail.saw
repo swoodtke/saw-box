@@ -7,7 +7,7 @@ import head.{first_lines}
 import input.{Input, reason, size_at, title}
 import options.{OptionReader, name_of}
 import sleep.{parse_interval}
-import streams.{OutputError, Streams, whole_characters}
+import streams.{OutputError, Streams}
 
 // How much is read at once on the way back from the end of a file.
 static BLOCK: Int = 1 << 16
@@ -38,9 +38,6 @@ struct Followed: NoCopy {
     operand: String
     // `None` while there is nothing by its name.
     input: Input?
-    // A character that was cut off at the end of what was read. What another
-    // file has may be written before the rest of it comes.
-    cut: Data
 }
 
 /// `tail [-fFqrv] [-c [+]BYTES | -n [+]LINES] [-s SECONDS] [FILE...]`: copies
@@ -135,7 +132,7 @@ public func run_tail(args: &[String], streams: &var Streams) -> Result<Int, Outp
             continue
         }
         if request.follow {
-            try! files.push(Followed(operand: operand, input: move opened, cut: streams.out.take_cut()))
+            try! files.push(Followed(operand: operand, input: move opened))
         }
     }
     if request.follow { try follow(&var files, &request, titled, last, &var streams) }
@@ -193,7 +190,7 @@ func copy_end(input: &var Input, request: &Request, streams: &var Streams) -> Re
 // which may wait.
 func copy_rest(input: &var Input, streams: &var Streams) -> Result<Void, CopyError> {
     while {
-        try streams.out.pass_on() catch { return CopyError.Writing(failure: error) }
+        try streams.out.flush() catch { return CopyError.Writing(failure: error) }
         let piece = try input.read() catch { return reading(error) }
         if piece.is_empty() { return }
         try streams.out.write_bytes(piece) catch { return CopyError.Writing(failure: error) }
@@ -344,7 +341,7 @@ func follow(files: &var Vector<Followed>, request: &Request, titled: Bool, last_
             let i = (begin + turn) % files.len()
             let operand = files[i].operand
             let found = try read_more(&var files[i], &var streams) catch {
-                complain_of_end(&var files[i].cut, title(operand), reason(error), &var streams)
+                streams.complain("{title(operand)}: {reason(error)}")
                 files[i].input = None
                 None
             }
@@ -359,11 +356,7 @@ func follow(files: &var Vector<Followed>, request: &Request, titled: Bool, last_
         }
         try streams.out.flush()
         if quiet {
-            if not request.by_name && not any_open(&files) {
-                // No more comes, and nothing that was read is kept back.
-                for i in 0..files.len() { try streams.out.write_bytes(files[i].cut) }
-                return
-            }
+            if not request.by_name && not any_open(&files) { return }
             sleep(Duration.ns(request.interval as UInt64))
         }
     }
@@ -375,24 +368,18 @@ func any_open(files: &Vector<Followed>) -> Bool {
     false
 }
 
-// What was added to a file, or `None` for nothing, or for less than a character.
-// One that has become shorter was written anew, and is read from its beginning.
+// What was added to a file, or `None` for nothing. One that has become shorter
+// was written anew, and is read from its beginning.
 func read_more(file: &var Followed, streams: &var Streams) -> Result<Data?, SystemError> {
     if &var input = file.input {
         if let place = input.place() {
             if place.size < place.at {
-                complain_of_end(&var file.cut, title(file.operand), "shorter than it was, so read from its beginning",
-                                &var streams)
+                streams.complain("{title(file.operand)}: shorter than it was, so read from its beginning")
                 input.move_to(0)
             }
         }
         let piece = try input.read()
-        if piece.is_empty() { return None }
-        var text = file.cut
-        try! text.append(piece)
-        let whole = whole_characters(&text)
-        file.cut = try! text.slice(whole, text.len())!.detached()
-        if whole > 0 { return text.slice(0, whole)! }
+        if not piece.is_empty() { return piece }
     }
     None
 }
@@ -405,7 +392,7 @@ func read_more(file: &var Followed, streams: &var Streams) -> Result<Data?, Syst
 // each other are told apart as soon as one of them grows.
 func look_again(file: &var Followed, streams: &var Streams) -> Bool {
     guard let size = size_at(file.operand) else {
-        if file.input.is_some() { complain_of_end(&var file.cut, file.operand, "gone", &var streams) }
+        if file.input.is_some() { streams.complain("{file.operand}: gone") }
         file.input = None
         return false
     }
@@ -413,17 +400,9 @@ func look_again(file: &var Followed, streams: &var Streams) -> Bool {
         guard let place = input.place() else { return false }
         // It may have grown between two looks, so there are three.
         if place.size == size || size_at(file.operand) != size { return false }
-        complain_of_end(&var file.cut, file.operand, "another file now", &var streams)
+        streams.complain("{file.operand}: another file now")
     }
     let opened = try? Input.open(file.operand)
     file.input = move opened
     file.input.is_some()
-}
-
-// Says what became of a file that was read to its end. When that was inside a
-// character, the rest of it can't come any more: `cut` is let go, since it would
-// spoil the text that comes next, and the complaint says so.
-func complain_of_end(cut: &var Data, name: String, problem: String, streams: &var Streams) {
-    streams.complain("{name}: {problem}{if cut.is_empty() { "" } else { "; it ended inside a character, which is left out" }}")
-    cut = Data()
 }

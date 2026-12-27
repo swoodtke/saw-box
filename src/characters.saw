@@ -90,3 +90,18 @@ public func push_character(text: &var Data, character: Int) {
         for i in 1..=more { try! text.push((0x80 | (character >> (6 * (more - i)) & 0x3F)) as UInt8) }
     }
 }
+
+/// How many of `bytes` come before a character that is cut off at their end.
+public func whole_characters(bytes: &Data) -> Int {
+    let length = bytes.len()
+    var start = length
+    // A character is at most four bytes, and all but its first are 10xxxxxx.
+    while start > 0 && length - start < 4 {
+        start -= 1
+        let byte = bytes[start]
+        if (byte & 0xC0) == 0x80 { continue }
+        let size = if byte >= 0xF0 { 4 } else if byte >= 0xE0 { 3 } else if byte >= 0xC0 { 2 } else { 1 }
+        return if start + size > length { start } else { length }
+    }
+    length
+}

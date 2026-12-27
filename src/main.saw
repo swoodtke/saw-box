@@ -4,12 +4,13 @@
 import std.env.{Env}
 import commands.paths.{base_name}
 import commands.table.{UNKNOWN_STATUS, command_names, is_command, run_command}
-import streams.{Streams}
+import streams.{Streams, fill_closed}
 
 // For arguments that can't be read. It is not 1, which `test` means "false" by.
 static BAD_ARGUMENTS: Int = 2
 
 func main() -> Int {
+    let _held = fill_closed()
     let args = try Env.args() catch {
         print_error("sawbox: {error}")
         return BAD_ARGUMENTS

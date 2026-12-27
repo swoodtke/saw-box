@@ -73,7 +73,7 @@ public func run_cat(args: &[String], streams: &var Streams) -> Result<Int, Outpu
         }
         while {
             // The next read may wait.
-            try streams.out.pass_on()
+            try streams.out.flush()
             let piece = try input.read() catch {
                 streams.complain("{title(operand)}: {reason(error)}")
                 status = 1

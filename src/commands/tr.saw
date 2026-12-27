@@ -6,10 +6,10 @@
 
 import std.data.{Data}
 import arguments.{read_count}
-import characters.{STRAY, decode, push_character}
+import characters.{STRAY, decode, push_character, whole_characters}
 import input.{reason}
 import options.{OptionReader}
-import streams.{OutputError, Streams, whole_characters}
+import streams.{OutputError, Streams}
 
 static LAST_CHARACTER: Int = 0x10_FFFF
 // The numbers that UTF-8 leaves out.
@@ -471,7 +471,7 @@ func copy(work: &Work, streams: &var Streams) -> Result<Int, OutputError> {
     var held = Data()
     while {
         // The next read may wait.
-        try streams.out.pass_on()
+        try streams.out.flush()
         let piece = try input.read() catch {
             streams.complain("standard input: {reason(error)}")
             return 1

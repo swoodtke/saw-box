@@ -14,7 +14,8 @@ func shell(line: String) -> CommandOutput {
     var command = Command(program: "/bin/sh")
     try! command.arg("-c")
     try! command.arg("b=.build/test-links; exec </dev/null; {line}")
-    try! command.output()
+    // Output that is not text would be an error here, so a line shows it with `od`.
+    try command.output() catch { panic("{line}: {error}") }
 }
 
 func check(line: String, want: String, status: Int = 0) {
@@ -37,6 +38,7 @@ func main() {
     copies()
     interrupted()
     asking()
+    closed_streams()
     moving_away()
     empty_names()
     following()
@@ -75,11 +77,17 @@ func errors() {
     // Complaints go to standard error, after the output that came before them.
     check("$b/printf 'a%d\\n' x 2>/dev/null", "a0\n", status: 1)
     check("$b/printf 'a%d\\n' x 2>&1", "aprintf: x: not a whole number\n0\n", status: 1)
-    // Bytes that can't be written are never dropped without a word, even when
-    // a complaint has flushed them.
-    let not_text = "printf: standard output: cannot write bytes that are not UTF-8 text\n"
-    check("$b/printf '\\377' 2>&1", not_text, status: 1)
-    check("$b/printf '\\377%d\\n' x 2>&1", "printf: x: not a whole number\n0\n{not_text}", status: 1)
+    // What can't be written is never dropped without a word, even when a
+    // complaint has flushed it.
+    let shut = "printf: standard output: Bad file descriptor\n"
+    check("$b/printf a 2>&1 >&-", shut, status: 1)
+    check("$b/printf 'a%d\\n' x 2>&1 >&-", "printf: x: not a whole number\n{shut}", status: 1)
+    // Output that ends early ends an endless command, with a word about it when
+    // the signal that would have done so is ignored.
+    check("trap '' PIPE; (ulimit -t 5; $b/yes 2>$b/err; echo $? >>$b/err) | $b/head -n 1; cat $b/err",
+          "y\nyes: standard output: Broken pipe\n1\n")
+    // Bytes of any kind go out as they are.
+    check("$b/printf '\\377\\0\\303' | $b/od -An -tx1", " ff 00 c3\n")
     // An argument that is not text.
     check("$b/echo \"$(printf '\\377')\" 2>/dev/null", "", status: 2)
 }
@@ -132,7 +140,7 @@ func output_file() {
     // A number may have bytes after it that are not text.
     check("printf '1\\377\\n2\\n' | $b/sort -gc", "")
     // 1 would say that the lines are not in order.
-    check("printf '\\377\\n' | $b/sort 2>/dev/null", "", status: 2)
+    check("printf 'b\\n' | $b/sort 2>/dev/null >&-", "", status: 2)
     // More than is written at once.
     check("$b/seq 20000 | $b/sort -rn -o $b/lines; $b/head -n 1 $b/lines; $b/wc -l <$b/lines", "20000\n20000\n")
 }
@@ -151,8 +159,8 @@ func line_by_line() {
     // Lines that come one by one.
     check("(for i in 1 2 3 4 5; do echo $i; sleep 0.1; done) | $b/tail -n 2", "4\n5\n")
     // Output that fails ends the reading.
-    check("(printf '\\377\\n'; sleep 0.5; echo a) | $b/cut -b1 2>&1",
-          "cut: standard output: cannot write bytes that are not UTF-8 text\n", status: 1)
+    check("(echo b; sleep 0.5; echo a) | $b/cut -b1 2>&1 >&-", "cut: standard output: Bad file descriptor\n", status: 1)
+    check("$b/cat <&- 2>&1", "cat: standard input: Bad file descriptor\n", status: 1)
     // A line that ends inside what would be the delimiter doesn't have it.
     check("printf 'a\\303\\nb\\303\\251c\\n' | $b/cut -s -d é -f2", "c\n")
     // A character that comes in two parts.
@@ -195,15 +203,8 @@ func follow(options: String, steps: String, want: String, complaints: String = "
 func following() {
     // What is added comes at once, whole line or not.
     follow("-f f", "see 1; echo 3 >>f; see '1\n3'; printf 4 >>f; see '1\n3\n4'; echo 5 >>f; see '1\n3\n45'", "1\n3\n45\n")
-    // But for a character that isn't whole.
-    follow("-f f", "see 1; printf '\\342\\202' >>f; sleep 0.2; printf '\\254\\n' >>f; see '1\n€'", "1\n€\n")
-    // Nor does what another file has go into the middle of one.
-    follow("-qf f g", "see '1\n2'; printf 'caf\\303' >>f; see '1\n2\ncaf'; echo x >>g; see '1\n2\ncafx'; printf '\\251\\n' >>f; see '1\n2\ncafx\né'",
-           "1\n2\ncafx\né\n")
-    follow("-qf f g", "see '1\ncaf2'; printf '\\251\\n' >>f; see '1\ncaf2\né'", "1\ncaf2\né\n", before: "printf 'caf\\303' >>f")
-    // A part of a character is no reason for a title.
-    follow("-n0 -f f g", "see '==> f <==\n\n==> g <=='; printf '\\303' >>f; sleep 0.2; echo x >>g; see '==> f <==\n\n==> g <==\nx'; printf '\\251\\n' >>f; see '==> f <==\n\n==> g <==\nx\n\n==> f <==\né'",
-           "==> f <==\n\n==> g <==\nx\n\n==> f <==\né\n")
+    // Or a whole character.
+    follow("-f f", "see 1; printf '\\342\\202' >>f; see \"$(printf '1\\n\\342\\202')\"; printf '\\254\\n' >>f; see '1\n€'", "1\n€\n")
     // A file that was written anew is read from its beginning.
     follow("-f f", "see 1; echo 34567 >>f; see '1\n34567'; echo 8 >f; see '1\n34567\n8'", "1\n34567\n8\n",
            complaints: "tail: f: shorter than it was, so read from its beginning\n")
@@ -217,20 +218,7 @@ func following() {
     follow("-qf h f", "see 1; echo 3 >h; echo 4 >>f; see '1\n4'", "1\n4\n", complaints: "tail: h: No such file or directory\n")
     // `-f` stays with the file, whatever becomes of its name.
     follow("-f f", "see 1; mv f h; echo 3 >f; echo 4 >>h; see '1\n4'", "1\n4\n")
-    begun_anew()
     by_name()
-}
-
-// The rest of a character can't come when its file begins anew, and what does
-// come is text again.
-func begun_anew() {
-    let half = "see 1; printf 'caf\\303' >>f; see '1\ncaf'"
-    let left_out = "; it ended inside a character, which is left out"
-    follow("-f f", "{half}; echo 2 >f; see '1\ncaf2'", "1\ncaf2\n",
-           complaints: "tail: f: shorter than it was, so read from its beginning{left_out}\n")
-    follow("-F f", "{half}; echo 23456789 >h; mv h f; see '1\ncaf23456789'", "1\ncaf23456789\n",
-           complaints: "tail: f: another file now{left_out}\n")
-    follow("-F f", "{half}; rm f; told; echo 2 >f; see '1\ncaf2'", "1\ncaf2\n", complaints: "tail: f: gone{left_out}\n")
 }
 
 // `-F` goes with the name.
@@ -254,13 +242,9 @@ func copies() {
     check("trap '' XFSZ; $b/seq 20000 >$b/all; (ulimit -f 1; $b/tee $b/some <$b/all 2>$b/err | $b/cmp - $b/all); sed s,$b,B, $b/err",
           "tee: B/some: File too large\n")
     check("(ulimit -f 1; trap '' XFSZ; $b/tee $b/some <$b/all >/dev/null 2>&1)", "", status: 1)
-    check("printf 'a\\377' >$b/raw; $b/tee $b/out <$b/raw 2>&1; $b/cmp $b/raw $b/out",
-          "atee: standard output: cannot write bytes that are not UTF-8 text\n")
-    check("$b/tee $b/out <$b/raw 2>/dev/null", "a", status: 1)
-    check("(cat $b/raw; sleep 0.2; echo b; sleep 0.2; echo c) | $b/tee $b/out >/dev/null 2>&1; $b/od -An -tx1 $b/out",
-          " 61 ff 62 0a 63 0a\n")
-    check("(head -c 20000 /dev/zero | $b/tr '\\0' x; printf '\\377%020000d' 1; sleep 0.2; echo c) | $b/tee $b/out >/dev/null 2>&1; $b/wc -c <$b/out",
-          "40003\n")
+    check("printf 'a\\377' >$b/raw; $b/tee $b/out <$b/raw | $b/cmp $b/raw -; $b/cmp $b/raw $b/out", "")
+    check("(cat $b/raw; sleep 0.2; echo b; sleep 0.2; echo c) | $b/tee $b/out 2>&1 >&-; echo $?; $b/od -An -tx1 $b/out",
+          "tee: standard output: Bad file descriptor\n1\n 61 ff 62 0a 63 0a\n")
     check("$b/tee $b/out <src 2>&1", "tee: standard input: Is a directory\n", status: 1)
     // Bytes that are not text are only numbers here.
     check("printf 'a\\376' | $b/cmp -l $b/raw -", "2 377 376\n", status: 1)
@@ -271,6 +255,15 @@ func copies() {
     check("$b/od <src 2>&1", "od: standard input: Is a directory\n0000000\n", status: 1)
     // `od` writes a line as soon as it has one.
     check("(printf '0123456789abcdefghi'; i=0; until [ -s $b/line ] || [ $i -ge 100 ]; do sleep 0.05; i=$((i + 1)); done; [ $i -lt 100 ] && echo in time >$b/told) | $b/od -An -c >$b/line; cat $b/told", "in time\n")
+}
+
+// A file that is opened never takes the place of a stream that is closed.
+func closed_streams() {
+    check("echo a >$b/in; $b/tee $b/out <$b/in 2>/dev/null >&-; cat $b/out", "a\n")
+    check("echo a >$b/in; $b/tee $b/out $b/none/x <$b/in 2>&- >/dev/null; cat $b/out", "a\n")
+    check("echo a >$b/in; $b/cat - $b/in 2>&1 <&-", "cat: standard input: Bad file descriptor\na\n", status: 1)
+    check("echo a >$b/in; $b/cat $b/in - 2>&1 <&-", "a\ncat: standard input: Bad file descriptor\n", status: 1)
+    check("echo a >$b/in; $b/tee $b/out <$b/in >&- 2>&- <&-; echo $?; cat $b/out", "1\n")
 }
 
 // A question comes after what was done before it.
