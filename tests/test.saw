@@ -116,6 +116,8 @@ func files() {
     let empty = scratch.join("empty").as_string()
     let full = scratch.join("two words").as_string()
     let missing = scratch.join("missing").as_string()
+    // What a run that failed left may have a mode that forbids it.
+    let _ = File.remove(Path(empty))
     let _ = try! File.create(Path(empty))
     let file = try! File.create(Path(full))
     let _ = try! file.write(try! "text".to_data())
@@ -158,11 +160,12 @@ func files() {
     holds(["src/main.saw", "-ot", full])
     fails(["src/main.saw", "-nt", full])
     // What can't be told is an error and never "false".
-    check("test", ["-r", empty], "", complaint: "test: -r: not supported\n", status: ERROR)
-    check("test", ["-t", "0"], "", complaint: "test: -t: not supported\n", status: ERROR)
+    check("test", ["-O", empty], "", complaint: "test: -O: not supported\n", status: ERROR)
+    check("test", ["-t", "3"], "", complaint: "test: -t 3: not supported\n", status: ERROR)
     fails(["-t", "x"])
 
     kinds(scratch, full, directory)
+    modes(empty)
     ages(empty, full)
 
     try! File.remove(Path(empty))
@@ -232,4 +235,35 @@ func ages(empty: String, full: String) {
     set(twin, 500_000_000)
     fails([twin, "-ef", empty])
     try! File.remove(Path(twin))
+}
+
+// Each bit of a mode answers to its own letter. A superuser may read and write
+// whatever the mode is, so what may not be done is only asked of running.
+func modes(path: String) {
+    let given: Vector<(Int, String)> = [(0o4000, "-u"), (0o2000, "-g"), (0o1000, "-k"), (0o400, "-r"), (0o200, "-w"), (0o500, "-x")]
+    for (mode, own) in given.iter() {
+        try! File.set_mode(Path(path), mode)
+        // A sandbox on a Mac takes the first two away again without a word.
+        if ((try! File.metadata(Path(path))).mode & mode) == 0 { continue }
+        holds([own, path])
+        if own != "-u" { fails(["-u", path]) }
+        if own != "-g" { fails(["-g", path]) }
+        if own != "-k" { fails(["-k", path]) }
+        if own != "-x" { fails(["-x", path]) }
+    }
+    try! File.set_mode(Path(path), 0o600)
+    // So these are asked of what every system has.
+    let programs: Vector<(Int, String, String)> = [(0o4000, "-u", "-g"), (0o2000, "-g", "-u")]
+    for (bit, own, other) in programs.iter() {
+        let candidates: Vector<String> = ["/usr/bin/su", "/usr/bin/write", "/usr/bin/chage"]
+        var tried = 0
+        for candidate in candidates.iter() {
+            guard let data = try? File.metadata(Path(candidate)) else { continue }
+            if (data.mode & 0o6000) != bit { continue }
+            holds([own, candidate])
+            fails([other, candidate])
+            tried += 1
+        }
+        assert(tried > 0, "no program has the bit of {own}")
+    }
 }

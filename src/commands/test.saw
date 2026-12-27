@@ -1,6 +1,6 @@
 //! `test` and `[`.
 
-import std.file.{File, FileKind, FileMetadata}
+import std.file.{File, FileAccess, FileKind, FileMetadata}
 import std.path.{Path, SystemText}
 import streams.{OutputError, Streams}
 
@@ -151,8 +151,14 @@ func unary(name: SystemText, operand: SystemText) -> Result<Bool, String> {
     if letter == 0x6E { return not operand.is_empty() }                 // -n
     if letter == 0x7A { return operand.is_empty() }                     // -z
     if letter == 0x74 {                                                 // -t
-        if operand.shown().to_uint() == None { return false }
-        return "{operator}: not supported"
+        guard let number = operand.shown().to_uint() else { return false }
+        return match number {
+            case 0 -> File.stdin().is_terminal(),
+            case 1 -> File.stdout().is_terminal(),
+            case 2 -> File.stderr().is_terminal(),
+            // `std` can't look at a descriptor by its number.
+            case _ -> { return "-t {number}: not supported" }
+        }
     }
     if letter == 0x68 || letter == 0x4C {                               // -h, -L
         let found = try? File.metadata(Path(operand))
@@ -168,10 +174,18 @@ func unary(name: SystemText, operand: SystemText) -> Result<Bool, String> {
         case 0x63 -> data.kind == FileKind.CharacterDevice,             // -c
         case 0x70 -> data.kind == FileKind.Pipe,                        // -p
         case 0x53 -> data.kind == FileKind.Socket,                      // -S
-        // The rest ask for a file's mode or its owner.
+        case 0x72 -> permits(operand, FileAccess.Read),                 // -r
+        case 0x77 -> permits(operand, FileAccess.Write),                // -w
+        case 0x78 -> permits(operand, FileAccess.Execute),              // -x
+        case 0x75 -> (data.mode & 0o4000) != 0,                         // -u
+        case 0x67 -> (data.mode & 0o2000) != 0,                         // -g
+        case 0x6B -> (data.mode & 0o1000) != 0,                         // -k
+        // `-O` and `-G` ask who runs this, which `std` can't say.
         case _ -> { return "{operator}: not supported" }
     }
 }
+
+func permits(path: SystemText, access: FileAccess) -> Bool { (try? File.permits(Path(path), access)) ?? false }
 
 // What `path` leads to, through any links, or `None` when it leads nowhere.
 func resolve(path: SystemText) -> FileMetadata? { try? File.metadata(Path(path), follow_links: true) }

@@ -39,6 +39,7 @@ func main() {
     interrupted()
     asking()
     closed_streams()
+    terminals()
     moving_away()
     empty_names()
     following()
@@ -255,6 +256,16 @@ func copies() {
     check("$b/od <src 2>&1", "od: standard input: Is a directory\n0000000\n", status: 1)
     // `od` writes a line as soon as it has one.
     check("(printf '0123456789abcdefghi'; i=0; until [ -s $b/line ] || [ $i -ge 100 ]; do sleep 0.05; i=$((i + 1)); done; [ $i -lt 100 ] && echo in time >$b/told) | $b/od -An -c >$b/line; cat $b/told", "in time\n")
+}
+
+// Which streams are a terminal. `script` gives a program one, and takes its line
+// after an option on Linux alone.
+func terminals() {
+    let line = "for i in 0 1 2; do $b/test -t $i; printf %s $?; done; $b/test -t 0 </dev/null; printf %s $?; $b/test -t 1 >/dev/null; printf %s $?; $b/test -t 2 2>/dev/null; echo $?"
+    let script = "b=$b script -q /dev/null sh -c '{line}'"
+    let linux = "b=$b script -qec '{line}' /dev/null"
+    check("(if [ $(uname) = Linux ]; then {linux}; else {script}; fi) | tr -dc 01", "000111")
+    check("for i in 0 1 2; do $b/test -t $i 2>/dev/null </dev/null | cat; $b/test -t $i 2>/dev/null >/dev/null </dev/null; printf %s $?; done", "111")
 }
 
 // A file that is opened never takes the place of a stream that is closed.

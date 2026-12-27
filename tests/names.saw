@@ -122,6 +122,8 @@ func program() {
     // From the input of `xargs` to the arguments of what it runs.
     holds("printf 'x \\377 y' | $b/xargs $b/printf '<%s>' | $b/od -An -c", "   <   x   >   < 377   >   <   y   >\n")
     holds("printf '\\377' | $b/xargs -I % $b/echo '[%]' | $b/od -An -c", "   [ 377   ]  \\n\n")
+    holds("printf x | $b/xargs -I \"$(printf '\\377')\" $b/echo \"[$n]\"", "[axb]\n")
+    holds("printf 'a\\377b' | $b/xargs -d \"$(printf '\\377')\" $b/printf '<%s>'", "<a><b>")
     holds("printf 'a%s' \"$n\" | $b/xargs -t true 2>&1 | $b/od -An -c", "   t   r   u   e       a   a 377   b  \\n\n")
 }
 

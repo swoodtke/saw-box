@@ -44,8 +44,8 @@ Each of these waits for something in Saw's standard library:
   directory can't be held while its files are removed, so a link put in its place
   at the right moment is followed. Nor can it remove a tree in which a path gets
   longer than the system takes, which is 1,024 bytes on macOS.
-- `test` doesn't look at a file's mode or owner yet, nor for a terminal. It says
-  so, with status 2.
+- `test` can't tell who runs it, so `-O` and `-G` are errors, nor whether a
+  descriptor above 2 is a terminal.
 
 ## Licence
 

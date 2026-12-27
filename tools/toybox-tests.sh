@@ -6,7 +6,7 @@
 # The tests are in `tests/toybox/`, one file for a command, and all of them run
 # when none is named. A test that `tests/toybox-differences.txt` lists is expected
 # to fail; any other failure, or a listed test that passes, makes this script
-# fail.
+# fail. One listed with a `?` before its name may do either.
 root=$(cd "$(dirname "$0")/.." && pwd)
 toybox=$root/tests/toybox
 known=$root/tests/toybox-differences.txt
@@ -41,7 +41,7 @@ status=0
 for name in "$@"; do
     (run "$name") >"$work/log" 2>"$work/errors" </dev/null
     grep -a '^FAIL: ' "$work/log" | sed 's/^FAIL: //' >"$work/failed"
-    grep -v '^#' "$known" 2>/dev/null | cut -f1 | grep "^$name " >"$work/known"
+    grep -v '^#' "$known" 2>/dev/null | cut -f1 | grep "^?*$name " >"$work/known"
     passed=$(grep -ac '^PASS: ' "$work/log")
     total=$(grep -acE '^(PASS|FAIL): ' "$work/log")
     skipped=$(grep -ac '^SKIP: ' "$work/log")
@@ -51,9 +51,10 @@ for name in "$@"; do
         status=1
     fi
     while IFS= read -r test; do
-        grep -qxF -- "$test" "$work/known" || { echo "  failed: $test"; status=1; }
+        sed 's/^?//' "$work/known" | grep -qxF -- "$test" || { echo "  failed: $test"; status=1; }
     done <"$work/failed"
     while IFS= read -r test; do
+        case $test in "?"*) continue ;; esac
         grep -qxF -- "$test" "$work/failed" || { echo "  listed, and did not fail: $test"; status=1; }
     done <"$work/known"
     [ -z "${SHOW_ERRORS:-}" ] || sed 's/^/  | /' "$work/errors"
