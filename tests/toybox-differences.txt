@@ -13,11 +13,11 @@ realpath --relative-to4	It gives an option after an operand, which POSIX makes a
 realpath --relative-base	It gives an option after an operand, which POSIX makes an operand.
 mkdir (default permissions)	The Mac's `stat` has no `-c`. The mode is right.
 pwd -P2	The Mac's `stat` has no `-c`.
-mkdir -m 124	`std` can set no mode, so `-m` is refused.
-mkdir -p -m 653	`std` can set no mode, so `-m` is refused.
-mkdir -p -m 777 (022 umask)	`std` can set no mode, so `-m` is refused.
-mkdir -p -m 777 (377 umask)	`std` can set no mode, so `-m` is refused.
-mkdir continue after fail	`std` can set no mode, so `-m` is refused.
+mkdir -m 124	The Mac's `stat` has no `-c`.
+mkdir -p -m 653	The Mac's `stat` has no `-c`.
+mkdir -p -m 777 (022 umask)	The Mac's `stat` has no `-c`.
+mkdir -p -m 777 (377 umask)	The Mac's `stat` has no `-c`.
+mkdir continue after fail	The Mac's `stat` has no `-c`.
 mv random file to new file	The Mac's `stat` has no `-c`.
 date %N	`std` gives a file's time in whole seconds, so parts of one are refused.
 date %1N	`std` gives a file's time in whole seconds, so parts of one are refused.

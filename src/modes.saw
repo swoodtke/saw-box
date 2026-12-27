@@ -1,0 +1,177 @@
+//! Modes of files as `chmod` and `mkdir -m` are given them.
+
+import std.path.{SystemText}
+import std.process.{Process}
+import std.systemerror.{SystemError}
+
+/// The bits of a mode that are no permissions: the set-user-ID, the set-group-ID
+/// and the sticky one.
+static SET_USER: Int = 0o4000
+static SET_GROUP: Int = 0o2000
+static STICKY: Int = 0o1000
+static ALL: Int = 0o7777
+
+/// The bits that say what may be done.
+public static PERMISSIONS: Int = 0o777
+
+/// How a mode is changed: to one given in octal, or by steps such as `u+rw`.
+public struct ModeChange: NoCopy {
+    private steps: Vector<Step>
+    // What new files are made without. It counts where a step doesn't say whose
+    // permissions it means.
+    private mask: Int
+}
+
+// One of `+`, `-` and `=` with what comes before and after it.
+struct Step {
+    operator: UInt8
+    // The bits it may touch.
+    scope: Int
+    // Whether it says whose they are.
+    has_who: Bool
+    bits: Int
+    // `X`: `x` where that makes sense.
+    runs_if_apt: Bool
+    // `u`, `g` or `o` after the operator, whose permissions are copied, or 0.
+    source: UInt8
+    // Whether `=` clears the set-user-ID and set-group-ID bits of a directory too.
+    // They say to whom new files in it belong, so they usually stay.
+    clears_set_bits: Bool
+}
+
+extension ModeChange {
+    /// Reads `text`, or answers `None` when it is no mode.
+    public static func parse(text: SystemText) -> Result<ModeChange?, SystemError> {
+        if text.is_empty() { return None }
+        if text.byte_at(0) >= 0x30 && text.byte_at(0) <= 0x39 {
+            guard let bits = read_octal(text) else { return None }
+            // Only a number with five digits names the bits that it leaves out.
+            let step = Step(operator: 0x3D, scope: ALL, has_who: true, bits: bits, runs_if_apt: false, source: 0,
+                            clears_set_bits: text.len() > 4)
+            return ModeChange(steps: [step], mask: 0)
+        }
+        var steps: Vector<Step> = []
+        var at = 0
+        while {
+            var scope = 0
+            while at < text.len() && let part = scope_of(text.byte_at(at) as UInt8) {
+                scope = scope | part
+                at += 1
+            }
+            let before = steps.len()
+            while at < text.len() && is_operator(text.byte_at(at) as UInt8) {
+                try! steps.push(read_step(text, &var at, scope))
+            }
+            if steps.len() == before { return None }
+            if at == text.len() { break }
+            if text.byte_at(at) != 0x2C { return None }
+            at += 1
+        }
+        ModeChange(steps: move steps, mask: try Process.creation_mask())
+    }
+
+    /// What becomes of `mode`.
+    public func apply(&self, mode: Int, is_directory: Bool) -> Int {
+        var result = mode
+        for i in 0..self.steps.len() {
+            let step = self.steps[i]
+            var bits = step.bits
+            if step.runs_if_apt && (is_directory || (mode & 0o111) != 0) { bits = bits | 0o111 }
+            if step.source != 0 {
+                let shift = match step.source { case 0x75 -> 6, case 0x67 -> 3, case _ -> 0 }
+                bits = ((result >> shift) & 7) * 0o111
+            }
+            bits = bits & step.scope
+            if not step.has_who { bits = bits & (ALL ^ self.mask) }
+            match step.operator {
+                case 0x2B -> { result = result | bits },
+                case 0x2D -> { result = result & (ALL ^ bits) },
+                case _ -> {
+                    let kept = if is_directory && not step.clears_set_bits { SET_USER | SET_GROUP } else { 0 }
+                    result = (result & ((ALL ^ step.scope) | kept)) | bits
+                }
+            }
+        }
+        result
+    }
+}
+
+func read_octal(text: SystemText) -> Int? {
+    var value = 0
+    for i in 0..text.len() {
+        let digit = text.byte_at(i) as Int - 0x30
+        if digit < 0 || digit > 7 { return None }
+        value = value * 8 + digit
+        if value > ALL { return None }
+    }
+    value
+}
+
+// The bits that belong to `u`, `g`, `o` or `a`, or `None` for another letter.
+func scope_of(who: UInt8) -> Int? {
+    match who {
+        case 0x75 -> SET_USER | 0o700,
+        case 0x67 -> SET_GROUP | 0o070,
+        case 0x6F -> STICKY | 0o007,
+        case 0x61 -> ALL,
+        case _ -> None
+    }
+}
+
+func is_operator(byte: UInt8) -> Bool { byte == 0x2B || byte == 0x2D || byte == 0x3D }
+
+// Reads the operator at `at` and what comes after it. Whatever that can't be is
+// left for the caller to stumble over.
+func read_step(text: SystemText, at: &var Int, scope: Int) -> Step {
+    var step = Step(operator: text.byte_at(at) as UInt8, scope: if scope == 0 { ALL } else { scope }, has_who: scope != 0,
+                    bits: 0, runs_if_apt: false, source: 0, clears_set_bits: false)
+    at += 1
+    if at < text.len() {
+        let letter = text.byte_at(at) as UInt8
+        if letter == 0x75 || letter == 0x67 || letter == 0x6F {
+            step.source = letter
+            at += 1
+            return step
+        }
+    }
+    while at < text.len() {
+        match text.byte_at(at) as UInt8 {
+            case 0x72 -> { step.bits = step.bits | 0o444 },
+            case 0x77 -> { step.bits = step.bits | 0o222 },
+            case 0x78 -> { step.bits = step.bits | 0o111 },
+            case 0x58 -> { step.runs_if_apt = true },
+            case 0x73 -> { step.bits = step.bits | SET_USER | SET_GROUP },
+            case 0x74 -> { step.bits = step.bits | STICKY },
+            case _ -> { break }
+        }
+        at += 1
+    }
+    step
+}
+
+/// `mode` as `ls` shows it, without the letter for the kind of file: `rwxr-xr-x`.
+public func letters_of(mode: Int) -> String {
+    var text = StringBuilder()
+    for place in 0..3 {
+        let bits = mode >> (6 - 3 * place)
+        let special = (mode & (SET_USER >> place)) != 0
+        try! text.append(if (bits & 4) != 0 { "r" } else { "-" })
+        try! text.append(if (bits & 2) != 0 { "w" } else { "-" })
+        let runs = (bits & 1) != 0
+        try! text.append(if special {
+            if place == 2 { if runs { "t" } else { "T" } } else if runs { "s" } else { "S" }
+        } else if runs {
+            "x"
+        } else {
+            "-"
+        })
+    }
+    text.build()
+}
+
+/// `mode` as four octal digits.
+public func octal(mode: Int) -> String {
+    var text = StringBuilder()
+    for place in 0..4 { try! text.append(((mode >> (9 - 3 * place)) & 7).to_string()) }
+    text.build()
+}

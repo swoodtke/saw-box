@@ -3,6 +3,7 @@
 import std.path.{SystemText}
 import basics.{run_clear, run_false, run_true, run_yes}
 import cat.{run_cat}
+import chmod.{run_chmod}
 import checksums.{run_checksum}
 import cmp.{CMP_FAILED, run_cmp}
 import cut.{run_cut}
@@ -35,7 +36,7 @@ public static UNKNOWN_STATUS: Int = 127
 
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
-    ["[", "basename", "cat", "clear", "cmp", "cut", "date", "dirname", "echo",
+    ["[", "basename", "cat", "chmod", "clear", "cmp", "cut", "date", "dirname", "echo",
      "false", "head", "md5sum", "mkdir", "mv", "od", "printf", "pwd", "realpath", "rm",
      "rmdir", "seq", "sha1sum", "sha256sum", "sleep", "sort", "tail", "tee",
      "test", "tr", "true", "uniq", "wc", "xargs", "yes"]
@@ -76,6 +77,7 @@ func start(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputErro
         case "[" -> run_bracket(&args, &var streams),
         case "basename" -> run_basename(&args, &var streams),
         case "cat" -> run_cat(&args, &var streams),
+        case "chmod" -> run_chmod(&args, &var streams),
         case "clear" -> run_clear(&args, &var streams),
         case "cmp" -> run_cmp(&args, &var streams),
         case "cut" -> run_cut(&args, &var streams),

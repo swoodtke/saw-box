@@ -33,8 +33,6 @@ Each of these waits for something in Saw's standard library:
 - `tail -f` looks for more ten times a second, since nothing tells it of a
   change. `tail -F` notices a new file of the same size only when it grows.
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.
-- `mkdir` can't set a mode, so `-m` is refused, and `-p` fails under a mask that
-  takes the owner's own rights away, such as 377.
 - `date` can't set the clock, knows no part of a second, so it refuses `%N`, and
   takes no format that is not UTF-8 text.
 - `rm` and `mv` don't ask before they remove or replace a file that is

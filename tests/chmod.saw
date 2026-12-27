@@ -1,0 +1,182 @@
+//! `chmod`, and the modes that `mkdir -m` takes too.
+
+import sawbox.commands.table.{run_command}
+import sawbox.modes.{ModeChange, letters_of, octal}
+import sawbox.names.{as_name}
+import sawbox.streams.{Streams}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+import std.process.{Command, Process}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+// Runs `chmod` with `args`, parted by blanks, and holds what it writes, on both
+// streams, and its status to what is wanted.
+func check(args: String, want: String = "", complaint: String = "", status: Int = 0) {
+    var words: Vector<String> = []
+    for part in (try! args.split(" ")).iter() { if not part.is_empty() { try! words.push(part) } }
+    var streams = Streams.memory("chmod")
+    let got = run_command(&words[..], &var streams)
+    assert(streams.out.text() == want, "chmod {args}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "chmod {args}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "chmod {args}: status {got}, not {status}")
+}
+
+// Holds what `text` makes of a file's mode and of a directory's to what is
+// wanted, all in octal.
+func becomes(text: String, before: String, file: String, directory: String) {
+    guard let change = try! ModeChange.parse(as_name(text)) else { panic("{text}: refused") }
+    let mode = octal_value(before)
+    let got = octal(change.apply(mode, false))
+    assert(got == file, "{text} on a file of {before}: {got}, not {file}")
+    let other = octal(change.apply(mode, true))
+    assert(other == directory, "{text} on a directory of {before}: {other}, not {directory}")
+}
+
+func octal_value(text: String) -> Int {
+    var value = 0
+    for digit in text.bytes() { value = value * 8 + digit as Int - 0x30 }
+    value
+}
+
+func mode_of(path: String) -> String { octal((try! File.metadata(Path(path))).mode) }
+
+func main() {
+    let before = try! Process.set_creation_mask(0o022)
+    numbers()
+    steps()
+    refusals()
+    shown()
+    shell("rm -rf .build/test-chmod && mkdir -p .build/test-chmod")
+    try! Directory.set_current(Path(".build/test-chmod"))
+    files()
+    trees()
+    let _ = try! Process.set_creation_mask(before)
+}
+
+func numbers() {
+    becomes("0", "0755", "0000", "0000")
+    becomes("644", "7777", "0644", "6644")
+    becomes("0644", "7777", "0644", "6644")
+    becomes("00644", "7777", "0644", "0644")
+    becomes("1755", "0000", "1755", "1755")
+    becomes("2755", "0000", "2755", "2755")
+    becomes("7777", "0000", "7777", "7777")
+}
+
+func steps() {
+    becomes("u+r", "0000", "0400", "0400")
+    becomes("g+w", "0000", "0020", "0020")
+    becomes("o+x", "0000", "0001", "0001")
+    becomes("a+rwx", "0000", "0777", "0777")
+    becomes("ug+rw", "0000", "0660", "0660")
+    becomes("go-rwx", "0777", "0700", "0700")
+    becomes("u=rw", "0777", "0677", "0677")
+    becomes("a=", "0777", "0000", "0000")
+    becomes("u+", "0644", "0644", "0644")
+    // Several of them, each on what the one before made.
+    becomes("u=rwx,go=u-w", "0000", "0755", "0755")
+    becomes("u+r-r+x", "0000", "0100", "0100")
+    becomes("+-=", "0777", "0000", "0000")
+    // Nobody is named, so the mask counts.
+    becomes("+w", "0000", "0200", "0200")
+    becomes("-w", "0222", "0022", "0022")
+    becomes("=rwx", "0000", "0755", "0755")
+    becomes("+x", "0000", "0111", "0111")
+    becomes("=u", "0700", "0755", "0755")
+    // One is copied.
+    becomes("g=u", "0751", "0771", "0771")
+    becomes("o+g", "0750", "0755", "0755")
+    becomes("u-o", "0705", "0205", "0205")
+    // `X` goes by what the mode was before all of them.
+    becomes("a+X", "0644", "0644", "0755")
+    becomes("a+X", "0744", "0755", "0755")
+    becomes("a-x,a+X", "0744", "0755", "0755")
+    becomes("u+x,a+X", "0644", "0744", "0755")
+    becomes("a-X", "0755", "0644", "0644")
+    // The three other bits.
+    becomes("u+s", "0755", "4755", "4755")
+    becomes("g+s", "0755", "2755", "2755")
+    becomes("+s", "0755", "6755", "6755")
+    becomes("o+s", "0755", "0755", "0755")
+    becomes("a-s", "7755", "1755", "1755")
+    becomes("+t", "0755", "1755", "1755")
+    becomes("o+t", "0755", "1755", "1755")
+    becomes("u+t", "0755", "0755", "0755")
+    becomes("o=", "1755", "0750", "0750")
+    becomes("u=rwx", "6755", "2755", "6755")
+    becomes("g=rx", "6755", "4755", "6755")
+    becomes("u=s", "2755", "6055", "6055")
+    becomes("a=rx", "7777", "0555", "6555")
+}
+
+func refusals() {
+    let wrong: Vector<String> = ["", "8", "9", "648", "77777", "0x1", "u", "ug", "+q", "u+rq", "u+r,", ",u+r", "u+r,,g+r", "u+rg", "u+gr", "r", "u+r g+r", "7 "]
+    for text in wrong.iter() {
+        assert((try! ModeChange.parse(as_name(text))).is_none(), "<{text}> is taken for a mode")
+    }
+}
+
+func shown() {
+    let each: Vector<(String, String)> = [("0754", "rwxr-xr--"), ("7777", "rwsrwsrwt"), ("7000", "--S--S--T"), ("0021", "----w---x")]
+    for (mode, want) in each.iter() {
+        let got = letters_of(octal_value(mode))
+        assert(got == want, "{mode}: {got}, not {want}")
+        assert(octal(octal_value(mode)) == mode, "{mode} in octal: {octal(octal_value(mode))}")
+    }
+}
+
+func files() {
+    shell("touch f g; ln -s f link; ln -s none broken; chmod 644 f g")
+    check("600 f g")
+    assert(mode_of("f") == "0600" && mode_of("g") == "0600", "chmod left a file as it was")
+    check("-w f")
+    assert(mode_of("f") == "0400", "-w was no mode: {mode_of("f")}")
+    check("-R -- -r f")
+    assert(mode_of("f") == "0000", "-r was no mode: {mode_of("f")}")
+    check("u+rw link")
+    assert(mode_of("f") == "0600", "a link was not followed: {mode_of("f")}")
+    check("-c u+rw f")
+    check("-c u+x f", "mode of 'f' changed from 0600 (rw-------) to 0700 (rwx------)\n")
+    check("-v u+x f", "mode of 'f' retained as 0700 (rwx------)\n")
+    check("-v 600 f", "mode of 'f' changed from 0700 (rwx------) to 0600 (rw-------)\n")
+    // One that isn't there doesn't stop the rest.
+    check("644 none broken f", complaint: "chmod: none: No such file or directory\nchmod: broken: No such file or directory\n", status: 1)
+    assert(mode_of("f") == "0644", "chmod stopped too early")
+    check("-f 600 none f", status: 1)
+    assert(mode_of("f") == "0600", "-f stopped too early")
+    let usage = "usage: chmod [-Rcfv] MODE FILE...\n"
+    check("", complaint: usage, status: 1)
+    check("644", complaint: usage, status: 1)
+    check("-w", complaint: usage, status: 1)
+    check("-y 644 f", complaint: "chmod: unknown option -y\n{usage}", status: 1)
+    check("u+q f", complaint: "chmod: u+q: not a mode\n", status: 1)
+}
+
+func trees() {
+    shell("mkdir -p d/e; touch d/x d/e/y out; chmod 644 d/x d/e/y out; chmod 755 d d/e; ln -s ../out d/link; ln -s d to")
+    check("700 d")
+    assert(mode_of("d") == "0700" && mode_of("d/e") == "0755", "chmod went into a directory without -R")
+    var told = StringBuilder()
+    try! told.append("mode of 'd' retained as 0700 (rwx------)\n")
+    try! told.append("mode of 'd/e' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\n")
+    try! told.append("mode of 'd/e/y' changed from 0644 (rw-r--r--) to 0600 (rw-------)\n")
+    try! told.append("mode of 'd/x' changed from 0644 (rw-r--r--) to 0600 (rw-------)\n")
+    check("-Rv go=,u+X d", told.build())
+    assert(mode_of("out") == "0644", "a link in a directory was followed")
+    // One that is named is.
+    check("-R a+r to")
+    assert(mode_of("d/e/y") == "0644", "a link that was named was not followed")
+    // A directory that can't be read can be once its mode is changed.
+    shell("chmod 0 d/e d")
+    check("-R u+rwX d")
+    assert(mode_of("d/e") == "0700", "a shut directory was not opened: {mode_of("d/e")}")
+    check("-R 0 d", complaint: "chmod: d: Permission denied\n", status: 1)
+    check("-R 700 d")
+}

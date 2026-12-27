@@ -2,12 +2,18 @@
 
 import std.directory.{Directory}
 import std.env.{Env}
+import std.file.{File}
 import std.path.{Path, SystemText}
+import std.process.{Process}
 import input.{reason}
+import modes.{ModeChange, PERMISSIONS}
 import names.{as_name}
 import options.{OptionReader}
 import paths.{dir_name}
 import streams.{OutputError, Streams}
+
+// What the owner of a directory needs to make something in it.
+static USABLE: Int = 0o300
 
 /// `pwd [-L | -P]`: writes where it was started. With `-L`, which is what it does
 /// anyway, that is the way the shell went there, links and all; with `-P` there
@@ -60,11 +66,14 @@ func is_plain(path: String) -> Bool {
     true
 }
 
-/// `mkdir [-pv] DIR...`: makes directories, with `-p` the ones they are to be in
-/// too, and then one that is there already is no mistake.
+/// `mkdir [-pv] [-m MODE] DIR...`: makes directories, with `-p` the ones they are
+/// to be in too, and then one that is there already is no mistake. MODE is for the
+/// last of a path alone, and is one that `chmod` takes, whose steps begin at
+/// `a=rwx`.
 public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var parents = false
     var tells = false
+    var mode: Int? = None
     var reader = OptionReader("m:pv", names: "mode=m parents=p verbose=v")
     while {
         let found = try reader.next(&args) catch {
@@ -76,13 +85,28 @@ public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
             case 0x70 -> { parents = true },
             case 0x76 -> { tells = true },
             case _ -> {
-                // `std` can't set a mode.
-                streams.complain("-m: not supported")
-                return 1
+                let read = try ModeChange.parse(option.raw) catch {
+                    streams.complain("the mask for new files: {reason(error)}")
+                    return 1
+                }
+                guard let change = move read else {
+                    streams.complain("-m {option.value}: not a mode")
+                    return 1
+                }
+                mode = change.apply(PERMISSIONS, true)
             }
         }
     }
     if reader.operands() == args.len() { return mkdir_usage(&var streams) }
+    // What a directory on the way gets, when its owner couldn't use it otherwise.
+    var on_the_way: Int? = None
+    if parents {
+        let mask = try Process.creation_mask() catch {
+            streams.complain("the mask for new files: {reason(error)}")
+            return 1
+        }
+        if (mask & USABLE) != 0 { on_the_way = (PERMISSIONS ^ mask) | USABLE }
+    }
     var status = 0
     for i in reader.operands()..args.len() {
         let path = args[i]
@@ -92,10 +116,19 @@ public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
             end = if parents { next_end(path, end) } else { path.len() }
             let part = path.substring(0, end)
             var made = true
-            try Directory.create(Path(part)) catch {
+            let own = if end == path.len() { mode } else { on_the_way }
+            // Never more than it is to have, not for a moment either.
+            try Directory.create(Path(part), mode: (own ?? PERMISSIONS) & PERMISSIONS) catch {
                 made = false
                 // Whatever the reason is, one that is there will do.
                 if not parents || not Directory.exists(Path(part)) {
+                    streams.complain("{part.shown()}: {reason(error)}")
+                    status = 1
+                    break
+                }
+            }
+            if made && let exact = own {
+                try File.set_mode(Path(part), exact) catch {
                     streams.complain("{part.shown()}: {reason(error)}")
                     status = 1
                     break
@@ -109,7 +142,7 @@ public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
 }
 
 func mkdir_usage(streams: &var Streams) -> Int {
-    streams.show_usage("mkdir [-pv] DIR...")
+    streams.show_usage("mkdir [-pv] [-m MODE] DIR...")
     1
 }
 

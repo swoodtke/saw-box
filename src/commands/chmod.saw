@@ -1,0 +1,109 @@
+//! `chmod`.
+
+import std.directory.{Directory}
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
+import input.{reason}
+import modes.{ModeChange, letters_of, octal}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+struct Request: NoCopy {
+    change: ModeChange
+    // `-f`: says nothing of what goes wrong.
+    is_quiet: Bool
+    // `-c` and `-v`: tells of each change, and `-v` of files that stay the same.
+    tells_changes: Bool
+    tells_all: Bool
+}
+
+/// `chmod [-Rcfv] MODE FILE...`: sets the modes of files, with `-R` of all that
+/// is in a directory too, but not of what a link in it leads to.
+///
+/// MODE is a number in octal, or steps such as `u+rw,go-w`. A directory keeps its
+/// set-user-ID and set-group-ID bits unless MODE names them.
+public func run_chmod(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var is_deep = false
+    var is_quiet = false
+    var tells_changes = false
+    var tells_all = false
+    var reader = OptionReader("Rcfv", names: "recursive=R changes=c silent=f quiet=f verbose=v")
+    while {
+        // `-w` takes a permission away, and is no option.
+        let at = reader.operands()
+        if at < args.len() && begins_mode(args[at]) { break }
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return chmod_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x52 -> { is_deep = true },
+            case 0x63 -> { tells_changes = true },
+            case 0x66 -> { is_quiet = true },
+            case _ -> { tells_all = true }
+        }
+    }
+    let first = reader.operands()
+    if args.len() - first < 2 { return chmod_usage(&var streams) }
+    let read = try ModeChange.parse(args[first]) catch {
+        streams.complain("the mask for new files: {reason(error)}")
+        return 1
+    }
+    guard let change = move read else {
+        streams.complain("{args[first].shown()}: not a mode")
+        return 1
+    }
+    let request = Request(change: move change, is_quiet: is_quiet, tells_changes: tells_changes || tells_all, tells_all: tells_all)
+    var status = 0
+    for i in first + 1..args.len() {
+        // What is still to be done, the next one last.
+        var left: Vector<Path> = [Path(args[i])]
+        var is_operand = true
+        while let path = left.pop() {
+            if not (try change_one(path, is_operand, is_deep, &request, &var left, &var streams)) { status = 1 }
+            is_operand = false
+        }
+    }
+    status
+}
+
+func chmod_usage(streams: &var Streams) -> Int {
+    streams.show_usage("chmod [-Rcfv] MODE FILE...")
+    1
+}
+
+func begins_mode(word: SystemText) -> Bool {
+    word.len() > 1 && word.byte_at(0) == 0x2D && "rwxXstugo".index_of(word.byte_at(1) as UInt8).is_some()
+}
+
+// Changes one file, and adds what is in it to `left` when it is a directory and
+// all in it is to follow. A directory comes before what is in it, so that one
+// that couldn't be read can be from then on.
+func change_one(path: Path, is_operand: Bool, is_deep: Bool, request: &Request, left: &var Vector<Path>,
+                streams: &var Streams) -> Result<Bool, OutputError> {
+    let data = try File.metadata(path, follow_links: is_operand) catch {
+        if not request.is_quiet { streams.complain("{path.shown()}: {reason(error)}") }
+        return false
+    }
+    if data.kind == FileKind.SymbolicLink { return true }
+    let is_directory = data.kind == FileKind.Directory
+    let mode = request.change.apply(data.mode, is_directory)
+    var well = true
+    try File.set_mode(path, mode) catch {
+        if not request.is_quiet { streams.complain("{path.shown()}: {reason(error)}") }
+        well = false
+    }
+    if well && (if mode == data.mode { request.tells_all } else { request.tells_changes }) {
+        let change = if mode == data.mode { "retained as" } else { "changed from {octal(data.mode)} ({letters_of(data.mode)}) to" }
+        try streams.out.write("mode of '{path.shown()}' {change} {octal(mode)} ({letters_of(mode)})\n")
+    }
+    if not is_deep || not is_directory { return well }
+    var entries = try Directory.list(path) catch {
+        if not request.is_quiet { streams.complain("{path.shown()}: {reason(error)}") }
+        return false
+    }
+    entries.sort()
+    for i in 0..entries.len() { try! left.push(entries[entries.len() - 1 - i]) }
+    well
+}

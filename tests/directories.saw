@@ -1,11 +1,13 @@
 //! `pwd`, `mkdir` and `rmdir`.
 
 import sawbox.commands.table.{run_command}
+import sawbox.modes.{octal}
 import sawbox.streams.{Streams}
 import std.directory.{Directory}
 import std.env.{Env}
+import std.file.{File}
 import std.path.{Path}
-import std.process.{Command}
+import std.process.{Command, Process}
 
 // Runs `line`, a command and its arguments parted by blanks, and holds what it
 // writes, on both streams, and its status to what is wanted.
@@ -86,9 +88,38 @@ func making() {
     let here = (try! Directory.current()).as_string()
     check("mkdir -p {here}/j/k /", "")
     assert(is_there("j/k"), "mkdir -p from the root made too little")
-    check("mkdir -m 700 n", "", complaint: "mkdir: -m: not supported\n", status: 1)
-    check("mkdir", "", complaint: "usage: mkdir [-pv] DIR...\n", status: 1)
-    check("mkdir -x", "", complaint: "mkdir: unknown option -x\nusage: mkdir [-pv] DIR...\n", status: 1)
+    modes()
+    check("mkdir", "", complaint: "usage: mkdir [-pv] [-m MODE] DIR...\n", status: 1)
+    check("mkdir -x", "", complaint: "mkdir: unknown option -x\nusage: mkdir [-pv] [-m MODE] DIR...\n", status: 1)
+}
+
+func mode_of(path: String) -> String { octal((try! File.metadata(Path(path))).mode) }
+
+func modes() {
+    let before = try! Process.set_creation_mask(0o027)
+    check("mkdir m", "")
+    assert(mode_of("m") == "0750", "mkdir without -m: {mode_of("m")}")
+    // The mask says nothing about a mode that is given.
+    check("mkdir -m 777 m7", "")
+    assert(mode_of("m7") == "0777", "mkdir -m 777: {mode_of("m7")}")
+    check("mkdir -m go-w,o=r --mode=1700 mt", "")
+    assert(mode_of("mt") == "1700", "mkdir -m 1700: {mode_of("mt")}")
+    // Steps begin at `a=rwx`.
+    check("mkdir -m go-w ms", "")
+    assert(mode_of("ms") == "0755", "mkdir -m go-w: {mode_of("ms")}")
+    // It is for the last one alone, and for none that is there already.
+    check("mkdir -p -m 700 p/q", "")
+    assert(mode_of("p") == "0750" && mode_of("p/q") == "0700", "mkdir -pm: {mode_of("p")} {mode_of("p/q")}")
+    check("mkdir -p -m 777 p", "")
+    assert(mode_of("p") == "0750", "mkdir -pm changed what was there: {mode_of("p")}")
+    // One on the way can be used by its owner, whatever the mask says.
+    let _ = try! Process.set_creation_mask(0o377)
+    check("mkdir -p w/x/y", "")
+    assert(mode_of("w") == "0700" && mode_of("w/x") == "0700", "mkdir -p under 377: {mode_of("w")} {mode_of("w/x")}")
+    assert(mode_of("w/x/y") == "0400", "mkdir -p under 377, the last: {mode_of("w/x/y")}")
+    let _ = try! Process.set_creation_mask(before)
+    check("mkdir -m 888 no", "", complaint: "mkdir: -m 888: not a mode\n", status: 1)
+    assert(not is_there("no"), "mkdir made one of a wrong mode")
 }
 
 func removing() {
