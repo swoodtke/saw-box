@@ -4,8 +4,10 @@ import sawbox.commands.table.{run_command}
 import sawbox.streams.{Streams}
 import std.data.{Data}
 import std.directory.{Directory}
-import std.file.{File}
+import std.file.{File, TimeChange}
 import std.path.{Path}
+import std.process.{Command}
+import std.time.{Timestamp}
 
 // Runs `NAME` with `args` and holds what it writes, on both streams, and its
 // status to what is wanted.
@@ -156,11 +158,77 @@ func files() {
     fails(["src/main.saw", "-nt", full])
     // What can't be told is an error and never "false".
     check("test", ["-r", empty], "", complaint: "test: -r: not supported\n", status: ERROR)
-    check("test", ["-c", "/dev/null"], "", complaint: "test: -c: not supported\n", status: ERROR)
     check("test", ["-t", "0"], "", complaint: "test: -t: not supported\n", status: ERROR)
     fails(["-t", "x"])
+
+    kinds(scratch, full, directory)
+    ages(empty, full)
 
     try! File.remove(Path(empty))
     try! File.remove(Path(full))
     try! Directory.remove(scratch)
+}
+
+// Each kind of file answers to its own letter and to no other, and a link to the
+// letters of what it leads to.
+func kinds(scratch: Path, full: String, directory: String) {
+    let link = scratch.join("link").shown()
+    let pipe = scratch.join("pipe").shown()
+    let _ = File.remove(Path(link))
+    let _ = File.remove(Path(pipe))
+    var command = Command(program: "mkfifo")
+    try! command.arg(pipe)
+    assert((try! command.output()).success(), "mkfifo failed")
+    let letters: Vector<String> = ["-b", "-c", "-d", "-f", "-p", "-S"]
+    var each: Vector<(String, String)> = [("/dev/null", "-c"), (directory, "-d"), (full, "-f"), (pipe, "-p")]
+    // Only the system makes these, and each system under a name of its own.
+    let devices: Vector<String> = ["/dev/disk0", "/dev/vda", "/dev/sda"]
+    for path in devices { if File.exists(Path(path)) { try! each.push((path, "-b")) } }
+    let sockets: Vector<String> = ["/var/run/mDNSResponder", "/run/dbus/system_bus_socket"]
+    for path in sockets { if File.exists(Path(path)) { try! each.push((path, "-S")) } }
+    for (path, own) in each.iter() {
+        try! File.create_symbolic_link(target: try! Path(path).canonical(), link: Path(link))
+        for letter in letters.iter() {
+            if letter == own { holds([letter, path]) } else { fails([letter, path]) }
+            if letter == own { holds([letter, link]) } else { fails([letter, link]) }
+        }
+        holds(["-h", link])
+        holds([path, "-ef", link])
+        try! File.remove(Path(link))
+    }
+    // One that leads nowhere is a link and nothing else.
+    try! File.create_symbolic_link(target: Path("nowhere"), link: Path(link))
+    holds(["-L", link])
+    fails(["-e", link])
+    fails([link, "-ef", link])
+    try! File.remove(Path(link))
+    try! File.create_hard_link(target: Path(full), link: Path(link))
+    holds([full, "-ef", link])
+    fails(["-h", link])
+    try! File.remove(Path(link))
+    try! File.remove(Path(pipe))
+}
+
+func set(path: String, nanoseconds: Int32) {
+    let time = Timestamp(seconds: 1_000_000_000, nanoseconds: nanoseconds)
+    try! File.set_times(Path(path), modified: TimeChange.To(time: time))
+}
+
+// Files of the same second are told apart, and of the same moment not.
+func ages(empty: String, full: String) {
+    set(empty, 500_000_000)
+    set(full, 500_001_000)
+    holds([full, "-nt", empty])
+    holds([empty, "-ot", full])
+    fails([full, "-ot", empty])
+    fails([empty, "-nt", full])
+    set(full, 500_000_000)
+    fails([full, "-nt", empty])
+    fails([full, "-ot", empty])
+    // Two files that look alike are still two.
+    let twin = "{empty} twin"
+    let _ = try! File.create(Path(twin))
+    set(twin, 500_000_000)
+    fails([twin, "-ef", empty])
+    try! File.remove(Path(twin))
 }

@@ -94,9 +94,7 @@ func date_usage(streams: &var Streams) -> Int {
 
 // When a file was last written, or the one that a link leads to.
 func written_at(path: String) -> Result<Int, SystemError> {
-    // The Mac's `canonical` takes `file/` for a path to the file, and this does not.
-    let _ = try File.metadata(Path(path))
-    (try File.metadata(try Path(path).canonical())).modified as Int
+    (try File.metadata(Path(path), follow_links: true)).modified.seconds
 }
 
 func iso_format(spec: String) -> String? {

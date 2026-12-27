@@ -41,9 +41,13 @@ public func current(logical: Bool, streams: &var Streams) -> String? {
         return None
     }
     if logical && let shell = try? Env.get("PWD") && is_plain(shell) {
-        if let real = try? Path(shell).canonical() && real.as_string() == physical.as_string() { return shell }
+        if let real = try? Path(shell).canonical() && real == physical { return shell }
     }
-    physical.as_string()
+    let shown = try physical.to_string() catch {
+        streams.complain("the current directory: {reason(error)}")
+        return None
+    }
+    shown
 }
 
 // Whether a path is absolute and has no `.` or `..` in it.

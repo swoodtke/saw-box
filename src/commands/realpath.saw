@@ -152,7 +152,7 @@ func resolved(path: String, request: &Request) -> Result<String, String> {
             // `std` can't read where a link leads that leads nowhere.
             return .Err(error: if request.needed == Needed.All { reason(error) } else { "it leads through a link to nothing: not supported" })
         }
-        if not request.keeps_links { walked = target.as_string() }
+        if not request.keeps_links { walked = try target.to_string() catch { return .Err(error: reason(error)) } }
     }
     // A slash at the end asks for a directory too, if there is anything.
     if last < parts.len() && is_there && request.needed != Needed.Nothing { try need_directory(walked, true) }

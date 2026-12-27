@@ -3,10 +3,6 @@
 #
 # The tests of `test -b`, `-S` and `-r`, `-w` and `-x` that expect "false" pass
 # without meaning much: they can't tell it from the error sawbox gives.
-test -ot	The Mac's `touch` takes `-d` after a name for a file, so both files are of one second, which `std` can't tell apart.
-test -nt	The Mac's `touch` takes `-d` after a name for a file, so both files are of one second, which `std` can't tell apart.
-test -c	`std` does not tell pipes, sockets and devices from each other.
-test -p	`std` does not tell pipes, sockets and devices from each other.
 test -t	`std` does not say whether a descriptor is a terminal.
 test -t2	`std` does not say whether a descriptor is a terminal.
 test -u	`std` does not give a file's mode.

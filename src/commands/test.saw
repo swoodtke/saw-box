@@ -2,7 +2,6 @@
 
 import std.file.{File, FileKind, FileMetadata}
 import std.path.{Path}
-import std.systemerror.{SystemErrorKind}
 import streams.{OutputError, Streams}
 
 static TRUE_STATUS: Int = 0
@@ -158,34 +157,23 @@ func unary(operator: String, operand: String) -> Result<Bool, String> {
         let found = try? File.metadata(Path(operand))
         return if let data = found { data.kind == FileKind.SymbolicLink } else { false }
     }
-    guard let data = try resolve(operand) else { return false }
+    guard let data = resolve(operand) else { return false }
     match letter {
         case 0x64 -> data.kind == FileKind.Directory,                   // -d
         case 0x65 -> true,                                              // -e
         case 0x66 -> data.kind == FileKind.File,                        // -f
         case 0x73 -> data.size > 0,                                     // -s
-        // `std` tells pipes, sockets and devices apart from files and
-        // directories, but not from each other.
-        case kind if kind == 0x62 || kind == 0x63 || kind == 0x70 || kind == 0x53 -> {
-            if data.kind != FileKind.Other { return false }
-            return "{operator}: not supported"
-        },
-        // The rest ask for a file's mode or its owner, which `std` lacks.
+        case 0x62 -> data.kind == FileKind.BlockDevice,                 // -b
+        case 0x63 -> data.kind == FileKind.CharacterDevice,             // -c
+        case 0x70 -> data.kind == FileKind.Pipe,                        // -p
+        case 0x53 -> data.kind == FileKind.Socket,                      // -S
+        // The rest ask for a file's mode or its owner.
         case _ -> { return "{operator}: not supported" }
     }
 }
 
 // What `path` leads to, through any links, or `None` when it leads nowhere.
-func resolve(path: String) -> Result<FileMetadata?, String> {
-    // The Mac's `canonical` takes `file/` and `file/..`, which lead nowhere, for
-    // a path to the file. Asking about the path as it is does not.
-    if (try? File.metadata(Path(path))).is_none() { return None }
-    let target = try Path(path).canonical() catch {
-        if error.kind() == SystemErrorKind.InvalidUtf8 { return "{error}" }
-        return None
-    }
-    try? File.metadata(target)
-}
+func resolve(path: String) -> FileMetadata? { try? File.metadata(Path(path), follow_links: true) }
 
 func binary(left: String, operator: String, right: String) -> Result<Bool, String> {
     match operator {
@@ -202,9 +190,9 @@ func binary(left: String, operator: String, right: String) -> Result<Bool, Strin
         case "-ge" -> (try integer(left)) >= (try integer(right)),
         case "-lt" -> (try integer(left)) < (try integer(right)),
         case "-le" -> (try integer(left)) <= (try integer(right)),
-        case "-nt" -> try newer(left, right, operator),
-        case "-ot" -> try newer(right, left, operator),
-        case _ -> try same_file(left, right)
+        case "-nt" -> newer(left, right),
+        case "-ot" -> newer(right, left),
+        case _ -> same_file(left, right)
     }
 }
 
@@ -225,26 +213,14 @@ func is_whole_number(text: String) -> Bool {
 
 // Whether `left` changed after `right`. A file that is there is newer than one
 // that isn't.
-func newer(left: String, right: String, operator: String) -> Result<Bool, String> {
-    guard let first = try resolve(left) else { return false }
-    guard let second = try resolve(right) else { return true }
-    if first.modified != second.modified { return first.modified > second.modified }
-    if try same_path(left, right) { return false }
-    // `std` gives whole seconds, so which came first is not known.
-    "{operator}: {left} and {right} changed within the same second"
+func newer(left: String, right: String) -> Bool {
+    guard let first = resolve(left) else { return false }
+    guard let second = resolve(right) else { return true }
+    first.modified > second.modified
 }
 
-func same_path(left: String, right: String) -> Result<Bool, String> {
-    let first = try Path(left).canonical() catch { return "{error}" }
-    let second = try Path(right).canonical() catch { return "{error}" }
-    first.as_string() == second.as_string()
-}
-
-func same_file(left: String, right: String) -> Result<Bool, String> {
-    guard let first = try resolve(left) else { return false }
-    guard let second = try resolve(right) else { return false }
-    if try same_path(left, right) { return true }
-    if first.kind != second.kind || first.size != second.size || first.modified != second.modified { return false }
-    // They may be two names of one file, which only an inode number would tell.
-    "-ef: {left} and {right} look alike, and may be one file or two"
+func same_file(left: String, right: String) -> Bool {
+    guard let first = resolve(left) else { return false }
+    guard let second = resolve(right) else { return false }
+    first.is_same_file(&second)
 }

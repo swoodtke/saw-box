@@ -50,8 +50,8 @@ Each of these waits for something in Saw's standard library:
   at the right moment is followed. Nor can it remove a tree in which a path gets
   longer than the system takes, which is 1,024 bytes on macOS.
 - `xargs` hands on no argument that is not UTF-8 text, and stops at one.
-- `test` can't tell a file's mode, owner or kind of device, nor a terminal, nor
-  which of two files changed first within a second. It says so, with status 2.
+- `test` doesn't look at a file's mode or owner yet, nor for a terminal. It says
+  so, with status 2.
 
 ## Licence
 
