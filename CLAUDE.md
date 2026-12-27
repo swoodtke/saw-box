@@ -39,6 +39,9 @@ In the repository's root: `blade build`, `blade run ARGS`, `blade test`,
 - A command opens a file with `Streams.open`, which knows `-`, complains by
   itself, and gives a test its input. `Input` (`src/input.saw`) reads a piece at
   a time, and a piece may end anywhere, inside a character too.
+- Arguments and names of files are `SystemText`, whose bytes need not be text.
+  `src/names.saw` puts them together. Output gets them whole, with `write`, and a
+  complaint gets `shown()`. Never read one back from what `shown()` gave.
 - `src/options.saw` reads options for every command that has any. `echo`, `test`
   and `printf` don't use it, because POSIX gives them rules of their own.
 - `Streams.complain` writes `NAME: what: why`, and `Streams.show_usage` the usage.

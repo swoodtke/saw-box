@@ -2,8 +2,9 @@
 
 import std.directory.{Directory}
 import std.env.{Env}
-import std.path.{Path}
+import std.path.{Path, SystemText}
 import input.{reason}
+import names.{as_name}
 import options.{OptionReader}
 import paths.{dir_name}
 import streams.{OutputError, Streams}
@@ -11,7 +12,7 @@ import streams.{OutputError, Streams}
 /// `pwd [-L | -P]`: writes where it was started. With `-L`, which is what it does
 /// anyway, that is the way the shell went there, links and all; with `-P` there
 /// are no links in it.
-public func run_pwd(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_pwd(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var logical = true
     var reader = OptionReader("LP", names: "logical=L physical=P")
     while {
@@ -24,7 +25,8 @@ public func run_pwd(args: &[String], streams: &var Streams) -> Result<Int, Outpu
     }
     if reader.operands() < args.len() { return pwd_usage(&var streams) }
     guard let path = current(logical, &var streams) else { return 1 }
-    try streams.out.write("{path}\n")
+    try streams.out.write(path)
+    try streams.out.write("\n")
     0
 }
 
@@ -35,19 +37,19 @@ func pwd_usage(streams: &var Streams) -> Int {
 
 /// The current directory, or `None` after a complaint. With `logical` it is what
 /// the shell calls it, when that is an absolute path to it without a `.` or `..`.
-public func current(logical: Bool, streams: &var Streams) -> String? {
+public func current(logical: Bool, streams: &var Streams) -> SystemText? {
     let physical = try Directory.current() catch {
         streams.complain("the current directory: {reason(error)}")
         return None
     }
     if logical && let shell = try? Env.get("PWD") && is_plain(shell) {
-        if let real = try? Path(shell).canonical() && real == physical { return shell }
+        if let real = try? Path(shell).canonical() && real == physical { return as_name(shell) }
     }
-    let shown = try physical.to_string() catch {
+    let whole = try physical.to_system_text() catch {
         streams.complain("the current directory: {reason(error)}")
         return None
     }
-    shown
+    whole
 }
 
 // Whether a path is absolute and has no `.` or `..` in it.
@@ -60,7 +62,7 @@ func is_plain(path: String) -> Bool {
 
 /// `mkdir [-pv] DIR...`: makes directories, with `-p` the ones they are to be in
 /// too, and then one that is there already is no mistake.
-public func run_mkdir(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var parents = false
     var tells = false
     var reader = OptionReader("m:pv", names: "mode=m parents=p verbose=v")
@@ -94,12 +96,12 @@ public func run_mkdir(args: &[String], streams: &var Streams) -> Result<Int, Out
                 made = false
                 // Whatever the reason is, one that is there will do.
                 if not parents || not Directory.exists(Path(part)) {
-                    streams.complain("{part}: {reason(error)}")
+                    streams.complain("{part.shown()}: {reason(error)}")
                     status = 1
                     break
                 }
             }
-            if tells && made { try streams.out.write("mkdir: created directory '{part}'\n") }
+            if tells && made { try streams.out.write("mkdir: created directory '{part.shown()}'\n") }
             if end == path.len() { break }
         }
     }
@@ -113,7 +115,7 @@ func mkdir_usage(streams: &var Streams) -> Int {
 
 // Where the component of `path` after `from` ends, with the slashes that follow
 // the last one.
-func next_end(path: String, from: Int) -> Int {
+func next_end(path: SystemText, from: Int) -> Int {
     var at = from
     while at < path.len() && path.byte_at(at) == 0x2F { at += 1 }
     while at < path.len() && path.byte_at(at) != 0x2F { at += 1 }
@@ -124,7 +126,7 @@ func next_end(path: String, from: Int) -> Int {
 
 /// `rmdir [-pv] DIR...`: removes empty directories, with `-p` then the one that
 /// each was in, and so on through its path.
-public func run_rmdir(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_rmdir(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var parents = false
     var tells = false
     var reader = OptionReader("pv", names: "parents=p verbose=v")
@@ -142,13 +144,13 @@ public func run_rmdir(args: &[String], streams: &var Streams) -> Result<Int, Out
         var path = args[i]
         while {
             try Directory.remove(Path(path)) catch {
-                streams.complain("{path}: {reason(error)}")
+                streams.complain("{path.shown()}: {reason(error)}")
                 status = 1
                 break
             }
-            if tells { try streams.out.write("rmdir: removed directory '{path}'\n") }
+            if tells { try streams.out.write("rmdir: removed directory '{path.shown()}'\n") }
             path = dir_name(path)
-            if not parents || path == "." || path == "/" { break }
+            if not parents || path.is(".") || path.is("/") { break }
         }
     }
     status

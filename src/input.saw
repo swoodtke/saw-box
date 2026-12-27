@@ -2,7 +2,7 @@
 
 import std.data.{Data}
 import std.file.{File}
-import std.path.{Path}
+import std.path.{Path, SystemText}
 import std.systemerror.{SystemError, SystemErrorKind}
 
 // How much one read asks for.
@@ -17,7 +17,7 @@ public struct Input: NoCopy {
 
 extension Input {
     /// The file at `path`.
-    public static func open(path: String) -> Result<Input, SystemError> {
+    public static func open(path: SystemText) -> Result<Input, SystemError> {
         let file = try File.open(Path(path))
         Input(file: move file, kept: Data())
     }
@@ -74,13 +74,13 @@ extension Input {
 }
 
 /// The size of the file that `path` leads to, or `None` when there is none.
-public func size_at(path: String) -> Int? {
+public func size_at(path: SystemText) -> Int? {
     guard let data = try? File.metadata(Path(path), follow_links: true) else { return None }
     data.size
 }
 
 /// What a complaint calls the file that `operand` names.
-public func title(operand: String) -> String { if operand == "-" { "standard input" } else { operand } }
+public func title(operand: SystemText) -> String { if operand.is("-") { "standard input" } else { operand.shown() } }
 
 /// Whether an error says that a path leads to nothing, since a part of it isn't
 /// there or is no directory.

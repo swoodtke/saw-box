@@ -88,8 +88,6 @@ func errors() {
           "y\nyes: standard output: Broken pipe\n1\n")
     // Bytes of any kind go out as they are.
     check("$b/printf '\\377\\0\\303' | $b/od -An -tx1", " ff 00 c3\n")
-    // An argument that is not text.
-    check("$b/echo \"$(printf '\\377')\" 2>/dev/null", "", status: 2)
 }
 
 // Output goes out in pieces, which may end inside a character.
@@ -225,6 +223,8 @@ func following() {
 func by_name() {
     follow("-F h", "told; echo 3 >h; see 3; echo 4 >>h; see '3\n4'", "3\n4\n", complaints: "tail: h: No such file or directory\n")
     // What was added to the file before it went comes first.
+    // Standard input has no name to go with.
+    follow("-F - <f", "see 1; echo 3 >>f; see '1\n3'", "1\n3\n")
     follow("-F f", "see 1; echo 3 >>f; mv f h; told; echo 45 >f; see '1\n3\n45'",
            "1\n3\n45\n", complaints: "tail: f: gone\n")
     follow("-F f", "see 1; echo 345 >h; mv h f; see '1\n345'", "1\n345\n", complaints: "tail: f: another file now\n")
@@ -280,7 +280,7 @@ func moving_away() {
 
 func empty_names() {
     check("cd $b; ./rm '' 2>&1", "rm: : No such file or directory\n", status: 1)
-    check("cd $b; echo 1 >f1; ./rm -f '' f1 2>&1; ls f1 2>/dev/null", "", status: 1)
+    check("cd $b; echo 1 >f1; ./rm -f '' f1 2>&1; test -e f1", "", status: 1)
 }
 
 // `tee` with an interrupt between two lines. It has shown the first, so that it

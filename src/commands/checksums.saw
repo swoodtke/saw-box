@@ -2,10 +2,11 @@
 
 import std.data.{Data}
 import std.file.{File}
-import std.path.{Path}
+import std.path.{Path, SystemText}
 import digests.{Algorithm, Digest}
 import input.{reason, title}
 import lines.{Lines}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 
@@ -31,7 +32,7 @@ struct Request {
 /// `md5sum [-b] [--tag] [FILE...]` writes the digest of each file, and
 /// `md5sum -c [-s] [--ignore-missing] [--quiet] [--strict] [FILE...]` reads such
 /// lines and says which of the files still have the digest that is given.
-public func run_checksum(args: &[String], algorithm: Algorithm, streams: &var Streams) -> Result<Int, OutputError> {
+public func run_checksum(args: &[SystemText], algorithm: Algorithm, streams: &var Streams) -> Result<Int, OutputError> {
     var request = Request(algorithm: algorithm, check: false, binary: false, tag: false, ignore_missing: false,
                           quiet: false, silent: false, strict: false)
     var reader = OptionReader("bcs", names: "binary=b check=c ignore-missing=\u{1} quiet=\u{2} status=s strict=\u{3} tag=\u{4}")
@@ -62,7 +63,7 @@ public func run_checksum(args: &[String], algorithm: Algorithm, streams: &var St
     let first = reader.operands()
     var status = 0
     for i in first..args.len().max(first + 1) {
-        let operand = if i < args.len() { args[i] } else { "-" }
+        let operand = if i < args.len() { args[i] } else { as_name("-") }
         if request.check {
             if not (try check_list(operand, &request, &var streams)) { status = 1 }
             continue
@@ -82,7 +83,7 @@ func checksum_usage(streams: &var Streams) -> Int {
 }
 
 // The digest of a file, or `None` after a complaint.
-func digest_of(operand: String, algorithm: Algorithm, streams: &var Streams) -> String? {
+func digest_of(operand: SystemText, algorithm: Algorithm, streams: &var Streams) -> String? {
     guard var input = streams.open(operand) else { return None }
     var digest = Digest(algorithm)
     while {
@@ -97,71 +98,73 @@ func digest_of(operand: String, algorithm: Algorithm, streams: &var Streams) -> 
 
 // Writes one line. A name with a newline or a backslash in it has them as `\n`
 // and `\\`, and then the line begins with a backslash.
-func write_digest(digest: String, name: String, request: &Request, streams: &var Streams) -> Result<Void, OutputError> {
+func write_digest(digest: String, name: SystemText, request: &Request, streams: &var Streams) -> Result<Void, OutputError> {
     let shown = escaped(name)
     if shown != name { try streams.out.write("\\") }
-    if request.tag { return streams.out.write("{request.algorithm.name()} ({shown}) = {digest}\n") }
-    streams.out.write("{digest} {if request.binary { "*" } else { " " }}{shown}\n")
+    try streams.out.write(if request.tag { "{request.algorithm.name()} (" } else { "{digest} {if request.binary { "*" } else { " " }}" })
+    try streams.out.write(shown)
+    streams.out.write(if request.tag { ") = {digest}\n" } else { "\n" })
 }
 
-func escaped(name: String) -> String {
-    var text = StringBuilder()
-    for byte in name.bytes() {
-        match byte as UInt8 {
-            case 0x0A -> try! text.append("\\n"),
-            case 0x0D -> try! text.append("\\r"),
-            case 0x5C -> try! text.append("\\\\"),
-            case _ -> try! text.append(byte)
+func escaped(name: SystemText) -> SystemText {
+    let bytes = name.bytes()
+    var text = Data()
+    for i in 0..bytes.len() {
+        let letter = match bytes[i] {
+            case 0x0A -> 0x6E, case 0x0D -> 0x72, case 0x5C -> 0x5C,
+            case _ -> 0u8
         }
+        if letter != 0 { try! text.push(0x5C) }
+        try! text.push(if letter != 0 { letter } else { bytes[i] })
     }
-    text.build()
+    try! SystemText(text)
 }
 
 // The name that `escaped` made `text` of, or `None` when it can't have.
-func unescaped(text: String) -> String? {
-    var name = StringBuilder()
+func unescaped(text: SystemText) -> SystemText? {
+    var name = Data()
     var at = 0
     while at < text.len() {
-        var byte = text.byte_at(at)
+        var byte = text.byte_at(at) as UInt8
         at += 1
         if byte == 0x5C {
             if at == text.len() { return None }
             byte = match text.byte_at(at) as UInt8 {
-                case 0x6E -> Byte(0x0A), case 0x72 -> Byte(0x0D), case 0x5C -> Byte(0x5C),
+                case 0x6E -> 0x0A, case 0x72 -> 0x0D, case 0x5C -> 0x5C,
                 case _ -> { return None }
             }
             at += 1
         }
-        try! name.append(byte)
+        try! name.push(byte)
     }
-    name.build()
+    try! SystemText(name)
 }
 
 // A line of a list: the digest a file should have.
-struct Entry {
+struct Entry: NoCopy {
     digest: String
-    name: String
+    name: SystemText
 }
 
 // Reads a line that `write_digest` could have written, with one blank or two, or
 // as `--tag` has it. `None` when it is no such line.
 func read_entry(line: Data, algorithm: Algorithm) -> Entry? {
-    guard var text = try? line.to_string() else { return None }
+    guard var text = try? SystemText(line) else { return None }
     let has_escapes = text.starts_with("\\")
     if has_escapes { text = text.substring(1, text.len()) }
     let digits = algorithm.digits()
     let front = "{algorithm.name()} ("
     var digest = ""
-    var name = ""
+    var name = text
     if text.starts_with(front) {
         // `) = ` and the digest are at the end, whatever the name holds.
         let end = text.len() - digits - 4
-        if end <= front.len() || not has_at(text, end, ") = ") { return None }
-        digest = text.substring(end + 4, text.len())
+        if end <= front.len() || not text.substring(end, end + 4).is(") = ") { return None }
+        digest = text.substring(end + 4, text.len()).shown()
         name = text.substring(front.len(), end)
     } else {
         if text.len() < digits + 2 || text.byte_at(digits) != 0x20 { return None }
-        digest = text.substring(0, digits)
+        digest = text.substring(0, digits).shown()
         let marked = text.byte_at(digits + 1) == 0x20 || text.byte_at(digits + 1) == 0x2A
         name = text.substring(digits + (if marked { 2 } else { 1 }), text.len())
     }
@@ -177,14 +180,8 @@ func read_entry(line: Data, algorithm: Algorithm) -> Entry? {
     Entry(digest: digest.to_lowercase(), name: name)
 }
 
-// Whether `part` is at `at`, which may be inside a character.
-func has_at(text: String, at: Int, part: String) -> Bool {
-    for i in 0..part.len() { if text.byte_at(at + i) != part.byte_at(i) { return false } }
-    true
-}
-
 // Checks every file of a list. Returns whether all is as the list says.
-func check_list(operand: String, request: &Request, streams: &var Streams) -> Result<Bool, OutputError> {
+func check_list(operand: SystemText, request: &Request, streams: &var Streams) -> Result<Bool, OutputError> {
     guard var input = streams.open(operand) else { return false }
     var lines = Lines(move input)
     var entries = 0
@@ -203,7 +200,7 @@ func check_list(operand: String, request: &Request, streams: &var Streams) -> Re
             continue
         }
         entries += 1
-        if request.ignore_missing && entry.name != "-" && not File.exists(Path(entry.name)) { continue }
+        if request.ignore_missing && not entry.name.is("-") && not File.exists(Path(entry.name)) { continue }
         let digest = digest_of(entry.name, request.algorithm, &var streams)
         var result = "OK"
         if let known = digest {
@@ -218,7 +215,9 @@ func check_list(operand: String, request: &Request, streams: &var Streams) -> Re
         }
         if request.silent || (request.quiet && result == "OK") { continue }
         let shown = escaped(entry.name)
-        try streams.out.write("{if shown == entry.name { "" } else { "\\" }}{shown}: {result}\n")
+        if shown != entry.name { try streams.out.write("\\") }
+        try streams.out.write(shown)
+        try streams.out.write(": {result}\n")
     }
     if entries == 0 {
         streams.complain("{title(operand)}: no line of it is a {request.algorithm.name()} checksum")

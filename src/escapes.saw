@@ -23,10 +23,10 @@ public enum Escape {
 }
 
 /// Reads the escape whose backslash is at `at` in `text`.
-public func read_escape(text: &String, at: Int, style: EscapeStyle) -> Escape {
+public func read_escape(text: &[UInt8], at: Int, style: EscapeStyle) -> Escape {
     let start = at + 1
     if start >= text.len() { return Escape.Literal }
-    let letter = text.byte_at(start)
+    let letter = text[start]
     let in_format = match style { case Format -> true, case _ -> false }
     let in_echo = match style { case Echo -> true, case _ -> false }
     if letter >= 0x30 && letter <= 0x37 {
@@ -34,7 +34,7 @@ public func read_escape(text: &String, at: Int, style: EscapeStyle) -> Escape {
         if in_echo { return Escape.Literal }
         return read_digits(&text, start, 8, 3)
     }
-    let value: UInt8 = match letter as UInt8 {
+    let value: UInt8 = match letter {
         case 0x5C -> 0x5C,                      // \\
         case 0x61 -> 0x07,                      // \a
         case 0x62 -> 0x08,                      // \b
@@ -46,7 +46,7 @@ public func read_escape(text: &String, at: Int, style: EscapeStyle) -> Escape {
         case 0x76 -> 0x0B,                      // \v
         case 0x63 -> { return Escape.Stop },    // \c
         case 0x78 -> {                          // \x
-            if start + 1 >= text.len() || digit_value(text.byte_at(start + 1)) >= 16 {
+            if start + 1 >= text.len() || digit_value(Byte(text[start + 1])) >= 16 {
                 return Escape.MissingDigits
             }
             return read_digits(&text, start + 1, 16, 2)
@@ -59,11 +59,11 @@ public func read_escape(text: &String, at: Int, style: EscapeStyle) -> Escape {
 
 // Up to `most` digits from `from` on. No digits are zero, and of a number too
 // large for a byte the low eight bits count.
-func read_digits(text: &String, from: Int, radix: Int, most: Int) -> Escape {
+func read_digits(text: &[UInt8], from: Int, radix: Int, most: Int) -> Escape {
     var value = 0
     var next = from
     while next < text.len() && next - from < most {
-        let digit = digit_value(text.byte_at(next))
+        let digit = digit_value(Byte(text[next]))
         if digit >= radix { break }
         value = value * radix + digit
         next += 1

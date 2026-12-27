@@ -5,9 +5,11 @@
 //! them in order.
 
 import std.data.{Data}
+import std.path.{SystemText}
 import arguments.{read_count}
 import characters.{STRAY, decode, push_character, whole_characters}
 import input.{reason}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 
@@ -121,24 +123,25 @@ struct Unit {
 }
 
 // Reads the escapes and characters of `text`.
-func read_units(text: String) -> Vector<Unit> {
+func read_units(argument: SystemText) -> Vector<Unit> {
     // Octal escapes give bytes, and several may make one character.
+    let text = argument.bytes()
     var bytes = Data()
     var escaped: Vector<Bool> = []
     var at = 0
     while at < text.len() {
-        var byte = text.byte_at(at) as UInt8
+        var byte = text[at]
         at += 1
         var escape = false
         if byte == 0x5C && at < text.len() {
             escape = true
-            byte = text.byte_at(at) as UInt8
+            byte = text[at]
             at += 1
             if byte >= 0x30 && byte <= 0x37 {
                 var value = byte as Int - 0x30
                 for _ in 0..2 {
-                    if at == text.len() || text.byte_at(at) < 0x30 || text.byte_at(at) > 0x37 { break }
-                    let next = value * 8 + text.byte_at(at) as Int - 0x30
+                    if at == text.len() || text[at] < 0x30 || text[at] > 0x37 { break }
+                    let next = value * 8 + text[at] as Int - 0x30
                     // `\400` is `\40` and a `0`.
                     if next > 0xFF { break }
                     value = next
@@ -168,7 +171,7 @@ func read_units(text: String) -> Vector<Unit> {
 
 // Reads an operand. `second` says that it is the second one. An error is what is
 // wrong with it.
-func read_array(text: String, second: Bool) -> Result<Array, String> {
+func read_array(text: SystemText, second: Bool) -> Result<Array, String> {
     let units = read_units(text)
     var array = Array(runs: [])
     var at = 0
@@ -391,7 +394,7 @@ extension Work {
 ///
 /// When the second string is shorter, its last character stands for the ones
 /// that are missing, or with `-t` the first string is cut to its length.
-public func run_tr(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_tr(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var complement = false
     var deletes = false
     var squeezes = false
@@ -417,7 +420,7 @@ public func run_tr(args: &[String], streams: &var Streams) -> Result<Int, Output
     let translates = count == 2 && not deletes
 
     var first = try read_array(args[at], false) catch {
-        streams.complain("{args[at]}: {error}")
+        streams.complain("{args[at].shown()}: {error}")
         return 1
     }
     if complement { first = first.complement() }
@@ -426,12 +429,12 @@ public func run_tr(args: &[String], streams: &var Streams) -> Result<Int, Output
     if count == 2 {
         let text = args[at + 1]
         var second = try read_array(text, true) catch {
-            streams.complain("{text}: {error}")
+            streams.complain("{text.shown()}: {error}")
             return 1
         }
         if translates {
             try fit(&var second, &first) catch {
-                streams.complain("{text}: {error}")
+                streams.complain("{text.shown()}: {error}")
                 return 1
             }
             if second.len() == 0 && not truncates {
@@ -465,7 +468,7 @@ func tr_usage(streams: &var Streams) -> Int {
 }
 
 func copy(work: &Work, streams: &var Streams) -> Result<Int, OutputError> {
-    guard var input = streams.open("-") else { return 1 }
+    guard var input = streams.open(as_name("-")) else { return 1 }
     var last = DELETED
     // A character that a piece cut waits here for the rest of it.
     var held = Data()

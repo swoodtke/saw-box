@@ -1,8 +1,10 @@
 //! `cmp`.
 
 import std.data.{Data}
+import std.path.{SystemText}
 import arguments.{read_count}
 import input.{Input, reason, title}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 
@@ -13,7 +15,7 @@ public static CMP_FAILED: Int = 2
 
 // One of the two files.
 struct Side: NoCopy {
-    operand: String
+    operand: SystemText
     input: Input
     // What was read, and how much of it was compared.
     held: Data
@@ -50,7 +52,7 @@ extension Side {
 ///
 /// Without a second file it is standard input. `-n` compares no more than so
 /// many bytes, and a skip passes over the beginning of its file.
-public func run_cmp(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_cmp(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var lists = false
     var silent = false
     var most = Int.max
@@ -82,11 +84,11 @@ public func run_cmp(args: &[String], streams: &var Streams) -> Result<Int, Outpu
     if count < 1 || count > 4 { return cmp_usage(&var streams) }
     var sides: Vector<Side> = []
     for i in 0..2 {
-        let operand = if i < count { args[first + i] } else { "-" }
+        let operand = if i < count { args[first + i] } else { as_name("-") }
         var skip = 0
         if i + 2 < count {
-            guard let bytes = read_count(args[first + i + 2]) else {
-                streams.complain("{args[first + i + 2]}: not a number of bytes")
+            guard let bytes = read_count(args[first + i + 2].shown()) else {
+                streams.complain("{args[first + i + 2].shown()}: not a number of bytes")
                 return CMP_FAILED
             }
             skip = bytes
@@ -128,7 +130,7 @@ public func run_cmp(args: &[String], streams: &var Streams) -> Result<Int, Outpu
                 } else {
                     " after byte {bytes}, in line {lines + 1}"
                 }
-                streams.complain("EOF on {name}{place}")
+                streams.complain("EOF on {name.shown()}{place}")
             }
             return DIFFERENT
         }
@@ -140,7 +142,10 @@ public func run_cmp(args: &[String], streams: &var Streams) -> Result<Int, Outpu
                 status = DIFFERENT
                 if silent { return DIFFERENT }
                 if not lists {
-                    try streams.out.write("{sides[0].operand} {sides[1].operand} differ: char {bytes + i + 1}, line {lines + 1}\n")
+                    try streams.out.write(sides[0].operand)
+                    try streams.out.write(" ")
+                    try streams.out.write(sides[1].operand)
+                    try streams.out.write(" differ: char {bytes + i + 1}, line {lines + 1}\n")
                     return DIFFERENT
                 }
                 let octal = a.to_string(radix: 8)

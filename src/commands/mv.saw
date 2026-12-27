@@ -2,9 +2,10 @@
 
 import std.directory.{Directory}
 import std.file.{File, FileKind}
-import std.path.{Path}
+import std.path.{Path, SystemText}
 import std.systemerror.{SystemErrorKind}
 import input.{reason}
+import names.{as_name, joined}
 import options.{OptionReader}
 import paths.{base_name}
 import prompts.{Prompter}
@@ -13,7 +14,7 @@ import streams.{OutputError, Streams}
 /// `mv [-finv] SOURCE TARGET` and `mv [-finv] SOURCE... DIR`: gives files another
 /// name, or puts them into a directory. What is there already is replaced, with
 /// `-i` after a question and with `-n` not at all.
-public func run_mv(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var asks = false
     var spares = false
     var tells = false
@@ -43,7 +44,7 @@ public func run_mv(args: &[String], streams: &var Streams) -> Result<Int, Output
     let target = args[args.len() - 1]
     let into = Directory.exists(Path(target))
     if not into && args.len() - first > 2 {
-        streams.complain("{target}: Not a directory")
+        streams.complain("{target.shown()}: Not a directory")
         return 1
     }
     var prompter = Prompter()
@@ -51,25 +52,25 @@ public func run_mv(args: &[String], streams: &var Streams) -> Result<Int, Output
     for i in first..args.len() - 1 {
         let source = args[i]
         let data = try File.metadata(Path(source)) catch {
-            streams.complain("{source}: {reason(error)}")
+            streams.complain("{source.shown()}: {reason(error)}")
             status = 1
             continue
         }
         // Only a directory can take a name that ends in a slash.
         if not into && target.ends_with("/") && data.kind != FileKind.Directory {
-            streams.complain("{target}: Not a directory")
+            streams.complain("{target.shown()}: Not a directory")
             status = 1
             continue
         }
         let place = if not into {
             target
         } else if target.ends_with("/") {
-            "{target}{base_name(source, "")}"
+            joined(target, base_name(source, as_name("")))
         } else {
-            "{target}/{base_name(source, "")}"
+            joined(joined(target, as_name("/")), base_name(source, as_name("")))
         }
         if (asks || spares) && (try? File.metadata(Path(place))).is_some() {
-            if spares || not prompter.agrees("replace '{place}'?", &var streams) { continue }
+            if spares || not prompter.agrees("replace '{place.shown()}'?", &var streams) { continue }
         }
         try File.rename(Path(source), Path(place)) catch {
             let problem = if error.kind() == SystemErrorKind.DifferentFileSystem {
@@ -79,11 +80,11 @@ public func run_mv(args: &[String], streams: &var Streams) -> Result<Int, Output
             } else {
                 reason(error)
             }
-            streams.complain("{source} to {place}: {problem}")
+            streams.complain("{source.shown()} to {place.shown()}: {problem}")
             status = 1
             continue
         }
-        if tells { try streams.out.write("renamed '{source}' -> '{place}'\n") }
+        if tells { try streams.out.write("renamed '{source.shown()}' -> '{place.shown()}'\n") }
     }
     status
 }

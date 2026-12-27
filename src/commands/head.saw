@@ -1,7 +1,9 @@
 //! `head`.
 
+import std.path.{SystemText}
 import input.{Input, reason, title}
 import arguments.{read_count}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 
@@ -15,7 +17,7 @@ enum Amount {
 /// file. `-LINES` is `-n LINES`, and the last of several amounts counts. With
 /// more than one file, each comes under its name, or never with `-q` and always
 /// with `-v`.
-public func run_head(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_head(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var amount = Amount.Lines(count: 10)
     var headers: Bool? = None
     // The argument that `-LINES` stands in, whose digits come one at a time.
@@ -52,7 +54,7 @@ public func run_head(args: &[String], streams: &var Streams) -> Result<Int, Outp
     let titled = headers ?? (args.len() - first > 1)
     if first == args.len() {
         if titled { try streams.out.write("==> - <==\n") }
-        return if try copy_head("-", amount, &var streams) { 0 } else { 1 }
+        return if try copy_head(as_name("-"), amount, &var streams) { 0 } else { 1 }
     }
     var status = 0
     var written = 0
@@ -63,7 +65,9 @@ public func run_head(args: &[String], streams: &var Streams) -> Result<Int, Outp
         }
         if titled {
             if written > 0 { try streams.out.write("\n") }
-            try streams.out.write("==> {args[i]} <==\n")
+            try streams.out.write("==> ")
+            try streams.out.write(args[i])
+            try streams.out.write(" <==\n")
         }
         written += 1
         if not (try copy_start(&var input, args[i], amount, &var streams)) { status = 1 }
@@ -76,14 +80,14 @@ func head_usage(streams: &var Streams) -> Int {
     1
 }
 
-func copy_head(operand: String, amount: Amount, streams: &var Streams) -> Result<Bool, OutputError> {
+func copy_head(operand: SystemText, amount: Amount, streams: &var Streams) -> Result<Bool, OutputError> {
     guard var input = streams.open(operand) else { return false }
     copy_start(&var input, operand, amount, &var streams)
 }
 
 // Copies `amount` of `input` and leaves it just past that. False after a
 // complaint.
-func copy_start(input: &var Input, operand: String, amount: Amount,
+func copy_start(input: &var Input, operand: SystemText, amount: Amount,
                 streams: &var Streams) -> Result<Bool, OutputError> {
     var left = match amount { case Lines(count) -> count, case Bytes(count) -> count }
     while left > 0 {

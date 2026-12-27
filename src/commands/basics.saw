@@ -1,35 +1,36 @@
 //! `true`, `false`, `yes` and `clear`.
 
+import std.data.{Data}
+import std.path.{SystemText}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 
 /// `true`: succeeds, whatever its arguments.
-public func run_true(_args: &[String], _streams: &var Streams) -> Result<Int, OutputError> { 0 }
+public func run_true(_args: &[SystemText], _streams: &var Streams) -> Result<Int, OutputError> { 0 }
 
 /// `false`: fails, whatever its arguments.
-public func run_false(_args: &[String], _streams: &var Streams) -> Result<Int, OutputError> { 1 }
+public func run_false(_args: &[SystemText], _streams: &var Streams) -> Result<Int, OutputError> { 1 }
 
 /// `yes [STRING...]`: writes its operands, or `y`, until it can't.
-public func run_yes(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_yes(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var reader = OptionReader("")
     let _ = try reader.next(&args) catch {
         streams.complain("{error}")
         streams.show_usage("yes [STRING...]")
         return 1
     }
-    var line = StringBuilder()
+    var line = Data()
     for i in reader.operands()..args.len() {
-        if i > reader.operands() { try! line.append(" ") }
-        try! line.append(args[i])
+        if i > reader.operands() { try! line.push(0x20) }
+        try! line.append(args[i].bytes())
     }
-    if reader.operands() == args.len() { try! line.append("y") }
-    try! line.append("\n")
-    let text = line.build()
-    while { try streams.out.write(text) }
+    if reader.operands() == args.len() { try! line.push(0x79) }
+    try! line.push(0x0A)
+    while { try streams.out.write_bytes(line) }
 }
 
 /// `clear`: empties the terminal and what it has scrolled away.
-public func run_clear(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_clear(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     if args.len() > 0 {
         streams.show_usage("clear")
         return 1

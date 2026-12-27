@@ -1,7 +1,9 @@
 //! `cat`.
 
 import std.data.{Data}
+import std.path.{SystemText}
 import input.{reason, title}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 
@@ -33,7 +35,7 @@ struct State {
 /// `cat [-AbeEnstTuv] [FILE...]`: writes the files one after another. `-e` is
 /// `-vE`, `-t` is `-vT`, and `-A` is `-vET`. `-u` asks for no delay, and there is
 /// none without it: what was read is written before the next read.
-public func run_cat(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_cat(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var shown = Shown(numbered: false, only_full: false, squeezed: false, ends: false, tabs: false, hidden: false)
     var plain = true
     var reader = OptionReader("AbeEnstTuv")
@@ -66,7 +68,7 @@ public func run_cat(args: &[String], streams: &var Streams) -> Result<Int, Outpu
     var state = State(line: 0, at_start: true, empty: 0)
     var status = 0
     for i in first..args.len().max(first + 1) {
-        let operand = if i < args.len() { args[i] } else { "-" }
+        let operand = if i < args.len() { args[i] } else { as_name("-") }
         guard var input = streams.open(operand) else {
             status = 1
             continue

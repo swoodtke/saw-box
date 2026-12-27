@@ -6,6 +6,7 @@
 
 import sawbox.commands.rm.{refusal}
 import sawbox.commands.table.{run_command}
+import sawbox.names.{as_name}
 import sawbox.streams.{Streams}
 import std.data.{Data}
 import std.directory.{Directory}
@@ -74,12 +75,12 @@ func main() {
 
 func refusals() {
     let root: Vector<String> = ["/", "//", "////"]
-    for path in root.iter() { assert(refusal(path) == "refusing to remove the root", "{path} is not refused") }
+    for path in root.iter() { assert(refusal(as_name(path)) == "refusing to remove the root", "{path} is not refused") }
     let dots: Vector<String> = [".", "..", "./", "..//", "a/.", "a/..", "a/../", "/.", "/..", "/a/..", "../..", "../."]
-    for path in dots.iter() { assert(refusal(path) == "refusing to remove `.` or `..`", "{path} is not refused") }
-    assert(refusal("") == "No such file or directory", "an empty path is not refused")
+    for path in dots.iter() { assert(refusal(as_name(path)) == "refusing to remove `.` or `..`", "{path} is not refused") }
+    assert(refusal(as_name("")) == "No such file or directory", "an empty path is not refused")
     let fine: Vector<String> = ["a", "a/", "...", ".a", "..a", "a.", "a..", "/a", "../a", "./a", "a/..b/", "/a/b"]
-    for path in fine.iter() { assert(refusal(path) == None, "{path} is refused") }
+    for path in fine.iter() { assert(refusal(as_name(path)) == None, "{path} is refused") }
 }
 
 func files() {

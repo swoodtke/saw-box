@@ -1,0 +1,52 @@
+//! Arguments and the names of files. Both may be any bytes but NUL, and nothing
+//! says that they are text.
+
+import std.data.{Data}
+import std.path.{SystemText}
+
+/// `text`, which has no NUL in it, as an argument.
+public func as_name(text: String) -> SystemText { try! SystemText(text) }
+
+/// `first` with `second` after it.
+public func joined(first: SystemText, second: SystemText) -> SystemText {
+    var bytes = first.bytes()
+    try! bytes.append(second.bytes())
+    try! SystemText(bytes)
+}
+
+/// What is between the slashes of `path`, which is nothing where two are
+/// together and before or after one at an end.
+public func components(path: SystemText) -> Vector<SystemText> {
+    var parts: Vector<SystemText> = []
+    var start = 0
+    for at in 0..=path.len() {
+        if at < path.len() && path.byte_at(at) != 0x2F { continue }
+        try! parts.push(path.substring(start, at))
+        start = at + 1
+    }
+    move parts
+}
+
+/// `text` with `new` for every `old` in it, which is not empty.
+public func with_each(text: SystemText, old: SystemText, new: SystemText) -> SystemText {
+    var bytes = Data()
+    var at = 0
+    while at < text.len() {
+        let end = at + old.len()
+        if end <= text.len() && text.substring(at, end) == old {
+            try! bytes.append(new.bytes())
+            at = end
+        } else {
+            try! bytes.push(text.byte_at(at) as UInt8)
+            at += 1
+        }
+    }
+    try! SystemText(bytes)
+}
+
+/// The bytes from `from` to `end`, with none of them a NUL, for a person to read.
+public func shown_part(bytes: &[UInt8], from: Int, end: Int) -> String {
+    var part = Data()
+    for i in from..end { try! part.push(bytes[i]) }
+    (try! SystemText(part)).shown()
+}

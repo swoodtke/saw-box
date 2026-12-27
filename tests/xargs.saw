@@ -185,7 +185,6 @@ func outcomes() {
     check("printf 'a b' | xargs -n1 /dev/null", "", complaint: "xargs: /dev/null: Permission denied\n", status: 126)
     check("printf 'a b' | xargs -n1 no-such-command", "", complaint: "xargs: no-such-command: No such file or directory\n", status: 127)
     check("printf 'a \"b' | xargs show", "", complaint: "xargs: a quote has no end\n", status: 1)
-    check("printf 'a \\377' | xargs show", "", complaint: "xargs: an argument that is not UTF-8 text: not supported\n", status: 1)
     check("printf 'a\\0b' | xargs show", "", complaint: "xargs: an argument with a NUL in it can't be handed on\n", status: 1)
     check("xargs -a .build/test-xargs/none show", "", complaint: "xargs: .build/test-xargs/none: No such file or directory\n", status: 1)
 }

@@ -1,6 +1,7 @@
 //! Characters in bytes that should be UTF-8, and blanks.
 
 import std.data.{Data}
+import std.path.{SystemText}
 
 /// The character of `text` that begins at the byte `at`. `String.scalar(at:)`
 /// won't do for that: it counts characters, and any may have several bytes.
@@ -35,12 +36,16 @@ public func skip_blanks(bytes: &[UInt8], from: Int, end: Int) -> Int {
 /// Whether `byte` is a space or a tab.
 public func is_blank(byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 }
 
-/// The bytes of a text that is one character, or `None` for any other.
-public func one_character(text: String) -> Vector<UInt8>? {
-    if text.is_empty() || text.scalar(at: 0).to_string().len() != text.len() { return None }
-    var bytes: Vector<UInt8> = []
-    for byte in text.bytes() { try! bytes.push(byte as UInt8) }
-    move bytes
+/// The bytes of an argument that is one character, or one byte that belongs to
+/// none, and `None` for any other.
+public func one_character(text: SystemText) -> Vector<UInt8>? {
+    let bytes = text.bytes()
+    if bytes.is_empty() { return None }
+    let (_, length) = decode(&bytes[..], 0, bytes.len())
+    if length != bytes.len() { return None }
+    var character: Vector<UInt8> = []
+    for i in 0..length { try! character.push(bytes[i]) }
+    move character
 }
 
 /// Where `character` comes first from `from` on, or `end`.

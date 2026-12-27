@@ -7,12 +7,27 @@
 //! Beside POSIX, an option may have a name too: `--check` for `-c`, and
 //! `--lines=5` or `--lines 5` for `-n 5`.
 
+import std.path.{SystemText}
+import characters.{decode}
+import names.{as_name}
+
 /// One option a command line held.
-public struct FoundOption {
+@synthesize
+public struct FoundOption: Copy {
     /// The option's letter.
     letter: Byte
     /// Its value, empty for an option that takes none.
+    raw: SystemText
+    /// The same to look at: each byte that is not text is written as `\xE9` is.
     value: String
+}
+
+extension FoundOption {
+    static func of(letter: Byte, value: SystemText) -> FoundOption {
+        FoundOption(letter: letter, raw: value, value: value.shown())
+    }
+
+    static func bare(letter: Byte) -> FoundOption { FoundOption.of(letter, as_name("")) }
 }
 
 /// What is wrong with a command line.
@@ -76,7 +91,7 @@ extension OptionReader {
     }
 
     /// The next option of `args`, or `None` when the operands begin.
-    public func next(&var self, args: &[String]) -> Result<FoundOption?, OptionError> {
+    public func next(&var self, args: &[SystemText]) -> Result<FoundOption?, OptionError> {
         if self.offset == 0 {
             while self.after_operands && self.index < args.len() && is_operand(args[self.index]) {
                 try! self.passed.push(self.index)
@@ -85,7 +100,7 @@ extension OptionReader {
             if self.index >= args.len() { return None }
             let word = args[self.index]
             if is_operand(word) { return None }
-            if word == "--" {
+            if word.is("--") {
                 self.index += 1
                 return None
             }
@@ -96,60 +111,62 @@ extension OptionReader {
         let word = args[self.index]
         let letter = word.byte_at(self.offset)
         guard let place = self.place_of(letter) else {
-            return OptionError.Unknown(option: word.scalar(at: self.offset).to_string())
+            let bytes = word.bytes()
+            let (_, length) = decode(&bytes[..], self.offset, bytes.len())
+            return OptionError.Unknown(option: word.substring(self.offset, self.offset + length).shown())
         }
         self.offset += 1
         let mark = if place + 1 < self.letters.len() { self.letters.byte_at(place + 1) as UInt8 } else { 0 }
         if mark == 0x3F {
             let rest = word.substring(self.offset, word.len())
             self.advance()
-            return FoundOption(letter: letter, value: rest)
+            return FoundOption.of(letter, rest)
         }
         if mark != 0x3A {
             if self.offset == word.len() { self.advance() }
-            return FoundOption(letter: letter, value: "")
+            return FoundOption.bare(letter)
         }
         let rest = word.substring(self.offset, word.len())
         self.advance()
-        if not rest.is_empty() { return FoundOption(letter: letter, value: rest) }
+        if not rest.is_empty() { return FoundOption.of(letter, rest) }
         if self.index >= args.len() {
-            return OptionError.MissingValue(option: word.substring(word.len() - 1, word.len()))
+            return OptionError.MissingValue(option: name_of(letter))
         }
         let value = args[self.index]
         self.index += 1
-        return FoundOption(letter: letter, value: value)
+        return FoundOption.of(letter, value)
     }
 
     // The option of a word that begins with `--`.
-    func named(&var self, word: String, args: &[String]) -> Result<FoundOption?, OptionError> {
+    func named(&var self, word: SystemText, args: &[SystemText]) -> Result<FoundOption?, OptionError> {
         let end = word.index_of("=") ?? word.len()
-        let name = word.substring(2, end)
+        let name = word.substring(2, end).shown()
         // Nothing in a name can make this find part of another one.
         guard let place = " {self.names}".index_of(" {name}=") else {
-            return OptionError.Unknown(option: word.substring(1, end))
+            return OptionError.Unknown(option: word.substring(1, end).shown())
         }
         let letter = self.names.byte_at(place + name.len() + 1)
         self.index += 1
         if self.letters.contains("{name_of(letter)}?") {
-            return FoundOption(letter: letter, value: if end < word.len() { word.substring(end + 1, word.len()) } else { "" })
+            return if end < word.len() { FoundOption.of(letter, word.substring(end + 1, word.len())) } else { FoundOption.bare(letter) }
         }
         let takes_value = self.place_of(letter).is_some() && self.letters.contains("{name_of(letter)}:")
         if not takes_value {
-            if end < word.len() { return OptionError.NeedlessValue(option: word.substring(1, end)) }
-            return FoundOption(letter: letter, value: "")
+            if end < word.len() { return OptionError.NeedlessValue(option: word.substring(1, end).shown()) }
+            return FoundOption.bare(letter)
         }
-        if end < word.len() { return FoundOption(letter: letter, value: word.substring(end + 1, word.len())) }
-        if self.index == args.len() { return OptionError.MissingValue(option: word.substring(1, end)) }
+        if end < word.len() { return FoundOption.of(letter, word.substring(end + 1, word.len())) }
+        if self.index == args.len() { return OptionError.MissingValue(option: word.substring(1, end).shown()) }
         self.index += 1
-        return FoundOption(letter: letter, value: args[self.index - 1])
+        return FoundOption.of(letter, args[self.index - 1])
     }
 
     /// The index of the first operand, once `next` has returned `None`.
     public func operands(&self) -> Int { self.index }
 
     /// The operands, once `next` has returned `None`, wherever they stand.
-    public func operands_in(&self, args: &[String]) -> Vector<String> {
-        var found: Vector<String> = []
+    public func operands_in(&self, args: &[SystemText]) -> Vector<SystemText> {
+        var found: Vector<SystemText> = []
         for i in 0..self.passed.len() { try! found.push(args[self.passed[i]]) }
         for i in self.index..args.len() { try! found.push(args[i]) }
         move found
@@ -173,10 +190,10 @@ public func name_of(letter: Byte) -> String {
     text.build()
 }
 
-func is_operand(word: String) -> Bool { word.len() < 2 || word.byte_at(0) != 0x2D }
+func is_operand(word: SystemText) -> Bool { word.len() < 2 || word.byte_at(0) != 0x2D }
 
 // Whether `word`, which begins with `-`, goes on as a number does.
-func begins_number(word: String) -> Bool {
+func begins_number(word: SystemText) -> Bool {
     let first = word.byte_at(1)
     if first == 0x2E { return word.len() > 2 && is_digit(word.byte_at(2)) }
     is_digit(first)

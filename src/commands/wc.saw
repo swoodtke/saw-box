@@ -1,6 +1,8 @@
 //! `wc`.
 
+import std.path.{SystemText}
 import input.{reason, title}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 import width.{width_of}
@@ -171,7 +173,7 @@ func is_space(character: Int) -> Bool {
 
 /// `wc [-cLlmw] [FILE...]`: counts lines, words and bytes, or characters. `-L`
 /// gives the columns of the longest line.
-public func run_wc(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_wc(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var shown = Shown(lines: false, words: false, characters: false, bytes: false, widest: false)
     var chosen = 0
     var reader = OptionReader("cLlmw")
@@ -198,8 +200,8 @@ public func run_wc(args: &[String], streams: &var Streams) -> Result<Int, Output
     var status = 0
     var total = Counts.none()
     if files == 0 {
-        guard let counts = count("-", shown.widest, &var streams) else { return 1 }
-        try write_counts(&counts, &shown, "", false, &var streams)
+        guard let counts = count(as_name("-"), shown.widest, &var streams) else { return 1 }
+        try write_counts(&counts, &shown, as_name(""), false, &var streams)
         return 0
     }
     for i in first..args.len() {
@@ -210,12 +212,12 @@ public func run_wc(args: &[String], streams: &var Streams) -> Result<Int, Output
         total.add(counts)
         try write_counts(&counts, &shown, args[i], files > 1, &var streams)
     }
-    if files > 1 { try write_counts(&total, &shown, "total", true, &var streams) }
+    if files > 1 { try write_counts(&total, &shown, as_name("total"), true, &var streams) }
     status
 }
 
 // The counts of one file, or `None` after a complaint.
-func count(operand: String, measuring: Bool, streams: &var Streams) -> Counts? {
+func count(operand: SystemText, measuring: Bool, streams: &var Streams) -> Counts? {
     guard var input = streams.open(operand) else { return None }
     var counter = Counter(measuring: measuring)
     while {
@@ -231,7 +233,7 @@ func count(operand: String, measuring: Bool, streams: &var Streams) -> Counts? {
 
 // Writes one line. A number that stands alone is written as it is, for a script
 // to take; `aligned` says that other lines come above or below.
-func write_counts(counts: &Counts, shown: &Shown, name: String, aligned: Bool,
+func write_counts(counts: &Counts, shown: &Shown, name: SystemText, aligned: Bool,
                   streams: &var Streams) -> Result<Void, OutputError> {
     var numbers: Vector<Int> = []
     if shown.lines { try! numbers.push(counts.lines) }

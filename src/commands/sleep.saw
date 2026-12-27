@@ -1,5 +1,6 @@
 //! `sleep`.
 
+import std.path.{SystemText}
 import decimal.{Decimal, DecimalError}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
@@ -32,7 +33,7 @@ public func parse_interval(text: String) -> Result<Int, DecimalError> {
 }
 
 /// `sleep TIME...`: waits for the sum of its operands.
-public func run_sleep(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_sleep(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var reader = OptionReader("", negative_numbers: true)
     let _ = try reader.next(&args) catch {
         streams.complain("{error}")
@@ -45,12 +46,12 @@ public func run_sleep(args: &[String], streams: &var Streams) -> Result<Int, Out
     }
     var total = 0
     for i in reader.operands()..args.len() {
-        let interval = try parse_interval(args[i]) catch {
-            streams.complain("{args[i]}: {error}")
+        let interval = try parse_interval(args[i].shown()) catch {
+            streams.complain("{args[i].shown()}: {error}")
             return 1
         }
         guard let sum = total.checked_add(interval) else {
-            streams.complain("{args[i]}: {DecimalError.TooLarge}")
+            streams.complain("{args[i].shown()}: {DecimalError.TooLarge}")
             return 1
         }
         total = sum

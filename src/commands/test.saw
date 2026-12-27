@@ -1,7 +1,7 @@
 //! `test` and `[`.
 
 import std.file.{File, FileKind, FileMetadata}
-import std.path.{Path}
+import std.path.{Path, SystemText}
 import streams.{OutputError, Streams}
 
 static TRUE_STATUS: Int = 0
@@ -12,7 +12,7 @@ static DEEPEST: Int = 100
 
 /// `test [EXPRESSION]`: exits with 0 when the expression is true, 1 when it is
 /// false or missing, and 2 when it can't be told.
-public func run_test(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_test(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     let holds = try evaluate(&args) catch {
         streams.complain(error)
         return ERROR_STATUS
@@ -21,8 +21,8 @@ public func run_test(args: &[String], streams: &var Streams) -> Result<Int, Outp
 }
 
 /// `[ EXPRESSION ]`: `test` with a bracket to close it.
-public func run_bracket(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
-    if args.len() == 0 || args[args.len() - 1] != "]" {
+public func run_bracket(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    if args.len() == 0 || not args[args.len() - 1].is("]") {
         streams.complain("] is missing")
         return ERROR_STATUS
     }
@@ -34,30 +34,30 @@ public func run_bracket(args: &[String], streams: &var Streams) -> Result<Int, O
 /// Up to four arguments are read by their number, as POSIX has it, so a string
 /// that looks like an operator is still a string where only one can stand. More
 /// than that is read by `!`, `-a`, `-o` and parentheses.
-public func evaluate(args: &[String]) -> Result<Bool, String> {
+public func evaluate(args: &[SystemText]) -> Result<Bool, String> {
     match args.len() {
         case 0 -> { return false },
         case 1 -> { return not args[0].is_empty() },
         case 2 -> {
-            if args[0] == "!" { return args[1].is_empty() }
+            if args[0].is("!") { return args[1].is_empty() }
             if is_unary(args[0]) { return try unary(args[0], args[1]) }
-            return "{args[0]}: unknown operator"
+            return "{args[0].shown()}: unknown operator"
         },
         case 3 -> {
             if is_binary(args[1]) || is_joining(args[1]) { return try binary(args[0], args[1], args[2]) }
-            if args[0] == "!" { return not (try evaluate(&args[1..])) }
-            if args[0] == "(" && args[2] == ")" { return not args[1].is_empty() }
-            return "{args[1]}: unknown operator"
+            if args[0].is("!") { return not (try evaluate(&args[1..])) }
+            if args[0].is("(") && args[2].is(")") { return not args[1].is_empty() }
+            return "{args[1].shown()}: unknown operator"
         },
         case 4 -> {
-            if args[0] == "!" { return not (try evaluate(&args[1..])) }
-            if args[0] == "(" && args[3] == ")" { return try evaluate(&args[1..3]) }
+            if args[0].is("!") { return not (try evaluate(&args[1..])) }
+            if args[0].is("(") && args[3].is(")") { return try evaluate(&args[1..3]) }
         },
         case _ -> {}
     }
     var reader = Reader(at: 0, depth: 0)
     let value = try reader.any_of(&args)
-    if reader.at < args.len() { return "{args[reader.at]}: not expected here" }
+    if reader.at < args.len() { return "{args[reader.at].shown()}: not expected here" }
     value
 }
 
@@ -68,9 +68,9 @@ struct Reader {
 }
 
 extension Reader {
-    func any_of(&var self, args: &[String]) -> Result<Bool, String> {
+    func any_of(&var self, args: &[SystemText]) -> Result<Bool, String> {
         var value = try self.all_of(&args)
-        while self.at < args.len() && args[self.at] == "-o" {
+        while self.at < args.len() && args[self.at].is("-o") {
             self.at += 1
             let other = try self.all_of(&args)
             value = value || other
@@ -78,9 +78,9 @@ extension Reader {
         value
     }
 
-    func all_of(&var self, args: &[String]) -> Result<Bool, String> {
+    func all_of(&var self, args: &[SystemText]) -> Result<Bool, String> {
         var value = try self.one(&args)
-        while self.at < args.len() && args[self.at] == "-a" {
+        while self.at < args.len() && args[self.at].is("-a") {
             self.at += 1
             let other = try self.one(&args)
             value = value && other
@@ -88,9 +88,9 @@ extension Reader {
         value
     }
 
-    func one(&var self, args: &[String]) -> Result<Bool, String> {
+    func one(&var self, args: &[SystemText]) -> Result<Bool, String> {
         var negated = false
-        while self.at + 1 < args.len() && args[self.at] == "!" && not self.compares(&args) {
+        while self.at + 1 < args.len() && args[self.at].is("!") && not self.compares(&args) {
             negated = not negated
             self.at += 1
         }
@@ -99,24 +99,24 @@ extension Reader {
     }
 
     // Whether the next three arguments are two values and a comparison.
-    func compares(&self, args: &[String]) -> Bool {
+    func compares(&self, args: &[SystemText]) -> Bool {
         self.at + 2 < args.len() && is_binary(args[self.at + 1])
     }
 
-    func primary(&var self, args: &[String]) -> Result<Bool, String> {
+    func primary(&var self, args: &[SystemText]) -> Result<Bool, String> {
         if self.at >= args.len() { return "an expression is missing at the end" }
         let word = args[self.at]
         if self.compares(&args) {
             self.at += 3
             return try binary(word, args[self.at - 2], args[self.at - 1])
         }
-        if word == "(" {
+        if word.is("(") {
             if self.depth == DEEPEST { return "too many parentheses" }
             self.at += 1
             self.depth += 1
             let value = try self.any_of(&args)
             self.depth -= 1
-            if self.at >= args.len() || args[self.at] != ")" { return ") is missing" }
+            if self.at >= args.len() || not args[self.at].is(")") { return ") is missing" }
             self.at += 1
             return value
         }
@@ -129,14 +129,14 @@ extension Reader {
     }
 }
 
-func is_unary(word: String) -> Bool {
+func is_unary(word: SystemText) -> Bool {
     word.len() == 2 && word.byte_at(0) == 0x2D && "bcdefghknprstuwxzGLOS".index_of(word.byte_at(1) as UInt8).is_some()
 }
 
-func is_joining(word: String) -> Bool { word == "-a" || word == "-o" }
+func is_joining(word: SystemText) -> Bool { word.is("-a") || word.is("-o") }
 
-func is_binary(word: String) -> Bool {
-    match word {
+func is_binary(word: SystemText) -> Bool {
+    match word.shown() {
         case "=" -> true, case "==" -> true, case "!=" -> true, case "<" -> true, case ">" -> true,
         case "-eq" -> true, case "-ne" -> true, case "-gt" -> true, case "-ge" -> true,
         case "-lt" -> true, case "-le" -> true, case "-ef" -> true, case "-nt" -> true,
@@ -145,12 +145,13 @@ func is_binary(word: String) -> Bool {
     }
 }
 
-func unary(operator: String, operand: String) -> Result<Bool, String> {
+func unary(name: SystemText, operand: SystemText) -> Result<Bool, String> {
+    let operator = name.shown()
     let letter = operator.byte_at(1) as UInt8
     if letter == 0x6E { return not operand.is_empty() }                 // -n
     if letter == 0x7A { return operand.is_empty() }                     // -z
     if letter == 0x74 {                                                 // -t
-        if operand.to_uint() == None { return false }
+        if operand.shown().to_uint() == None { return false }
         return "{operator}: not supported"
     }
     if letter == 0x68 || letter == 0x4C {                               // -h, -L
@@ -173,10 +174,10 @@ func unary(operator: String, operand: String) -> Result<Bool, String> {
 }
 
 // What `path` leads to, through any links, or `None` when it leads nowhere.
-func resolve(path: String) -> FileMetadata? { try? File.metadata(Path(path), follow_links: true) }
+func resolve(path: SystemText) -> FileMetadata? { try? File.metadata(Path(path), follow_links: true) }
 
-func binary(left: String, operator: String, right: String) -> Result<Bool, String> {
-    match operator {
+func binary(left: SystemText, operator: SystemText, right: SystemText) -> Result<Bool, String> {
+    match operator.shown() {
         case "=" -> left == right,
         case "==" -> left == right,
         case "!=" -> left != right,
@@ -196,7 +197,8 @@ func binary(left: String, operator: String, right: String) -> Result<Bool, Strin
     }
 }
 
-func integer(text: String) -> Result<Int, String> {
+func integer(argument: SystemText) -> Result<Int, String> {
+    let text = argument.shown()
     let digits = text.trim()
     if let value = digits.to_int() { return value }
     if is_whole_number(digits) { return "{text}: number out of range" }
@@ -213,13 +215,13 @@ func is_whole_number(text: String) -> Bool {
 
 // Whether `left` changed after `right`. A file that is there is newer than one
 // that isn't.
-func newer(left: String, right: String) -> Bool {
+func newer(left: SystemText, right: SystemText) -> Bool {
     guard let first = resolve(left) else { return false }
     guard let second = resolve(right) else { return true }
     first.modified > second.modified
 }
 
-func same_file(left: String, right: String) -> Bool {
+func same_file(left: SystemText, right: SystemText) -> Bool {
     guard let first = resolve(left) else { return false }
     guard let second = resolve(right) else { return false }
     first.is_same_file(&second)

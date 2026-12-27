@@ -1,7 +1,8 @@
 //! The `%` conversions of `printf`, which `seq -f` shares.
 
-import characters.{character_at}
+import characters.{decode}
 import floats.{Digits, hexadecimal, is_negative}
+import names.{shown_part}
 
 // The widest field and the longest precision. A typing slip should be an
 // error and not gigabytes of blanks.
@@ -67,22 +68,22 @@ extension ConversionError: Error {
 extension Conversion {
     /// Reads the conversion whose `%` is at `at` in `format`. `letters` are
     /// those it may end in.
-    public static func parse(format: &String, at: Int, letters: String) -> Result<Conversion, ConversionError> {
+    public static func parse(format: &[UInt8], at: Int, letters: String) -> Result<Conversion, ConversionError> {
         var found = Conversion(left: false, plus: false, space: false, alternate: false, zero: false,
                                width: Amount.Unset, precision: Amount.Unset, argument: 0, letter: Byte(0),
                                next: at + 1)
         let start = found.next
         if let number = found.read_number(&format) {
-            if number > 0 && found.next < format.len() && format.byte_at(found.next) == 0x24 {
+            if number > 0 && found.next < format.len() && format[found.next] == 0x24 {
                 found.argument = number
                 found.next += 1
             } else {
                 found.next = start
             }
         }
-        while found.next < format.len() && found.take_flag(format.byte_at(found.next)) { found.next += 1 }
+        while found.next < format.len() && found.take_flag(format[found.next]) { found.next += 1 }
         found.width = found.read_amount(&format)
-        if found.next < format.len() && format.byte_at(found.next) == 0x2E {
+        if found.next < format.len() && format[found.next] == 0x2E {
             found.next += 1
             found.precision = match found.read_amount(&format) {
                 case Unset -> Amount.Given(value: 0),
@@ -90,18 +91,19 @@ extension Conversion {
             }
         }
         if found.next >= format.len() {
-            return ConversionError.Incomplete(text: format.substring(at, format.len()))
+            return ConversionError.Incomplete(text: shown_part(&format, at, format.len()))
         }
-        let text = format.substring(at, found.next + character_at(format, found.next).len())
+        let (_, length) = decode(&format, found.next, format.len())
+        let text = shown_part(&format, at, found.next + length)
         if too_wide(&found.width) || too_wide(&found.precision) { return ConversionError.TooWide(text: text) }
-        found.letter = format.byte_at(found.next)
+        found.letter = Byte(format[found.next])
         if letters.index_of(found.letter as UInt8) == None { return ConversionError.Unknown(text: text) }
         found.next += 1
         found
     }
 
-    func take_flag(&var self, byte: Byte) -> Bool {
-        match byte as UInt8 {
+    func take_flag(&var self, byte: UInt8) -> Bool {
+        match byte {
             case 0x2D -> { self.left = true },
             case 0x2B -> { self.plus = true },
             case 0x20 -> { self.space = true },
@@ -114,8 +116,8 @@ extension Conversion {
         true
     }
 
-    func read_amount(&var self, format: &String) -> Amount {
-        if self.next < format.len() && format.byte_at(self.next) == 0x2A {
+    func read_amount(&var self, format: &[UInt8]) -> Amount {
+        if self.next < format.len() && format[self.next] == 0x2A {
             self.next += 1
             return Amount.FromArgument
         }
@@ -124,11 +126,11 @@ extension Conversion {
 
     // The digits at `next`, or `None` when there are none. A number past the
     // limit stays just past it, however long it is.
-    func read_number(&var self, format: &String) -> Int? {
+    func read_number(&var self, format: &[UInt8]) -> Int? {
         let start = self.next
         var value = 0
         while self.next < format.len() {
-            let byte = format.byte_at(self.next)
+            let byte = format[self.next]
             if byte < 0x30 || byte > 0x39 { break }
             value = (value * 10 + (byte as Int - 0x30)).min(FIELD_LIMIT + 1)
             self.next += 1

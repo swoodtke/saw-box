@@ -2,6 +2,7 @@
 
 import sawbox.commands.table.{run_command}
 import sawbox.input.{size_at}
+import sawbox.names.{as_name}
 import sawbox.streams.{Streams}
 import std.data.{Data}
 import std.directory.{Directory}
@@ -158,9 +159,9 @@ func sizes() {
     let link = scratch().join("link")
     let _ = File.remove(link)
     try! File.create_symbolic_link(target: Path("sized"), link: link)
-    assert(size_at(path) == 4, "a file's size is wrong")
-    assert(size_at(link.shown()) == 4, "a link's size is not its file's")
+    assert(size_at(as_name(path)) == 4, "a file's size is wrong")
+    assert(size_at(as_name(link.shown())) == 4, "a link's size is not its file's")
     try! File.remove(Path(path))
     try! File.remove(link)
-    assert(size_at(link.shown()) == None, "a file that isn't there has a size")
+    assert(size_at(as_name(link.shown())) == None, "a file that isn't there has a size")
 }

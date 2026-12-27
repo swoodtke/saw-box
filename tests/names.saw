@@ -1,0 +1,141 @@
+//! Arguments and names of files that are not text. Each command has to hand them
+//! on byte by byte, and to show them in a complaint.
+
+import sawbox.commands.table.{run_command}
+import sawbox.names.{as_name, components, with_each}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.path.{SystemText}
+import std.process.{Command, CommandOutput}
+
+// `text` with the byte 255, which no character has, for every `~`.
+func raw(text: String) -> Data {
+    var bytes = Data()
+    for byte in text.bytes() { try! bytes.push(if byte == 0x7E { 0xFF } else { byte as UInt8 }) }
+    bytes
+}
+
+// The way back.
+func marked(bytes: Data) -> String {
+    var text = Data()
+    for i in 0..bytes.len() { try! text.push(if bytes[i] == 0xFF { 0x7E } else { bytes[i] }) }
+    try! text.to_string()
+}
+
+// Runs `NAME` with `args`, and holds its output, its complaints and its status to
+// what is wanted. A `~` is the byte 255 in all but the complaints.
+func check(name: String, args: Vector<String>, want: String, input: String = "", complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory(name, input: raw(input))
+    var given: Vector<SystemText> = []
+    for word in args.iter() { try! given.push(try! SystemText(raw(word))) }
+    let got = run_command(&given[..], &var streams)
+    let line = "{name} {args.join(" ")}"
+    let wrote = marked(streams.out.bytes())
+    assert(wrote == want, "{line}: wrote <{wrote}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func main() {
+    parts()
+    strings()
+    numbers()
+    complaints()
+    program()
+    files()
+}
+
+func shown(path: String) -> String {
+    var text = StringBuilder()
+    for part in components(as_name(path)).iter() { try! text.append("[{part.shown()}]") }
+    text.build()
+}
+
+func parts() {
+    assert(shown("a/b") == "[a][b]", "a/b: {shown("a/b")}")
+    assert(shown("/a//b/") == "[][a][][b][]", "/a//b/: {shown("/a//b/")}")
+    assert(shown("") == "[]", "an empty path: {shown("")}")
+    let each = with_each(as_name("aaXaa"), as_name("aa"), as_name("aaa"))
+    assert(each.is("aaaXaaa"), "with_each: {each.shown()}")
+    assert(with_each(as_name("xaa"), as_name("aaa"), as_name("")).is("xaa"), "with_each found a part of a word")
+}
+
+func strings() {
+    check("echo", ["a~", "~"], "a~ ~\n")
+    check("echo", ["-e", "~\\t~"], "~\t~\n")
+    check("echo", ["-~"], "-~\n")
+    check("printf", ["~%s%b|%c\\n", "a~", "~\\101", "~b"], "~a~~A|~\n")
+    check("printf", ["%3s|%-3s|%.1s\\n", "~", "~", "~~"], "  ~|~  |~\n")
+    check("basename", ["a/~b/c~.x", ".x"], "c~\n")
+    check("basename", ["-s", "~", "a~", "~"], "a\n~\n")
+    check("dirname", ["~a/b", "b~"], "~a\n.\n")
+    check("seq", ["-s", "~", "3"], "1~2~3\n")
+    check("seq", ["-f", "~%g~", "1"], "~1~\n")
+    check("cut", ["-d", "~", "-f2"], "b\n", input: "a~b~c\n")
+    check("sort", ["-t", "~", "-k2"], "b~1\na~2\n", input: "a~2\nb~1\n")
+    check("tr", ["~a", "b~"], "~b\n", input: "a~\n")
+    check("test", ["~", "=", "~"], "")
+    check("test", ["~", "=", "a"], "", status: 1)
+    check("test", ["-n", "~"], "")
+    check("test", ["a", "<", "~"], "")
+    check("realpath", ["-m", "/~a/../b~"], "/b~\n")
+    check("realpath", ["-m", "--relative-to=/~a/c", "/~a/b~"], "../b~\n")
+}
+
+func numbers() {
+    // A quote gives the number of the character after it, and of a byte that is
+    // none its own.
+    check("printf", ["%d %g\\n", "'~", "\"~"], "255 255\n")
+    check("printf", ["%d\\n", "~"], "0\n", complaint: "printf: \\xFF: not a whole number\n", status: 1)
+    check("test", ["~", "-eq", "1"], "", complaint: "test: \\xFF: not a whole number\n", status: 2)
+}
+
+func complaints() {
+    check("cat", ["no~"], "", complaint: "cat: no\\xFF: No such file or directory\n", status: 1)
+    check("cat", ["-~"], "", complaint: "cat: unknown option -\\xFF\nusage: cat [-AbeEnstTuv] [FILE...]\n", status: 1)
+    check("cat", ["-é"], "", complaint: "cat: unknown option -é\nusage: cat [-AbeEnstTuv] [FILE...]\n", status: 1)
+    check("printf", ["%~"], "", complaint: "printf: %\\xFF: unknown conversion\n", status: 1)
+    check("cut", ["-d", "~~", "-f1"], "", complaint: "cut: -d \\xFF\\xFF: not one character\n", status: 1)
+    check("date", ["+~"], "", complaint: "date: +\\xFF: a format that is not UTF-8 text: not supported\n", status: 1)
+    check("md5sum", ["-c"], "no~: FAILED open or read\n", input: "00000000000000000000000000000000  no~\n",
+          complaint: "md5sum: no\\xFF: No such file or directory\nmd5sum: WARNING: 1 listed file could not be read\n", status: 1)
+}
+
+// Runs a line of shell, in which `$b` is the directory of links and `$n` a name
+// that is not text.
+func shell(line: String) -> CommandOutput {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg("b=$PWD/.build/test-names; n=$(printf 'a\\377b'); exec </dev/null 2>&1; {line}")
+    try command.output() catch { panic("{line}: {error}") }
+}
+
+func holds(line: String, want: String) {
+    let got = shell(line)
+    assert(got.stdout == want, "{line}: wrote <{got.stdout}>, not <{want}>")
+}
+
+func program() {
+    assert(shell("rm -rf $b && tools/links.sh $b && mkdir $b/in").success(), "tools/links.sh failed; `blade build` comes first")
+    holds("$b/echo \"$n\" | $b/od -An -tx1", " 61 ff 62 0a\n")
+    holds("$b/sawbox \"$n\"; echo $?", "sawbox: a\\xFFb: no such command\n127\n")
+    // From the input of `xargs` to the arguments of what it runs.
+    holds("printf 'x \\377 y' | $b/xargs $b/printf '<%s>' | $b/od -An -c", "   <   x   >   < 377   >   <   y   >\n")
+    holds("printf '\\377' | $b/xargs -I % $b/echo '[%]' | $b/od -An -c", "   [ 377   ]  \\n\n")
+    holds("printf 'a%s' \"$n\" | $b/xargs -t true 2>&1 | $b/od -An -c", "   t   r   u   e       a   a 377   b  \\n\n")
+}
+
+// A disk may refuse such a name, as a Mac's does, and then none can be there.
+func files() {
+    if shell("cd $b/in && /bin/mkdir \"$n\" 2>/dev/null && /bin/rmdir \"$n\"").success() {
+        holds("cd $b/in; $b/mkdir -pv \"$n/$n\"; echo 1 >\"$n/$n/$n\"; echo 2 >\"$n/f\"; $b/cat \"$n/$n/$n\" \"$n/f\"",
+              "mkdir: created directory 'a\\xFFb'\nmkdir: created directory 'a\\xFFb/a\\xFFb'\n1\n2\n")
+        holds("cd $b/in; $b/mv \"$n/f\" \"$n/$n\"; $b/test -f \"$n/$n/f\"; echo $?", "0\n")
+        holds("cd $b/in; $b/realpath \"$n/$n/f\" | $b/tail -c 10 | $b/tr '\\377' '~'", "a~b/a~b/f\n")
+        holds("cd $b/in; $b/md5sum \"$n/$n/f\" >sums; $b/md5sum -c sums | $b/tr '\\377' '~'; rm sums", "a~b/a~b/f: OK\n")
+        holds("cd $b/in; $b/head -n 1 \"$n/$n/f\" \"$n/$n/$n\" | $b/tr '\\377' '~'",
+              "==> a~b/a~b/f <==\n2\n\n==> a~b/a~b/a~b <==\n1\n")
+        holds("cd $b/in; $b/rm -rv \"$n\"; ls", "removed 'a\\xFFb/a\\xFFb/a\\xFFb'\nremoved 'a\\xFFb/a\\xFFb/f'\nremoved directory 'a\\xFFb/a\\xFFb'\nremoved directory 'a\\xFFb'\n")
+    }
+    assert(shell("rm -r $b").success(), "the scratch directory is still there")
+}

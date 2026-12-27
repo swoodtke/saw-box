@@ -1,5 +1,6 @@
 //! Every command there is, by name.
 
+import std.path.{SystemText}
 import basics.{run_clear, run_false, run_true, run_yes}
 import cat.{run_cat}
 import checksums.{run_checksum}
@@ -11,6 +12,7 @@ import directories.{run_mkdir, run_pwd, run_rmdir}
 import echo.{run_echo}
 import head.{run_head}
 import mv.{run_mv}
+import names.{as_name}
 import od.{run_od}
 import paths.{run_basename, run_dirname}
 import printf.{run_printf}
@@ -44,7 +46,7 @@ public func is_command(name: String) -> Bool { command_names().contains(&name) }
 
 /// Runs the command that `streams` is named for, writes out what it wrote, and
 /// returns its exit status.
-public func run_command(args: &[String], streams: &var Streams) -> Int {
+public func run_command(args: &[SystemText], streams: &var Streams) -> Int {
     let status = try start(&args, &var streams) catch {
         streams.complain("standard output: {error}")
         return output_failed(streams.name)
@@ -56,13 +58,20 @@ public func run_command(args: &[String], streams: &var Streams) -> Int {
     status
 }
 
+/// The same, with arguments that are text.
+public func run_command(args: &[String], streams: &var Streams) -> Int {
+    var names: Vector<SystemText> = []
+    for i in 0..args.len() { try! names.push(as_name(args[i])) }
+    run_command(&names[..], &var streams)
+}
+
 // The status for output that can't be written. A command whose 1 is an answer
 // has another for it.
 func output_failed(name: String) -> Int {
     match name { case "sort" -> SORT_FAILED, case "cmp" -> CMP_FAILED, case _ -> 1 }
 }
 
-func start(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+func start(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     match streams.name {
         case "[" -> run_bracket(&args, &var streams),
         case "basename" -> run_basename(&args, &var streams),

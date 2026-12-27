@@ -1,7 +1,7 @@
 //! `date`.
 
 import std.file.{File}
-import std.path.{Path}
+import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
 import std.time.{unix_timestamp}
 import calendar.{Civil}
@@ -17,10 +17,10 @@ static WIDEST: Int = 4096
 
 /// `date [-u] [-d WHEN | -r FILE] [-I[SPEC] | -R | +FORMAT]`: writes the time it
 /// is, or the one that `-d` tells or that a file was last written at.
-public func run_date(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_date(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var universal = false
     var told: String? = None
-    var file: String? = None
+    var file: SystemText? = None
     var format: String? = None
     var reader = OptionReader("ud:r:RI?", names: "utc=u universal=u date=d reference=r rfc-email=R iso-8601=I")
     while {
@@ -32,7 +32,7 @@ public func run_date(args: &[String], streams: &var Streams) -> Result<Int, Outp
         match option.letter as UInt8 {
             case 0x75 -> { universal = true },
             case 0x64 -> { told = option.value },
-            case 0x72 -> { file = option.value },
+            case 0x72 -> { file = option.raw },
             case letter -> {
                 if format.is_some() { return date_usage(&var streams) }
                 if letter == 0x52 {
@@ -53,11 +53,14 @@ public func run_date(args: &[String], streams: &var Streams) -> Result<Int, Outp
     if first < args.len() {
         if not args[first].starts_with("+") {
             // `std` can't set the clock.
-            streams.complain("{args[first]}: setting the time is not supported")
+            streams.complain("{args[first].shown()}: setting the time is not supported")
             return 1
         }
         if format.is_some() { return date_usage(&var streams) }
-        format = args[first].substring(1, args[first].len())
+        format = try args[first].substring(1, args[first].len()).text() catch {
+            streams.complain("{args[first].shown()}: a format that is not UTF-8 text: not supported")
+            return 1
+        }
     }
 
     let local = if universal { Result<Zone, String>.Ok(value: Zone.utc()) } else { Zone.local() }
@@ -75,7 +78,7 @@ public func run_date(args: &[String], streams: &var Streams) -> Result<Int, Outp
     }
     if let path = file {
         seconds = try written_at(path) catch {
-            streams.complain("{path}: {reason(error)}")
+            streams.complain("{path.shown()}: {reason(error)}")
             return 1
         }
     }
@@ -93,7 +96,7 @@ func date_usage(streams: &var Streams) -> Int {
 }
 
 // When a file was last written, or the one that a link leads to.
-func written_at(path: String) -> Result<Int, SystemError> {
+func written_at(path: SystemText) -> Result<Int, SystemError> {
     (try File.metadata(Path(path), follow_links: true)).modified.seconds
 }
 

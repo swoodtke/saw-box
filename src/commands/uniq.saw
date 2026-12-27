@@ -1,10 +1,12 @@
 //! `uniq`.
 
 import std.data.{Data}
+import std.path.{SystemText}
 import characters.{is_blank, skip_blanks, skip_characters}
 import arguments.{read_count}
 import input.{reason, title}
 import lines.{Lines}
+import names.{as_name}
 import options.{OptionReader}
 import ordering.{same_parts}
 import streams.{Output, OutputError, Streams}
@@ -28,7 +30,7 @@ struct Request {
 
 /// `uniq [-cdiuz] [-f FIELDS] [-s CHARACTERS] [-w CHARACTERS] [INPUT [OUTPUT]]`:
 /// writes one of each run of lines that are alike.
-public func run_uniq(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_uniq(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var request = Request(counted: false, only_repeated: false, only_single: false, fields: 0, characters: 0,
                           most: Int.max, fold: false, ending: 0x0A)
     var reader = OptionReader("cdiuzf:s:w:")
@@ -60,20 +62,20 @@ public func run_uniq(args: &[String], streams: &var Streams) -> Result<Int, Outp
     let first = reader.operands()
     let files = args.len() - first
     if files > 2 { return uniq_usage(&var streams) }
-    let operand = if files > 0 { args[first] } else { "-" }
+    let operand = if files > 0 { args[first] } else { as_name("-") }
     guard var input = streams.open(operand) else { return 1 }
     var lines = Lines(move input, ending: request.ending)
-    if files < 2 || args[first + 1] == "-" {
+    if files < 2 || args[first + 1].is("-") {
         let failure = try write_runs(&var lines, &request, &var streams.out)
         return finish(failure, operand, &var streams)
     }
     let path = args[first + 1]
     var output = try Output.create(path) catch {
-        streams.complain("{path}: {reason(error)}")
+        streams.complain("{path.shown()}: {reason(error)}")
         return 1
     }
     let failure = try write_file(&var lines, &request, &var output) catch {
-        streams.complain("{path}: {error}")
+        streams.complain("{path.shown()}: {error}")
         return 1
     }
     finish(failure, operand, &var streams)
@@ -85,7 +87,7 @@ func uniq_usage(streams: &var Streams) -> Int {
 }
 
 // The status, after a complaint when the input could not be read to its end.
-func finish(failure: String?, operand: String, streams: &var Streams) -> Int {
+func finish(failure: String?, operand: SystemText, streams: &var Streams) -> Int {
     guard let problem = failure else { return 0 }
     streams.complain("{title(operand)}: {problem}")
     1

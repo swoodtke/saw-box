@@ -4,10 +4,12 @@
 //! this runs on.
 
 import std.data.{Data}
+import std.path.{SystemText}
 import arguments.{read_float}
 import characters.{STRAY, decode}
 import conversion.{Conversion}
 import input.{Input, reason, title}
+import names.{as_name}
 import options.{OptionReader, name_of}
 import streams.{OutputError, Streams}
 import width.{width_of}
@@ -46,7 +48,7 @@ struct Format {
 
 // The files one after another, less what is skipped, and no more than wanted.
 struct Source: NoCopy {
-    files: Vector<String>
+    files: Vector<SystemText>
     next: Int
     input: Input?
     skip: Int
@@ -86,7 +88,7 @@ extension Source {
 /// `od [-abcdosvx] [-A BASE] [-j SKIP] [-N COUNT] [-t TYPES]... [-w BYTES]
 /// [FILE...]`: writes the bytes of all the files as numbers or characters.
 /// `-w` says how many a line has.
-public func run_od(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_od(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var formats: Vector<Format> = []
     var base = 0x6Fu8
     var all = false
@@ -140,7 +142,7 @@ public func run_od(args: &[String], streams: &var Streams) -> Result<Int, Output
     }
     var source = Source(files: [], next: 0, input: None, skip: skip, left: most, failed: false)
     for i in reader.operands()..args.len() { try! source.files.push(args[i]) }
-    if source.files.is_empty() { try! source.files.push("-") }
+    if source.files.is_empty() { try! source.files.push(as_name("-")) }
     dump(&var source, &formats, base, line.min(LONGEST), all, &var streams)
 }
 
@@ -447,7 +449,7 @@ func floating(bits: UInt64, size: Int) -> String {
     let (few, enough) = if size == 4 { (6, 9) } else { (15, 17) }
     for digits in few..=enough {
         let format = "%.{digits}g"
-        let text = (try! Conversion.parse(&format, 0, "g")).float(value)
+        let text = (try! Conversion.parse(&format.as_bytes(), 0, "g")).float(value)
         let back = read_float(text).value
         if back == value || (back - value).abs() < near { return "{sign}{text}" }
     }

@@ -7,7 +7,7 @@
 import std.data.{Data}
 import std.directory.{Directory}
 import std.file.{File}
-import std.path.{Path}
+import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
 import input.{Input, reason}
 
@@ -55,12 +55,12 @@ extension Output {
     }
 
     /// Output to the file at `path`, which is made, or emptied when it is there.
-    public static func create(path: String) -> Result<Output, SystemError> {
+    public static func create(path: SystemText) -> Result<Output, SystemError> {
         Output.to(try File.create(Path(path)))
     }
 
     /// The same, but after what the file holds already.
-    public static func append(path: String) -> Result<Output, SystemError> {
+    public static func append(path: SystemText) -> Result<Output, SystemError> {
         Output.to(try File.open_append(Path(path)))
     }
 
@@ -69,6 +69,9 @@ extension Output {
         for byte in text.bytes() { try! self.pending.push(byte) }
         self.settle()
     }
+
+    /// Adds a name, as it is.
+    public func write(&var self, name: SystemText) -> Result<Void, OutputError> { self.write_bytes(name.bytes()) }
 
     /// Adds `bytes`.
     public func write_bytes(&var self, bytes: Data) -> Result<Void, OutputError> {
@@ -176,16 +179,16 @@ extension Streams {
 
     /// Opens the file that an operand names, or standard input for `-`. When it
     /// can't be read, complains, unless it is to be `quiet`, and returns `None`.
-    public func open(&var self, operand: String, quiet: Bool = false) -> Input? {
-        if operand == "-" {
+    public func open(&var self, operand: SystemText, quiet: Bool = false) -> Input? {
+        if operand.is("-") {
             return if let given = self.given { Input.memory(given) } else { Input.standard() }
         }
         if Directory.exists(Path(operand)) {
-            if not quiet { self.complain("{operand}: Is a directory") }
+            if not quiet { self.complain("{operand.shown()}: Is a directory") }
             return None
         }
         try Input.open(operand) catch {
-            if not quiet { self.complain("{operand}: {reason(error)}") }
+            if not quiet { self.complain("{operand.shown()}: {reason(error)}") }
             return None
         }
     }

@@ -30,13 +30,13 @@ numbers, and capitals, small letters and the classes of `tr`, such as
 
 Each of these waits for something in Saw's standard library:
 
-- An argument that is not UTF-8 text is an error, with status 2.
 - `tail -f` looks for more ten times a second, since nothing tells it of a
   change. `tail -F` notices a new file of the same size only when it grows.
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.
 - `mkdir` can't set a mode, so `-m` is refused, and `-p` fails under a mask that
   takes the owner's own rights away, such as 377.
-- `date` can't set the clock, and knows no part of a second, so it refuses `%N`.
+- `date` can't set the clock, knows no part of a second, so it refuses `%N`, and
+  takes no format that is not UTF-8 text.
 - `rm` and `mv` don't ask before they remove or replace a file that is
   write-protected, as they should at a terminal: neither can be told. `mv` can't
   go from one file system to another.
@@ -44,7 +44,6 @@ Each of these waits for something in Saw's standard library:
   directory can't be held while its files are removed, so a link put in its place
   at the right moment is followed. Nor can it remove a tree in which a path gets
   longer than the system takes, which is 1,024 bytes on macOS.
-- `xargs` hands on no argument that is not UTF-8 text, and stops at one.
 - `test` doesn't look at a file's mode or owner yet, nor for a terminal. It says
   so, with status 2.
 

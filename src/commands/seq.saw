@@ -1,17 +1,21 @@
 //! `seq`.
 
+import std.data.{Data}
+import std.path.{SystemText}
 import conversion.{Amount, Conversion}
 import decimal.{Decimal, DecimalError}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 
 static USAGE_STATUS: Int = 1
 
-// What `-f` gives: one conversion and the text on either side of it.
-struct NumberFormat {
-    before: String
+// What `-f` gives: one conversion and the bytes on either side of it.
+@synthesize
+struct NumberFormat: Copy {
+    before: Data
     conversion: Conversion
-    after: String
+    after: Data
 }
 
 func seq_usage(streams: &var Streams) -> Int {
@@ -24,10 +28,10 @@ func seq_usage(streams: &var Streams) -> Int {
 /// The numbers are exact: each is `FIRST` and a whole count of `STEP`s, and is
 /// written with as many decimal places as the longer of the two has. `-w`
 /// makes them all as long as the longest with zeros in front.
-public func run_seq(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_seq(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var reader = OptionReader("f:s:w", negative_numbers: true)
     var format: NumberFormat? = None
-    var separator = "\n"
+    var separator = as_name("\n")
     var equal_width = false
     while {
         let found = try reader.next(&args) catch {
@@ -37,12 +41,12 @@ public func run_seq(args: &[String], streams: &var Streams) -> Result<Int, Outpu
         guard let option = found else { break }
         match option.letter as UInt8 {
             case 0x66 -> {
-                format = try parse_format(option.value) catch {
+                format = try parse_format(&option.raw.bytes()[..]) catch {
                     streams.complain("{option.value}: {error}")
                     return USAGE_STATUS
                 }
             },
-            case 0x73 -> { separator = option.value },
+            case 0x73 -> { separator = option.raw },
             case _ -> { equal_width = true }
         }
     }
@@ -55,7 +59,7 @@ public func run_seq(args: &[String], streams: &var Streams) -> Result<Int, Outpu
     if count < 1 || count > 3 { return seq_usage(&var streams) }
     var numbers: Vector<Decimal> = []
     for i in start..args.len() {
-        try! numbers.push(try parse_number(args[i], &var streams) catch { return USAGE_STATUS })
+        try! numbers.push(try parse_number(args[i].shown(), &var streams) catch { return USAGE_STATUS })
     }
     let one = Decimal(units: 1, places: 0)
     let first = if count > 1 { numbers[0] } else { one }
@@ -86,10 +90,10 @@ public func run_seq(args: &[String], streams: &var Streams) -> Result<Int, Outpu
     while {
         let number = Decimal(units: value / extra, places: shown)
         if let format = format {
-            try streams.out.write(format.before)
+            try streams.out.write_bytes(format.before)
             // The text of a decimal is always a number to `to_float`.
             try streams.out.write(format.conversion.float(number.to_text().to_float()!))
-            try streams.out.write(format.after)
+            try streams.out.write_bytes(format.after)
         } else {
             try streams.out.write(number.to_text(width: width))
         }
@@ -115,15 +119,15 @@ func parse_number(text: String, streams: &var Streams) -> Result<Decimal, Decima
 }
 
 // Reads a format, which holds one conversion of a number and no other.
-func parse_format(text: String) -> Result<NumberFormat, String> {
-    var before = StringBuilder()
-    var after = StringBuilder()
+func parse_format(text: &[UInt8]) -> Result<NumberFormat, String> {
+    var before = Data()
+    var after = Data()
     var conversion: Conversion? = None
     var at = 0
     while at < text.len() {
-        let byte = text.byte_at(at)
+        let byte = text[at]
         if byte == 0x25 {
-            if at + 1 < text.len() && text.byte_at(at + 1) == 0x25 {
+            if at + 1 < text.len() && text[at + 1] == 0x25 {
                 at += 1
             } else {
                 if conversion.is_some() { return "more than one conversion" }
@@ -136,11 +140,11 @@ func parse_format(text: String) -> Result<NumberFormat, String> {
                 continue
             }
         }
-        if conversion.is_some() { try! after.append(byte) } else { try! before.append(byte) }
+        if conversion.is_some() { try! after.push(byte) } else { try! before.push(byte) }
         at += 1
     }
     guard let found = conversion else { return "no conversion" }
-    NumberFormat(before: before.build(), conversion: found, after: after.build())
+    NumberFormat(before: before, conversion: found, after: after)
 }
 
 func from_argument(amount: &Amount) -> Bool {

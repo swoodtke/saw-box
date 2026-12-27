@@ -95,6 +95,7 @@ func long_expressions() {
     holds(["", "-o", "b"])
     holds(["1", "-eq", "1", "-a", "2", "-eq", "2"])
     fails(["1", "-eq", "1", "-a", "2", "-eq", "3"])
+    check("test", ["(", "!", "", "a"], "", complaint: "test: ) is missing\n", status: ERROR)
     // `-a` binds tighter than `-o`.
     holds(["a", "-o", "b", "-a", ""])
     fails(["(", "a", "-o", "b", ")", "-a", ""])

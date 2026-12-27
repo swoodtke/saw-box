@@ -3,6 +3,7 @@
 import std.data.{Data}
 import input.{reason, title}
 import lines.{Lines}
+import names.{as_name}
 import streams.{Streams}
 
 /// Asks on standard error, and reads the answers from standard input.
@@ -23,13 +24,13 @@ extension Prompter {
         let _ = streams.err.write("{streams.name}: {question} ")
         let _ = streams.err.flush()
         if self.answers.is_none() && not self.ended {
-            let opened = streams.open("-")
+            let opened = streams.open(as_name("-"))
             if let input = move opened { self.answers = Lines(move input) } else { self.ended = true }
         }
         var answer: Data? = None
         if &var lines = self.answers {
             answer = try lines.next(&var streams.out) catch {
-                streams.complain("{title("-")}: {reason(error)}")
+                streams.complain("{title(as_name("-"))}: {reason(error)}")
                 None
             }
         }

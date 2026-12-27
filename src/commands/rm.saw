@@ -7,7 +7,7 @@
 
 import std.directory.{Directory}
 import std.file.{File, FileKind}
-import std.path.{Path}
+import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
 import input.{is_missing, reason}
 import options.{OptionReader}
@@ -38,7 +38,7 @@ struct Level: NoCopy {
 /// with `-r` directories and all that is in them. `-i` asks before each.
 ///
 /// `.`, `..` and the root are refused.
-public func run_rm(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_rm(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var request = Request(trees: false, empty: false, force: false, asks: false, tells: false)
     var reader = OptionReader("dfiRrv", names: "dir=d force=f interactive=i recursive=r verbose=v")
     while {
@@ -70,7 +70,7 @@ public func run_rm(args: &[String], streams: &var Streams) -> Result<Int, Output
         // Nothing has an empty name, and `-f` is silent about what isn't there.
         if request.force && args[i].is_empty() { continue }
         if let problem = refusal(args[i]) {
-            streams.complain("{args[i]}: {problem}")
+            streams.complain("{args[i].shown()}: {problem}")
             status = 1
             continue
         }
@@ -86,18 +86,18 @@ func rm_usage(streams: &var Streams) -> Int {
 
 /// Why a path is not to be removed by any means, or `None`. It goes by what the
 /// path says alone.
-public func refusal(path: String) -> String? {
+public func refusal(path: SystemText) -> String? {
     if path.is_empty() { return "No such file or directory" }
     let bare = without_slashes(path)
     if bare.is_empty() { return "refusing to remove the root" }
     var start = bare.len()
     while start > 0 && bare.byte_at(start - 1) != 0x2F { start -= 1 }
     let last = bare.substring(start, bare.len())
-    if last == "." || last == ".." { return "refusing to remove `.` or `..`" }
+    if last.is(".") || last.is("..") { return "refusing to remove `.` or `..`" }
     None
 }
 
-func without_slashes(path: String) -> String {
+func without_slashes(path: SystemText) -> SystemText {
     var end = path.len()
     while end > 0 && path.byte_at(end - 1) == 0x2F { end -= 1 }
     path.substring(0, end)
@@ -105,28 +105,28 @@ func without_slashes(path: String) -> String {
 
 // Removes what an operand names. Returns whether all went well; what someone was
 // asked about and kept is no failure.
-func remove(operand: String, request: &Request, prompter: &var Prompter, streams: &var Streams) -> Result<Bool, OutputError> {
+func remove(operand: SystemText, request: &Request, prompter: &var Prompter, streams: &var Streams) -> Result<Bool, OutputError> {
     // A slash at the end would have the system follow a link.
     let path = without_slashes(operand)
     var kept = false
     let kind = try kind_of(Path(path)) catch {
         if request.force && is_missing(error) { return true }
-        streams.complain("{operand}: {reason(error)}")
+        streams.complain("{operand.shown()}: {reason(error)}")
         return false
     }
     if kind != FileKind.Directory {
         if path != operand {
-            streams.complain("{operand}: Not a directory")
+            streams.complain("{operand.shown()}: Not a directory")
             return false
         }
         return remove_entry(Path(path), false, &request, &var prompter, &var streams, &var kept)
     }
     if not request.trees && not request.empty {
-        streams.complain("{operand}: Is a directory")
+        streams.complain("{operand.shown()}: Is a directory")
         return false
     }
     if let real = try? Path(path).canonical() && real == Path("/") {
-        streams.complain("{operand}: refusing to remove the root")
+        streams.complain("{operand.shown()}: refusing to remove the root")
         return false
     }
     if not request.trees { return remove_entry(Path(path), true, &request, &var prompter, &var streams, &var kept) }

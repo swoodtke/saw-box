@@ -1,19 +1,25 @@
 //! How options are read, by what `OptionReader` answers.
 
+import sawbox.names.{as_name}
 import sawbox.options.{OptionReader, name_of}
+import std.path.{SystemText}
 
 // Reads `args`, and holds what comes of them to what is wanted: each option's
 // letter and its value in brackets, then the operands, or what is wrong.
 func check(letters: String, names: String, args: Vector<String>, want: String, after_operands: Bool = false) {
     var reader = OptionReader(letters, names: names, after_operands: after_operands)
+    var given: Vector<SystemText> = []
+    for word in args.iter() { try! given.push(as_name(word)) }
     var got = StringBuilder()
     while {
-        let found = try reader.next(&args[..]) catch {
+        let found = try reader.next(&given[..]) catch {
             try! got.append("{error}")
             break
         }
         guard let option = found else {
-            try! got.append("| {reader.operands_in(&args[..]).join(" ")}")
+            var operands: Vector<String> = []
+            for operand in reader.operands_in(&given[..]).iter() { try! operands.push(operand.shown()) }
+            try! got.append("| {operands.join(" ")}")
             break
         }
         try! got.append("{name_of(option.letter)}[{option.value}] ")

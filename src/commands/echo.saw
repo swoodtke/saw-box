@@ -1,5 +1,6 @@
 //! `echo`.
 
+import std.path.{SystemText}
 import escapes.{EscapeStyle, read_escape}
 import streams.{OutputError, Streams}
 
@@ -9,12 +10,14 @@ import streams.{OutputError, Streams}
 /// `-n` leaves the newline out and `-e` reads backslash escapes, which `-E`
 /// turns off again. An argument that holds any other letter is no option but
 /// the first string, and so is `--`.
-public func run_echo(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_echo(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var first = 0
     var newline = true
     var escapes = false
     while first < args.len() && is_option(args[first]) {
-        for letter in args[first].bytes() {
+        let letters = args[first].bytes()
+        for i in 1..letters.len() {
+            let letter = letters[i]
             if letter == 0x6E { newline = false }
             if letter == 0x65 { escapes = true }
             if letter == 0x45 { escapes = false }
@@ -25,7 +28,7 @@ public func run_echo(args: &[String], streams: &var Streams) -> Result<Int, Outp
         if i > first { try streams.out.write(" ") }
         if not escapes {
             try streams.out.write(args[i])
-        } else if not (try write_escaped(args[i], &var streams)) {
+        } else if not (try write_escaped(&args[i].bytes()[..], &var streams)) {
             return 0
         }
     }
@@ -33,7 +36,7 @@ public func run_echo(args: &[String], streams: &var Streams) -> Result<Int, Outp
     0
 }
 
-func is_option(word: String) -> Bool {
+func is_option(word: SystemText) -> Bool {
     if word.len() < 2 || word.byte_at(0) != 0x2D { return false }
     for i in 1..word.len() {
         if "neE".index_of(word.byte_at(i) as UInt8) == None { return false }
@@ -42,10 +45,10 @@ func is_option(word: String) -> Bool {
 }
 
 // Writes `text` with its escapes read. False when one was `\c`.
-func write_escaped(text: String, streams: &var Streams) -> Result<Bool, OutputError> {
+func write_escaped(text: &[UInt8], streams: &var Streams) -> Result<Bool, OutputError> {
     var at = 0
     while at < text.len() {
-        let byte = text.byte_at(at)
+        let byte = text[at]
         if byte == 0x5C {
             match read_escape(&text, at, EscapeStyle.Echo) {
                 case Byte(value, next) -> {

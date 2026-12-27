@@ -6,8 +6,10 @@
 //! bytes of any other character count as letters.
 
 import std.data.{Data}
+import std.path.{SystemText}
 import characters.{find_character, is_blank, one_character, skip_blanks, skip_characters}
 import input.{reason, title}
+import names.{as_name}
 import options.{OptionReader, name_of}
 import ordering.{Kind, compare_general, compare_months, compare_numbers, compare_plain, compare_text, compare_versions, read_general}
 import streams.{Output, OutputError, Streams}
@@ -231,13 +233,13 @@ struct Request {
     check: Bool
     // `-C`: check and say nothing.
     quiet: Bool
-    output: String?
+    output: SystemText?
     ending: UInt8
 }
 
 /// `sort [-bcCdfghimMnrsuVz] [-k KEY]... [-o OUTPUT] [-t CHARACTER] [FILE...]`:
 /// writes the lines of all the files in order.
-public func run_sort(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_sort(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var sorter = Sorter(keys: [], separator: [], unique: false, stable: false, reverse: false)
     var request = Request(check: false, quiet: false, output: None, ending: 0x0A)
     var order = Order.plain()
@@ -264,9 +266,9 @@ public func run_sort(args: &[String], streams: &var Streams) -> Result<Int, Outp
             case 0x73 -> { sorter.stable = true },
             case 0x75 -> { sorter.unique = true },
             case 0x7A -> { request.ending = 0 },
-            case 0x6F -> { request.output = option.value },
+            case 0x6F -> { request.output = option.raw },
             case 0x74 -> {
-                guard let separator = read_separator(option.value) else {
+                guard let separator = read_separator(option.raw) else {
                     streams.complain("-t {option.value}: not one character")
                     return SORT_FAILED
                 }
@@ -305,18 +307,18 @@ public func run_sort(args: &[String], streams: &var Streams) -> Result<Int, Outp
     }
     guard let all = read_files(&files, request.ending, &var streams) else { return SORT_FAILED }
     var lines = sorter.lines(&all[..], request.ending)
-    if request.check { return check(&sorter, all, &lines, if files.is_empty() { "-" } else { files[0] }, request.quiet, &var streams) }
+    if request.check { return check(&sorter, all, &lines, if files.is_empty() { as_name("-") } else { files[0] }, request.quiet, &var streams) }
     sorter.sort(&all[..], &var lines)
     guard let path = request.output else {
         try write_lines(&sorter, all, &lines, &var streams.out)
         return ORDERED
     }
     var output = try Output.create(path) catch {
-        streams.complain("{path}: {reason(error)}")
+        streams.complain("{path.shown()}: {reason(error)}")
         return SORT_FAILED
     }
     try write_file(&sorter, all, &lines, &var output) catch {
-        streams.complain("{path}: {error}")
+        streams.complain("{path.shown()}: {error}")
         return SORT_FAILED
     }
     ORDERED
@@ -324,10 +326,10 @@ public func run_sort(args: &[String], streams: &var Streams) -> Result<Int, Outp
 
 // The bytes of every file, each of which ends with `ending`, or `None` after a
 // complaint.
-func read_files(files: &Vector<String>, ending: UInt8, streams: &var Streams) -> Data? {
+func read_files(files: &Vector<SystemText>, ending: UInt8, streams: &var Streams) -> Data? {
     var all = Data()
     for i in 0..files.len().max(1) {
-        let operand = if files.is_empty() { "-" } else { files[i] }
+        let operand = if files.is_empty() { as_name("-") } else { files[i] }
         guard var input = streams.open(operand) else { return None }
         let before = all.len()
         while {
@@ -344,7 +346,7 @@ func read_files(files: &Vector<String>, ending: UInt8, streams: &var Streams) ->
 }
 
 // `-c`: whether the lines are in order as they are.
-func check(sorter: &Sorter, all: Data, lines: &Vector<Line>, operand: String, quiet: Bool,
+func check(sorter: &Sorter, all: Data, lines: &Vector<Line>, operand: SystemText, quiet: Bool,
            streams: &var Streams) -> Int {
     for i in 1..lines.len().max(1) {
         let result = sorter.compare(&all[..], &lines[i - 1], &lines[i])
@@ -378,8 +380,8 @@ func write_lines(sorter: &Sorter, all: Data, lines: &Vector<Line>, output: &var 
 }
 
 // The bytes of the one character that `-t` gives, where `\0` is a NUL.
-func read_separator(text: String) -> Vector<UInt8>? {
-    if text == "\\0" { return [0u8] }
+func read_separator(text: SystemText) -> Vector<UInt8>? {
+    if text.is("\\0") { return [0u8] }
     one_character(text)
 }
 

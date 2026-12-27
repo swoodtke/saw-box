@@ -1,5 +1,7 @@
 //! `basename` and `dirname`.
 
+import std.path.{SystemText}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{OutputError, Streams}
 
@@ -7,14 +9,14 @@ static SLASH: Byte = 0x2F
 
 /// The last component of `path`, less `suffix` when it ends with it and is
 /// more than it. A path of slashes alone is `/`, and an empty one is empty.
-public func base_name(path: String, suffix: String) -> String {
+public func base_name(path: SystemText, suffix: SystemText) -> SystemText {
     var end = path.len()
     while end > 1 && path.byte_at(end - 1) == SLASH { end -= 1 }
     var start = end
     while start > 0 && path.byte_at(start - 1) != SLASH { start -= 1 }
     if start == end { return path.substring(0, end) }
     let name = path.substring(start, end)
-    if not suffix.is_empty() && name.len() > suffix.len() && name.ends_with(suffix) {
+    if name.len() > suffix.len() && name.substring(name.len() - suffix.len(), name.len()) == suffix {
         return name.substring(0, name.len() - suffix.len())
     }
     name
@@ -22,14 +24,20 @@ public func base_name(path: String, suffix: String) -> String {
 
 /// What is left of `path` without its last component: `.` when that is all
 /// there is, and `/` when only slashes are left.
-public func dir_name(path: String) -> String {
+public func dir_name(path: SystemText) -> SystemText {
     var end = path.len()
     while end > 0 && path.byte_at(end - 1) == SLASH { end -= 1 }
-    if end == 0 { return if path.is_empty() { "." } else { "/" } }
+    if end == 0 { return as_name(if path.is_empty() { "." } else { "/" }) }
     while end > 0 && path.byte_at(end - 1) != SLASH { end -= 1 }
-    if end == 0 { return "." }
+    if end == 0 { return as_name(".") }
     while end > 0 && path.byte_at(end - 1) == SLASH { end -= 1 }
-    if end == 0 { "/" } else { path.substring(0, end) }
+    if end == 0 { as_name("/") } else { path.substring(0, end) }
+}
+
+func write_line(name: SystemText, streams: &var Streams) -> Result<Int, OutputError> {
+    try streams.out.write(name)
+    try streams.out.write("\n")
+    0
 }
 
 func basename_usage(streams: &var Streams) -> Int {
@@ -39,10 +47,10 @@ func basename_usage(streams: &var Streams) -> Int {
 
 /// `basename PATH [SUFFIX]`. With `-a` every operand is a path, and `-s SUFFIX`
 /// gives the suffix for all of them.
-public func run_basename(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_basename(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var reader = OptionReader("as:")
     var all = false
-    var suffix = ""
+    var suffix = as_name("")
     while {
         let found = try reader.next(&args) catch {
             streams.complain("{error}")
@@ -50,22 +58,21 @@ public func run_basename(args: &[String], streams: &var Streams) -> Result<Int, 
         }
         guard let option = found else { break }
         all = true
-        if option.letter == 0x73 { suffix = option.value }
+        if option.letter == 0x73 { suffix = option.raw }
     }
     let first = reader.operands()
     let count = args.len() - first
     if count == 0 || (count > 2 && not all) { return basename_usage(&var streams) }
     if not all {
         if count == 2 { suffix = args[first + 1] }
-        try streams.out.write("{base_name(args[first], suffix)}\n")
-        return 0
+        return write_line(base_name(args[first], suffix), &var streams)
     }
-    for i in first..args.len() { try streams.out.write("{base_name(args[i], suffix)}\n") }
+    for i in first..args.len() { let _ = try write_line(base_name(args[i], suffix), &var streams) }
     0
 }
 
 /// `dirname PATH...`.
-public func run_dirname(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_dirname(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var reader = OptionReader("")
     let _ = try reader.next(&args) catch {
         streams.complain("{error}")
@@ -76,6 +83,6 @@ public func run_dirname(args: &[String], streams: &var Streams) -> Result<Int, O
         streams.show_usage("dirname PATH...")
         return 1
     }
-    for i in reader.operands()..args.len() { try streams.out.write("{dir_name(args[i])}\n") }
+    for i in reader.operands()..args.len() { let _ = try write_line(dir_name(args[i]), &var streams) }
     0
 }

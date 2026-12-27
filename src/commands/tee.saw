@@ -1,12 +1,14 @@
 //! `tee`.
 
+import std.path.{SystemText}
 import std.signal.{Signal, SignalWatch}
 import input.{reason}
+import names.{as_name}
 import options.{OptionReader}
 import streams.{Output, OutputError, Streams}
 
 struct Target: NoCopy {
-    path: String
+    path: SystemText
     // `None` once a write to it has failed.
     output: Output?
 }
@@ -17,7 +19,7 @@ struct Target: NoCopy {
 ///
 /// What was read is written before the next read. A file that can't be written
 /// doesn't stop the others, and nor does standard output.
-public func run_tee(args: &[String], streams: &var Streams) -> Result<Int, OutputError> {
+public func run_tee(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var appends = false
     var ignores = false
     var reader = OptionReader("ai", names: "append=a ignore-interrupts=i")
@@ -42,13 +44,13 @@ public func run_tee(args: &[String], streams: &var Streams) -> Result<Int, Outpu
     var copies: Vector<Target> = []
     for i in reader.operands()..args.len() {
         let output = try (if appends { Output.append(args[i]) } else { Output.create(args[i]) }) catch {
-            streams.complain("{args[i]}: {reason(error)}")
+            streams.complain("{args[i].shown()}: {reason(error)}")
             status = 1
             continue
         }
         try! copies.push(Target(path: args[i], output: move output))
     }
-    guard var input = streams.open("-") else { return 1 }
+    guard var input = streams.open(as_name("-")) else { return 1 }
     var shown = true
     while {
         let piece = try input.read() catch {
@@ -64,7 +66,7 @@ public func run_tee(args: &[String], streams: &var Streams) -> Result<Int, Outpu
                 try output.flush() catch { problem = error }
             }
             if let error = problem {
-                streams.complain("{copies[i].path}: {error}")
+                streams.complain("{copies[i].path.shown()}: {error}")
                 copies[i].output = None
                 status = 1
             }
