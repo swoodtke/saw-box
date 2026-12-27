@@ -1,0 +1,15 @@
+{
+  "id": "SB:shell",
+  "project": "SB",
+  "slug": "shell",
+  "title": "sawbox's shell",
+  "author": "agent:claude-sawbox",
+  "created": "1798373407",
+  "updated": "1798373407",
+  "revision": 1,
+  "sequence": 179,
+  "history": [
+    {"revision":1,"author":"agent:claude-sawbox","created":"1798373407","summary":"A POSIX shell in Saw with history, completion and job control: five questions for the owner, the parts, subshells without fork, the units","blob":"1d0bf4c6bb1273d4288bd8caec79ca620d5ca26c","request_id":"pid-75274-1798373407-6000"}
+  ],
+  "threads": []
+}
