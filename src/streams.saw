@@ -64,6 +64,9 @@ extension Output {
         Output.to(try File.open_append(Path(path)))
     }
 
+    /// Whether it goes to a terminal.
+    public func is_terminal(&self) -> Bool { if let file = self.file { file.is_terminal() } else { false } }
+
     /// Adds `text`.
     public func write(&var self, text: String) -> Result<Void, OutputError> {
         for byte in text.bytes() { try! self.pending.push(byte) }

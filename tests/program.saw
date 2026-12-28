@@ -258,13 +258,19 @@ func copies() {
     check("(printf '0123456789abcdefghi'; i=0; until [ -s $b/line ] || [ $i -ge 100 ]; do sleep 0.05; i=$((i + 1)); done; [ $i -lt 100 ] && echo in time >$b/told) | $b/od -An -c >$b/line; cat $b/told", "in time\n")
 }
 
-// Which streams are a terminal. `script` gives a program one, and takes its line
-// after an option on Linux alone.
+// A line of shell that runs `line` on a terminal of its own. `script` has one, and
+// takes the line after an option on Linux alone.
+func on_terminal(line: String) -> String {
+    "(export b; if [ $(uname) = Linux ]; then script -qec '{line}' /dev/null; else script -q /dev/null sh -c '{line}'; fi)"
+}
+
+// Which streams are a terminal.
 func terminals() {
     let line = "for i in 0 1 2; do $b/test -t $i; printf %s $?; done; $b/test -t 0 </dev/null; printf %s $?; $b/test -t 1 >/dev/null; printf %s $?; $b/test -t 2 2>/dev/null; echo $?"
-    let script = "b=$b script -q /dev/null sh -c '{line}'"
-    let linux = "b=$b script -qec '{line}' /dev/null"
-    check("(if [ $(uname) = Linux ]; then {linux}; else {script}; fi) | tr -dc 01", "000111")
+    check("{on_terminal(line)} | tr -dc 01", "000111")
+    // `ls` writes columns to a terminal, and nothing that it would obey.
+    check("mkdir $b/look; touch $b/look/a \"$b/look/$(printf 'b\\033c')\"; {on_terminal("$b/ls $b/look")} | tr -d '\\r\\004\\010^D'; $b/ls $b/look | $b/od -An -c; rm -r $b/look",
+          "a  b?c\n   a  \\n   b 033   c  \\n\n")
     check("for i in 0 1 2; do $b/test -t $i 2>/dev/null </dev/null | cat; $b/test -t $i 2>/dev/null >/dev/null </dev/null; printf %s $?; done", "111")
 }
 

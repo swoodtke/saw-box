@@ -1,0 +1,611 @@
+//! `ls`.
+
+import std.data.{Data}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.file.{File, FileKind, FileMetadata}
+import std.path.{Path, SystemText}
+import std.systemerror.{SystemError}
+import std.time.{Timestamp, unix_timestamp}
+import arguments.{read_count}
+import columns.{arrange}
+import date.{format_time}
+import input.{reason}
+import modes.{letters_of}
+import names.{as_name}
+import options.{OptionReader}
+import showing.{Quoting, quoted, width_of_text}
+import sizes.{short_size}
+import streams.{OutputError, Streams}
+import zones.{Zone}
+
+// What `OptionReader` answers for `--full-time`, which has no letter.
+// `--group-directories-first` has none either, and is 2.
+static FULL_TIME: UInt8 = 1
+
+// How wide a line is when nothing says so.
+static USUAL_WIDTH: Int = 80
+// How long ago a file may have changed for its time of day to be shown: half of
+// a year of 365 days and a quarter.
+static RECENT: Int = 15_778_800
+
+enum Layout {
+    // One name to a line, all of them down the columns, or across them, and one
+    // after another with a comma between them.
+    case Lines, case Down, case Across, case Commas
+}
+
+@synthesize
+extension Layout: Equatable {}
+
+enum Key { case Name, case Time, case Size, case Ending, case Nothing }
+
+@synthesize
+extension Key: Equatable {}
+
+// Which of a file's times counts.
+enum Moment { case Modified, case Changed, case Accessed }
+
+struct Request {
+    layout: Layout
+    is_long: Bool
+    key: Key
+    moment: Moment
+    is_reversed: Bool
+    directories_first: Bool
+    // Names that begin with a `.`, and then `.` and `..` too.
+    shows_hidden: Bool
+    shows_dots: Bool
+    // `-d`: directories are files like any other.
+    is_flat: Bool
+    is_deep: Bool
+    // Which links are followed: those that are named, and those come upon.
+    follows_named: Bool
+    follows_all: Bool
+    // `-F` and `-p`: a sign after a name says what it is.
+    marks_kinds: Bool
+    marks_directories: Bool
+    shows_inode: Bool
+    shows_blocks: Bool
+    block: Int
+    short_sizes: Bool
+    hides_owner: Bool
+    hides_group: Bool
+    full_time: Bool
+    quoting: Quoting
+    width: Int
+}
+
+// A name to be listed.
+struct Entry: NoCopy {
+    name: SystemText
+    path: Path
+    // `None` when nothing asks for it, or it can't be told.
+    data: FileMetadata?
+}
+
+// A directory still to be listed.
+struct Pending: NoCopy {
+    name: SystemText
+    path: Path
+    // Its place in the trail, which has the directories that lead to it.
+    trail: Int
+}
+
+// A directory on the way to others. `before` is the place of the one it is in.
+struct Passed {
+    data: FileMetadata
+    before: Int
+}
+
+struct Listing: NoCopy {
+    request: Request
+    zone: Zone?
+    now: Int
+    trail: Vector<Passed>
+    // Whether something was written, so that a blank line parts it from the next.
+    has_written: Bool
+    status: Int
+}
+
+/// `ls [OPTION...] [FILE...]`: lists files, and what is in directories. The
+/// options are POSIX's and the ones below that many people know.
+///
+/// To a terminal it writes columns, and a `?` for what a terminal can't show.
+public func run_ls(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    let to_terminal = streams.out.is_terminal()
+    var request = Request(layout: if to_terminal { Layout.Down } else { Layout.Lines }, is_long: false, key: Key.Name, moment: Moment.Modified,
+                          is_reversed: false, directories_first: false, shows_hidden: false, shows_dots: false, is_flat: false, is_deep: false,
+                          follows_named: false, follows_all: false, marks_kinds: false, marks_directories: false, shows_inode: false,
+                          shows_blocks: false, block: 512, short_sizes: false, hides_owner: false, hides_group: false, full_time: false,
+                          quoting: if to_terminal { Quoting.Marked } else { Quoting.Plain }, width: line_width())
+    var reader = OptionReader("1ACFHLNRSUXabcdfghiklmnopqrstuw:x", names: "all=a almost-all=A escape=b classify=F dereference=L dereference-command-line=H directory=d full-time=\u{1} group-directories-first=\u{2} hide-control-chars=q human-readable=h inode=i literal=N no-group=o numeric-uid-gid=n recursive=R reverse=r size=s width=w")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return ls_usage(&var streams)
+        }
+        guard let option = found else { break }
+        if option.letter == 0x77 {
+            guard let width = read_count(option.value) else {
+                streams.complain("-w {option.value}: not a number of columns")
+                return 1
+            }
+            request.width = if width == 0 { Int.max } else { width }
+            continue
+        }
+        request.take(option.letter as UInt8)
+    }
+    list(&args[reader.operands()..], request, &var streams)
+}
+
+func ls_usage(streams: &var Streams) -> Int {
+    streams.show_usage("ls [-1ACFHLNRSUXabcdfghiklmnopqrstux] [-w COLUMNS] [--full-time] [--group-directories-first] [FILE...]")
+    1
+}
+
+func line_width() -> Int {
+    guard let text = try? Env.get("COLUMNS") else { return USUAL_WIDTH }
+    let width = read_count(text) ?? 0
+    if width == 0 { USUAL_WIDTH } else { width }
+}
+
+extension Request {
+    // Takes in one option. The last one counts of those that exclude each other.
+    func take(&var self, letter: UInt8) {
+        match letter {
+            // `-1` leaves the long format as it is.
+            case 0x31 -> { self.layout = Layout.Lines },
+            case 0x43 -> { self.arrange_as(Layout.Down) },
+            case 0x78 -> { self.arrange_as(Layout.Across) },
+            case 0x6D -> { self.arrange_as(Layout.Commas) },
+            case 0x6C -> { self.is_long = true },
+            case 0x6E -> { self.is_long = true },
+            case 0x67 -> {
+                self.is_long = true
+                self.hides_owner = true
+            },
+            case 0x6F -> {
+                self.is_long = true
+                self.hides_group = true
+            },
+            case 0x41 -> {
+                self.shows_hidden = true
+                self.shows_dots = false
+            },
+            case 0x61 -> {
+                self.shows_hidden = true
+                self.shows_dots = true
+            },
+            // No order at all, whatever others are asked for.
+            case 0x66 -> {
+                self.shows_hidden = true
+                self.shows_dots = true
+                self.key = Key.Nothing
+            },
+            case 0x55 -> { self.key = Key.Nothing },
+            case 0x53 -> { self.sort_by(Key.Size) },
+            case 0x74 -> { self.sort_by(Key.Time) },
+            case 0x58 -> { self.sort_by(Key.Ending) },
+            case 0x63 -> { self.moment = Moment.Changed },
+            case 0x75 -> { self.moment = Moment.Accessed },
+            case 0x72 -> { self.is_reversed = true },
+            case 0x64 -> { self.is_flat = true },
+            case 0x52 -> { self.is_deep = true },
+            case 0x48 -> {
+                self.follows_named = true
+                self.follows_all = false
+            },
+            case 0x4C -> {
+                self.follows_named = true
+                self.follows_all = true
+            },
+            case 0x46 -> {
+                self.marks_kinds = true
+                self.marks_directories = false
+            },
+            case 0x70 -> {
+                self.marks_kinds = false
+                self.marks_directories = true
+            },
+            case 0x69 -> { self.shows_inode = true },
+            case 0x73 -> { self.shows_blocks = true },
+            case 0x6B -> { self.block = 1024 },
+            case 0x68 -> { self.short_sizes = true },
+            case 0x71 -> { self.quoting = Quoting.Marked },
+            case 0x62 -> { self.quoting = Quoting.Escaped },
+            case 0x4E -> { self.quoting = Quoting.Plain },
+            case name if name == FULL_TIME -> {
+                self.is_long = true
+                self.full_time = true
+            },
+            case _ -> { self.directories_first = true }
+        }
+    }
+
+    func arrange_as(&var self, layout: Layout) {
+        self.layout = layout
+        self.is_long = false
+    }
+
+    func sort_by(&var self, key: Key) { if self.key != Key.Nothing { self.key = key } }
+
+    // Whether more than its name must be known of a file.
+    func needs_data(&self) -> Bool {
+        (self.is_long || self.is_deep || self.key == Key.Time || self.key == Key.Size || self.directories_first ||
+            self.marks_kinds || self.marks_directories || self.shows_inode || self.shows_blocks)
+    }
+
+    func time_of(&self, data: &FileMetadata) -> Timestamp {
+        match self.moment { case Modified -> data.modified, case Changed -> data.changed, case Accessed -> data.accessed }
+    }
+
+    // The sign that `-F` or `-p` puts after a name, or nothing.
+    func mark_of(&self, data: &FileMetadata) -> String {
+        if data.kind == FileKind.Directory { return if self.marks_kinds || self.marks_directories { "/" } else { "" } }
+        if not self.marks_kinds { return "" }
+        match data.kind {
+            case SymbolicLink -> "@",
+            case Pipe -> "|",
+            case Socket -> "=",
+            case File -> if (data.mode & 0o111) != 0 { "*" } else { "" },
+            case _ -> ""
+        }
+    }
+}
+
+func list(operands: &[SystemText], request: Request, streams: &var Streams) -> Result<Int, OutputError> {
+    var zone: Zone? = None
+    if request.is_long {
+        let local = try Zone.local() catch {
+            streams.complain(error)
+            return 1
+        }
+        zone = move local
+    }
+    var listing = Listing(request: request, zone: move zone, now: unix_timestamp() as Int, trail: [], has_written: false, status: 0)
+    // A link to a directory leads into it, unless it is to be shown itself.
+    let follows = request.follows_named || not (request.is_flat || request.marks_kinds || request.is_long)
+    var files: Vector<Entry> = []
+    var directories: Vector<Entry> = []
+    for i in 0..operands.len().max(1) {
+        let name = if operands.len() == 0 { as_name(".") } else { operands[i] }
+        let path = Path(name)
+        let data = try look_at(path, follows) catch {
+            streams.complain("{name.shown()}: {reason(error)}")
+            listing.status = 1
+            continue
+        }
+        let entry = Entry(name: name, path: path, data: data)
+        if data.kind == FileKind.Directory && not request.is_flat {
+            try! directories.push(move entry)
+            continue
+        }
+        // Only a directory is what a link is followed for, unless `-H` says so.
+        if follows && not request.follows_named {
+            let own = try? File.metadata(path)
+            try! files.push(Entry(name: name, path: path, data: own ?? data))
+        } else {
+            try! files.push(move entry)
+        }
+    }
+    if not files.is_empty() {
+        listing.sort(&var files)
+        try listing.write_all(&files, false, &var streams)
+    }
+    listing.sort(&var directories)
+    // The next one last.
+    var left: Vector<Pending> = []
+    for i in 0..directories.len() {
+        let at = directories.len() - 1 - i
+        let place = listing.remember(directories[at].data!, -1)
+        try! left.push(Pending(name: directories[at].name, path: directories[at].path, trail: place))
+    }
+    let titled = operands.len() > 1 || request.is_deep
+    while let next = left.pop() { try listing.enter(&next, titled, &var left, &var streams) }
+    listing.status
+}
+
+// What is known of a file, or of what a link leads to when `follows` says so and
+// it leads somewhere.
+func look_at(path: Path, follows: Bool) -> Result<FileMetadata, SystemError> {
+    if follows && let data = try? File.metadata(path, follow_links: true) { return data }
+    File.metadata(path)
+}
+
+extension Listing {
+    // Adds a directory to the trail, and returns its place there.
+    func remember(&var self, data: FileMetadata, before: Int) -> Int {
+        try! self.trail.push(Passed(data: data, before: before))
+        self.trail.len() - 1
+    }
+
+    // Lists what is in a directory, and with `-R` leaves the ones in it in `left`.
+    func enter(&var self, place: &Pending, titled: Bool, left: &var Vector<Pending>, streams: &var Streams) -> Result<Void, OutputError> {
+        let found = try Directory.list(place.path) catch {
+            streams.complain("{place.name.shown()}: {reason(error)}")
+            self.status = 1
+            return
+        }
+        if titled {
+            if self.has_written { try streams.out.write("\n") }
+            try streams.out.write_bytes(quoted(place.name, self.request.quoting))
+            try streams.out.write(":\n")
+            self.has_written = true
+        }
+        var entries: Vector<Entry> = []
+        if self.request.shows_dots {
+            self.add(as_name("."), place.path.join("."), &var entries, &var streams)
+            self.add(as_name(".."), place.path.join(".."), &var entries, &var streams)
+        }
+        for i in 0..found.len() {
+            guard let name = found[i].file_name() else { continue }
+            if not self.request.shows_hidden && name.starts_with(".") { continue }
+            self.add(name, found[i], &var entries, &var streams)
+        }
+        self.sort(&var entries)
+        try self.write_all(&entries, true, &var streams)
+        if not self.request.is_deep { return }
+        for i in 0..entries.len() {
+            let at = entries.len() - 1 - i
+            guard let data = entries[at].data else { continue }
+            if data.kind != FileKind.Directory || entries[at].name.is(".") || entries[at].name.is("..") { continue }
+            // Only a followed link can lead back to where it is.
+            if self.leads_back(&data, place.trail) {
+                streams.complain("{entries[at].path.shown()}: a directory that it is in itself; not listed again")
+                self.status = 1
+                continue
+            }
+            let own = self.remember(data, place.trail)
+            guard let name = try? entries[at].path.to_system_text() else { continue }
+            try! left.push(Pending(name: name, path: entries[at].path, trail: own))
+        }
+        return
+    }
+
+    func leads_back(&self, data: &FileMetadata, trail: Int) -> Bool {
+        if not self.request.follows_all { return false }
+        var at = trail
+        while at >= 0 {
+            if self.trail[at].data.is_same_file(&data) { return true }
+            at = self.trail[at].before
+        }
+        false
+    }
+
+    func add(&var self, name: SystemText, path: Path, entries: &var Vector<Entry>, streams: &var Streams) {
+        var data: FileMetadata? = None
+        if self.request.needs_data() {
+            match look_at(path, self.request.follows_all) {
+                case Ok(known) -> { data = known },
+                case Err(error) -> {
+                    streams.complain("{path.shown()}: {reason(error)}")
+                    self.status = 1
+                }
+            }
+            // A line of the long format would have nothing in it.
+            if data.is_none() && self.request.is_long { return }
+        }
+        try! entries.push(Entry(name: name, path: path, data: data))
+    }
+
+    func sort(&self, entries: &var Vector<Entry>) {
+        if self.request.key == Key.Nothing && not self.request.directories_first { return }
+        entries.sort_by({ a, b in self.request.compare(&a, &b) })
+    }
+}
+
+extension Request {
+    func compare(&self, a: &Entry, b: &Entry) -> Ordering {
+        if self.directories_first && is_directory(&a) != is_directory(&b) {
+            return if is_directory(&a) { Ordering.Less } else { Ordering.Greater }
+        }
+        if self.key == Key.Nothing { return Ordering.Equal }
+        let order = self.compare_keys(&a, &b)
+        if not self.is_reversed { return order }
+        match order { case Less -> Ordering.Greater, case Greater -> Ordering.Less, case Equal -> Ordering.Equal }
+    }
+
+    func compare_keys(&self, a: &Entry, b: &Entry) -> Ordering {
+        var first = Ordering.Equal
+        match self.key {
+            case Time -> {
+                if let left = a.data && let right = b.data { first = self.time_of(&right).compare(&self.time_of(&left)) }
+            },
+            case Size -> { if let left = a.data && let right = b.data { first = right.size.compare(&left.size) } },
+            case Ending -> { first = ending_of(a.name).compare(&ending_of(b.name)) },
+            case _ -> {}
+        }
+        match first { case Equal -> a.name.compare(&b.name), case other -> other }
+    }
+}
+
+func is_directory(entry: &Entry) -> Bool { if let data = entry.data { data.kind == FileKind.Directory } else { false } }
+
+// What comes after the last `.` of a name, or nothing.
+func ending_of(name: SystemText) -> SystemText {
+    if let at = name.last_index_of(0x2E) { name.substring(at + 1, name.len()) } else { as_name("") }
+}
+
+// What is written of one name: what comes before it, itself and what comes after.
+struct Item: NoCopy {
+    text: Data
+    width: Int
+}
+
+extension Listing {
+    func write_all(&var self, entries: &Vector<Entry>, in_directory: Bool, streams: &var Streams) -> Result<Void, OutputError> {
+        if in_directory && (self.request.is_long || self.request.shows_blocks) {
+            var bytes = 0
+            for i in 0..entries.len() { if let data = entries[i].data { bytes += data.allocated } }
+            try streams.out.write("total {self.blocks_of(bytes)}\n")
+            self.has_written = true
+        }
+        if entries.is_empty() { return }
+        self.has_written = true
+        // What stands before every name, as wide as the widest of its kind.
+        var inodes = 0
+        var blocks = 0
+        for i in 0..entries.len() {
+            guard let data = entries[i].data else { continue }
+            if self.request.shows_inode { inodes = inodes.max(data.inode.to_string().len()) }
+            if self.request.shows_blocks { blocks = blocks.max(self.blocks_of(data.allocated).len()) }
+        }
+        var items: Vector<Item> = []
+        for i in 0..entries.len() {
+            var text = Data()
+            if inodes > 0 { push_right(&var text, if let data = entries[i].data { data.inode.to_string() } else { "?" }, inodes) }
+            if blocks > 0 { push_right(&var text, if let data = entries[i].data { self.blocks_of(data.allocated) } else { "?" }, blocks) }
+            let before = text.len()
+            let name = quoted(entries[i].name, self.request.quoting)
+            var width = before + width_of_text(&name[..])
+            try! text.append(name)
+            if not self.request.is_long && let data = entries[i].data {
+                let mark = self.request.mark_of(&data)
+                push_text(&var text, mark)
+                width += mark.len()
+            }
+            try! items.push(Item(text: text, width: width))
+        }
+        if self.request.is_long { return self.write_long(&entries, &items, if inodes + blocks == 0 { 0 } else { inodes + blocks + (if inodes > 0 && blocks > 0 { 2 } else { 1 }) }, &var streams) }
+        match self.request.layout {
+            case Lines -> self.write_lines(&items, &var streams),
+            case Commas -> self.write_commas(&items, &var streams),
+            case Down -> self.write_columns(&items, true, &var streams),
+            case Across -> self.write_columns(&items, false, &var streams)
+        }
+    }
+
+    // A number of bytes on the disk, in blocks or for a person.
+    func blocks_of(&self, bytes: Int) -> String {
+        if self.request.short_sizes { return short_size(bytes) }
+        ((bytes + self.request.block - 1) / self.request.block).to_string()
+    }
+
+    func write_lines(&self, items: &Vector<Item>, streams: &var Streams) -> Result<Void, OutputError> {
+        for i in 0..items.len() {
+            try streams.out.write_bytes(items[i].text)
+            try streams.out.write("\n")
+        }
+        return
+    }
+
+    func write_commas(&self, items: &Vector<Item>, streams: &var Streams) -> Result<Void, OutputError> {
+        var at = 0
+        for i in 0..items.len() {
+            let is_last = i + 1 == items.len()
+            let width = items[i].width + (if is_last { 0 } else { 1 })
+            if i > 0 {
+                let fits = at + 1 + width <= self.request.width
+                try streams.out.write(if fits { " " } else { "\n" })
+                at = if fits { at + 1 } else { 0 }
+            }
+            try streams.out.write_bytes(items[i].text)
+            if not is_last { try streams.out.write(",") }
+            at += width
+        }
+        streams.out.write("\n")
+    }
+
+    func write_columns(&self, items: &Vector<Item>, down: Bool, streams: &var Streams) -> Result<Void, OutputError> {
+        var widths: Vector<Int> = []
+        for i in 0..items.len() { try! widths.push(items[i].width) }
+        let columns = arrange(&widths, self.request.width, down)
+        let rows = (items.len() + columns.len() - 1) / columns.len()
+        for row in 0..rows {
+            var gap = 0
+            for column in 0..columns.len() {
+                let i = if down { column * rows + row } else { row * columns.len() + column }
+                if i >= items.len() { break }
+                try streams.out.write_repeated(0x20, gap)
+                try streams.out.write_bytes(items[i].text)
+                gap = columns[column] + 2 - items[i].width
+            }
+            try streams.out.write("\n")
+        }
+        return
+    }
+
+    // The long format. The first `before` bytes of an item come before all else.
+    func write_long(&self, entries: &Vector<Entry>, items: &Vector<Item>, before: Int, streams: &var Streams) -> Result<Void, OutputError> {
+        var links = 0
+        var owners = 0
+        var groups = 0
+        var sizes = 0
+        for i in 0..entries.len() {
+            guard let data = entries[i].data else { continue }
+            links = links.max(data.links.to_string().len())
+            owners = owners.max(data.owner.to_string().len())
+            groups = groups.max(data.group.to_string().len())
+            sizes = sizes.max(self.size_of(&data).len())
+        }
+        for i in 0..entries.len() {
+            guard let data = entries[i].data else { continue }
+            var line = items[i].text.slice(0, before)!
+            push_text(&var line, "{letter_of(data.kind)}{letters_of(data.mode)} ")
+            push_right(&var line, data.links.to_string(), links)
+            // `std` can't tell who has a number, and POSIX then has the number.
+            if not self.request.hides_owner { push_left(&var line, data.owner.to_string(), owners) }
+            if not self.request.hides_group { push_left(&var line, data.group.to_string(), groups) }
+            push_right(&var line, self.size_of(&data), sizes)
+            push_text(&var line, "{self.time_text(self.request.time_of(&data))} ")
+            try! line.append(items[i].text.slice(before, items[i].text.len())!)
+            if data.kind == FileKind.SymbolicLink {
+                if let target = try? File.read_symbolic_link(entries[i].path) && let name = try? target.to_system_text() {
+                    push_text(&var line, " -> ")
+                    try! line.append(quoted(name, self.request.quoting))
+                }
+                if let beyond = try? File.metadata(entries[i].path, follow_links: true) { push_text(&var line, self.request.mark_of(&beyond)) }
+            } else {
+                push_text(&var line, self.request.mark_of(&data))
+            }
+            try streams.out.write_bytes(line)
+            try streams.out.write("\n")
+        }
+        return
+    }
+
+    // The size of a file, or the two numbers of a device.
+    func size_of(&self, data: &FileMetadata) -> String {
+        if data.kind == FileKind.CharacterDevice || data.kind == FileKind.BlockDevice { return "{data.device_major}, {data.device_minor}" }
+        if self.request.short_sizes { short_size(data.size) } else { data.size.to_string() }
+    }
+
+    func time_text(&self, time: Timestamp) -> String {
+        let seconds = time.seconds as Int
+        if let zone = self.zone {
+            if self.request.full_time {
+                let fraction = (1_000_000_000 + time.nanoseconds as Int).to_string().substring(1, 10)
+                return "{plain_time("%F %T", seconds, &zone)}.{fraction} {plain_time("%z", seconds, &zone)}"
+            }
+            let is_recent = seconds <= self.now && seconds > self.now - RECENT
+            return plain_time(if is_recent { "%b %e %H:%M" } else { "%b %e  %Y" }, seconds, &zone)
+        }
+        ""
+    }
+}
+
+// The formats here have no mistake in them.
+func plain_time(format: String, seconds: Int, zone: &Zone) -> String { try! format_time(format, seconds, &zone) }
+
+func letter_of(kind: FileKind) -> String {
+    match kind {
+        case Directory -> "d", case SymbolicLink -> "l", case Pipe -> "p", case Socket -> "s",
+        case CharacterDevice -> "c", case BlockDevice -> "b", case File -> "-",
+        case _ -> "?"
+    }
+}
+
+func push_text(line: &var Data, text: String) { for byte in text.bytes() { try! line.push(byte as UInt8) } }
+
+// Adds `text` at the right of a column, and a blank.
+func push_right(line: &var Data, text: String, width: Int) {
+    for _ in text.len()..width { try! line.push(0x20) }
+    push_text(&var line, "{text} ")
+}
+
+// The same at its left.
+func push_left(line: &var Data, text: String, width: Int) {
+    push_text(&var line, text)
+    for _ in text.len()..=width { try! line.push(0x20) }
+}

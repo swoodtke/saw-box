@@ -33,15 +33,17 @@ Each of these waits for something in Saw's standard library:
 - `tail -f` looks for more ten times a second, since nothing tells it of a
   change. `tail -F` notices a new file of the same size only when it grows.
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.
+- `ls -l` shows the numbers of a file's owner and group, since nothing gives their
+  names. A terminal's width is what `COLUMNS` says, or else 80.
 - `date` can't set the clock, knows no part of a second, so it refuses `%N`, and
   takes no format that is not UTF-8 text.
 - `rm` and `mv` don't ask before they remove or replace a file that is
   write-protected, as they should at a terminal: neither can be told. `mv` can't
   go from one file system to another.
-- `rm -r` in a directory where others may write is not safe from them: a
-  directory can't be held while its files are removed, so a link put in its place
-  at the right moment is followed. Nor can it remove a tree in which a path gets
-  longer than the system takes, which is 1,024 bytes on macOS.
+- `rm -r` and `chmod -R` in a directory where others may write are not safe from
+  them: a directory can't be held while its files are changed, so a link put in
+  the place of one at the right moment is followed. Nor can `rm -r` remove a tree
+  in which a path gets longer than the system takes, 1,024 bytes on macOS.
 - `test` can't tell who runs it, so `-O` and `-G` are errors, nor whether a
   descriptor above 2 is a terminal.
 

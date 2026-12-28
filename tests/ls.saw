@@ -1,0 +1,279 @@
+//! `ls`, its columns, its sizes, and how it shows a name.
+
+import sawbox.columns.{arrange}
+import sawbox.commands.table.{run_command}
+import sawbox.names.{as_name}
+import sawbox.showing.{Quoting, quoted, width_of_text}
+import sawbox.sizes.{short_size}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.file.{File, TimeChange}
+import std.path.{Path, SystemText}
+import std.process.{Command}
+import std.time.{Timestamp, unix_timestamp}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+// What `ls` writes with `args`, parted by blanks. It holds its complaints and its
+// status to what is wanted.
+func listing(args: String, complaint: String = "", status: Int = 0) -> String {
+    var words: Vector<String> = []
+    for part in (try! args.split(" ")).iter() { if not part.is_empty() { try! words.push(part) } }
+    var streams = Streams.memory("ls")
+    let got = run_command(&words[..], &var streams)
+    assert(streams.err.text() == complaint, "ls {args}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "ls {args}: status {got}, not {status}")
+    streams.out.text()
+}
+
+func check(args: String, want: String, complaint: String = "", status: Int = 0) {
+    let got = listing(args, complaint: complaint, status: status)
+    assert(got == want, "ls {args}: wrote <{got}>, not <{want}>")
+}
+
+func main() {
+    sizes()
+    columns()
+    names()
+    let scratch = ".build/test-ls"
+    shell("chmod -R u+rwx {scratch} 2>/dev/null; rm -rf {scratch} && mkdir -p {scratch}")
+    try! Directory.set_current(Path(scratch))
+    try! Env.set("TZ", "UTC0")
+    try! Env.unset("COLUMNS")
+    shell("mkdir -p d/sub empty; printf 12345 >b; printf 1 >a; printf 123 >c.txt; touch .hidden d/x d/.h d/sub/y; chmod 755 a d; chmod 640 b; chmod 644 c.txt; ln -s d to-d; ln -s none broken; ln b hard; mkfifo pipe")
+    let start = 1_600_000_000
+    let order: Vector<String> = ["c.txt", "a", "b", "d", "pipe", "empty", "."]
+    for i in 0..order.len() { set_time(order[i], start + i) }
+    which()
+    orders()
+    marks()
+    layouts()
+    long()
+    links()
+    deep()
+    mistakes()
+}
+
+func set_time(path: String, seconds: Int) {
+    let time = TimeChange.To(time: Timestamp(seconds: seconds as Int64, nanoseconds: 120_000_000))
+    try! File.set_times(Path(path), accessed: time, modified: time)
+}
+
+func sizes() {
+    let each: Vector<(Int, String)> = [
+        (0, "0"), (1023, "1023"), (1024, "1.0K"), (1025, "1.1K"), (1126, "1.1K"), (1127, "1.2K"), (10_137, "9.9K"), (10_138, "10K"),
+        (10_240, "10K"), (10_241, "11K"), (1_047_552, "1023K"), (1_047_553, "1.0M"), (1_048_576, "1.0M"), (1_572_864, "1.5M"),
+        (5_000_000_000, "4.7G"), (Int.max, "8.0E")
+    ]
+    for (bytes, want) in each.iter() { assert(short_size(bytes) == want, "{bytes}: {short_size(bytes)}, not {want}") }
+}
+
+func columns() {
+    // Of 5, 3 and 4 wide, two apart, three columns take 16, and need one more.
+    let widths: Vector<Int> = [5, 1, 3, 2, 4]
+    assert(arrange(&widths, 17, true).len() == 3, "three columns down don't fit")
+    assert(arrange(&widths, 16, true).len() == 2, "three columns down fill the line")
+    let across = arrange(&widths, 80, false)
+    assert(across.len() == 5 && across[4] == 4, "five columns across don't fit")
+    let down = arrange(&widths, 80, true)
+    assert(down.len() == 5, "five columns down: {down.len()}")
+    // Four of them would leave the last one empty.
+    let small: Vector<Int> = [1, 1, 1, 1, 1]
+    assert(arrange(&small, 11, true).len() == 3, "a column has nothing in it")
+    let long: Vector<Int> = [100, 3]
+    let one = arrange(&long, 80, true)
+    assert(one.len() == 1 && one[0] == 100, "a name that is too long has no column")
+}
+
+func names() {
+    let each: Vector<(String, String, String)> = [
+        ("a b", "a b", "a\\ b"), ("a\nb\t", "a?b?", "a\\nb\\t"), ("\u{1B}[H", "?[H", "\\033[H"), ("é世", "é世", "é世"), ("a\\b", "a\\b", "a\\\\b"),
+        ("\u{7}\u{8}\u{B}\u{C}\r", "?????", "\\a\\b\\v\\f\\r"), ("\u{85}\u{7F}", "??", "\\302\\205\\177")
+    ]
+    for (name, marked, escaped) in each.iter() {
+        assert(try! quoted(as_name(name), Quoting.Plain).to_string() == name, "{marked}: changed")
+        let first = try! quoted(as_name(name), Quoting.Marked).to_string()
+        assert(first == marked, "marked <{first}>, not <{marked}>")
+        let second = try! quoted(as_name(name), Quoting.Escaped).to_string()
+        assert(second == escaped, "escaped <{second}>, not <{escaped}>")
+    }
+    var bytes = Data()
+    try! bytes.push(0xFF)
+    let raw = try! SystemText(bytes)
+    assert(try! quoted(raw, Quoting.Marked).to_string() == "?", "a stray byte is not marked")
+    assert(try! quoted(raw, Quoting.Escaped).to_string() == "\\377", "a stray byte is not escaped")
+    assert(width_of_text(&"aé世".as_bytes()) == 4, "the width of a wide character")
+    assert(width_of_text(&"a\n".as_bytes()) == 2, "the width of a newline")
+}
+
+func which() {
+    check("", "a\nb\nbroken\nc.txt\nd\nempty\nhard\npipe\nto-d\n")
+    check("-A", ".hidden\na\nb\nbroken\nc.txt\nd\nempty\nhard\npipe\nto-d\n")
+    check("-a d", ".\n..\n.h\nsub\nx\n")
+    check("-aA d", ".h\nsub\nx\n")
+    check("-Aa d", ".\n..\n.h\nsub\nx\n")
+    check("empty", "")
+    check("-d", ".\n")
+    check("-d d b", "b\nd\n")
+    check("d/", "sub\nx\n")
+    // Files come before directories, each of them sorted, with a title for each
+    // directory once there is more than one operand.
+    check("empty d b a", "a\nb\n\nd:\nsub\nx\n\nempty:\n")
+    check("b a", "a\nb\n")
+}
+
+func orders() {
+    check("-r", "to-d\npipe\nhard\nempty\nd\nc.txt\nbroken\nb\na\n")
+    check("-dt a b c.txt d empty", "empty\nd\nb\na\nc.txt\n")
+    check("-dtr a b c.txt d empty", "c.txt\na\nb\nd\nempty\n")
+    // Those that are as large go by name.
+    check("-S a c.txt hard b", "b\nhard\nc.txt\na\n")
+    check("-Sr a c.txt hard b", "a\nc.txt\nhard\nb\n")
+    // The last of the two counts.
+    check("-tS a b c.txt", "b\nc.txt\na\n")
+    check("-St a b c.txt", "b\na\nc.txt\n")
+    check("-X c.txt b a", "a\nb\nc.txt\n")
+    check("-U b a c.txt", "b\na\nc.txt\n")
+    check("-ftr b a c.txt", "b\na\nc.txt\n")
+    check("--group-directories-first -r", "empty\nd\nto-d\npipe\nhard\nc.txt\nbroken\nb\na\n")
+    // By when they were read, and by when their status changed, which is now.
+    try! File.set_times(Path("a"), accessed: TimeChange.To(time: Timestamp(seconds: 1_700_000_000, nanoseconds: 0)))
+    check("-tu a b c.txt", "a\nb\nc.txt\n")
+    check("-tuS a b c.txt", "b\nc.txt\na\n")
+    // A mode that stays as it was may leave the time alone.
+    shell("sleep 0.02; chmod 600 c.txt; chmod 644 c.txt; sleep 0.02; chmod 700 a; chmod 755 a")
+    check("-tc a b c.txt", "a\nc.txt\nb\n")
+}
+
+func marks() {
+    check("-F", "a*\nb\nbroken@\nc.txt\nd/\nempty/\nhard\npipe|\nto-d@\n")
+    check("-p", "a\nb\nbroken\nc.txt\nd/\nempty/\nhard\npipe\nto-d\n")
+    check("-pF d", "sub/\nx\n")
+    check("-F /dev/null", "/dev/null\n")
+    let inode = (try! File.metadata(Path("a"))).inode
+    check("-i a", "{inode} a\n")
+    // Three bytes take a block of the disk at least, so there are two numbers of
+    // the same file, one twice the other.
+    let half = listing("-sk c.txt")
+    let whole = listing("-s c.txt")
+    let bytes = (try! File.metadata(Path("c.txt"))).allocated
+    assert(whole == "{(bytes + 511) / 512} c.txt\n", "ls -s: {whole}")
+    assert(half == "{(bytes + 1023) / 1024} c.txt\n", "ls -sk: {half}")
+    check("-s empty", "total 0\n")
+}
+
+func layouts() {
+    check("-C", "a  b  broken  c.txt  d  empty  hard  pipe  to-d\n")
+    check("-Cw 24", "a       c.txt  hard\nb       d      pipe\nbroken  empty  to-d\n")
+    check("-xw 24", "a      b     broken\nc.txt  d     empty\nhard   pipe  to-d\n")
+    check("-w 3 -C a b", "a\nb\n")
+    check("-w 0 -x a b", "a  b\n")
+    check("-m", "a, b, broken, c.txt, d, empty, hard, pipe, to-d\n")
+    check("-mw 10", "a, b,\nbroken,\nc.txt, d,\nempty,\nhard,\npipe, to-d\n")
+    check("-m empty", "")
+    check("-CF -w 13 a b d", "a*  b\n\nd:\nsub/  x\n")
+    // The last one counts, but for `-1` and the long format.
+    check("-Cm a b", "a, b\n")
+    check("-lC a b", "a  b\n")
+    check("-C1 a b", "a\nb\n")
+    assert(listing("-l1 a").starts_with("-rwx"), "-1 ended the long format")
+    assert(listing("-Cl a").starts_with("-rwx"), "-l did not end the columns")
+    try! Env.set("COLUMNS", "5")
+    check("-C a b d/x", "a\nb\nd/x\n")
+    try! Env.set("COLUMNS", "no")
+    check("-C a b", "a  b\n")
+    try! Env.unset("COLUMNS")
+}
+
+func long() {
+    let data = try! File.metadata(Path("a"))
+    let who = "{data.owner} {data.group}"
+    check("-l a", "-rwxr-xr-x 1 {who} 1 Sep 13  2020 a\n")
+    check("-g a", "-rwxr-xr-x 1 {data.group} 1 Sep 13  2020 a\n")
+    check("-o a", "-rwxr-xr-x 1 {data.owner} 1 Sep 13  2020 a\n")
+    check("-go a", "-rwxr-xr-x 1 1 Sep 13  2020 a\n")
+    check("-n a", "-rwxr-xr-x 1 {who} 1 Sep 13  2020 a\n")
+    check("-lF a", "-rwxr-xr-x 1 {who} 1 Sep 13  2020 a*\n")
+    check("-lu a", "-rwxr-xr-x 1 {who} 1 Nov 14  2023 a\n")
+    check("-i -l a", "{data.inode} -rwxr-xr-x 1 {who} 1 Sep 13  2020 a\n")
+    check("--full-time a", "-rwxr-xr-x 1 {who} 1 2020-09-13 12:26:41.120000000 +0000 a\n")
+    // Numbers stand at the right of their columns.
+    shell("printf 1234567890123 >e; touch -t 202009131226 e; chmod 644 e")
+    check("-l a e", "-rwxr-xr-x 1 {who}  1 Sep 13  2020 a\n-rw-r--r-- 1 {who} 13 Sep 13  2020 e\n")
+    check("-lh e", "-rw-r--r-- 1 {who} 13 Sep 13  2020 e\n")
+    shell("rm e")
+    // The time of day is for what is no older than half a year, and not to come.
+    let now = unix_timestamp() as Int
+    let day = 86_400
+    let ages: Vector<(Int, Bool)> = [(now - 60, true), (now - 180 * day, true), (now - 185 * day, false), (now + day, false)]
+    for (time, has_clock) in ages.iter() {
+        set_time("c.txt", time)
+        assert(listing("-l c.txt").contains(":") == has_clock, "{now - time} seconds ago: {listing("-l c.txt")}")
+    }
+    assert(listing("-l d").starts_with("total ") && listing("-l d").contains("\ndrwx"), "ls -l d: {listing("-l d")}")
+    assert(listing("-ld d pipe").contains("\nprw"), "ls -l of a pipe: {listing("-ld d pipe")}")
+    let device = try! File.metadata(Path("/dev/null"))
+    assert(listing("-l /dev/null").contains(" {device.device_major}, {device.device_minor} "), "ls -l of a device: {listing("-l /dev/null")}")
+}
+
+func links() {
+    // A link that is named leads into a directory, unless it is to be shown.
+    check("to-d", "sub\nx\n")
+    check("-d to-d", "to-d\n")
+    check("-F to-d", "to-d@\n")
+    assert(listing("-l to-d").ends_with(" to-d -> d\n"), "ls -l to-d: {listing("-l to-d")}")
+    assert(listing("-lp to-d").ends_with(" to-d -> d/\n"), "ls -lp to-d: {listing("-lp to-d")}")
+    check("-FH to-d", "sub/\nx\n")
+    check("-FL to-d", "sub/\nx\n")
+    check("-dFH to-d", "to-d/\n")
+    // Those that are come upon are followed with `-L` alone.
+    assert(listing("-pH").ends_with("to-d\n"), "-H followed a link in a directory")
+    assert(listing("-pL").ends_with("to-d/\n"), "-L did not follow a link in a directory")
+    assert(listing("-pLH").ends_with("to-d\n"), "-H did not end -L")
+    // One that leads to a file is followed for nothing.
+    shell("ln -s a to-a")
+    let own = (try! File.metadata(Path("to-a"))).inode
+    check("-i to-a", "{own} to-a\n")
+    let led_to = (try! File.metadata(Path("a"))).inode
+    check("-iH to-a", "{led_to} to-a\n")
+    shell("rm to-a")
+    // One that leads nowhere is there itself.
+    check("broken", "broken\n")
+    check("-L broken", "broken\n")
+    assert(listing("-l broken").ends_with(" broken -> none\n"), "ls -l broken: {listing("-l broken")}")
+}
+
+func deep() {
+    check("-R d", "d:\nsub\nx\n\nd/sub:\ny\n")
+    check("-RA d empty", "d:\n.h\nsub\nx\n\nd/sub:\ny\n\nempty:\n")
+    check("-Ra d", "d:\n.\n..\n.h\nsub\nx\n\nd/sub:\n.\n..\ny\n")
+    shell("mkdir -p r/b/c r/a r/.h; ln -s .. r/a/up; ln -s ../b r/a/b")
+    check("-R r", "r:\na\nb\n\nr/a:\nb\nup\n\nr/b:\nc\n\nr/b/c:\n")
+    check("-Rr r", "r:\nb\na\n\nr/b:\nc\n\nr/b/c:\n\nr/a:\nup\nb\n")
+    // A followed link may lead back, and a directory may be there twice.
+    check("-RL r", "r:\na\nb\n\nr/a:\nb\nup\n\nr/a/b:\nc\n\nr/a/b/c:\n\nr/b:\nc\n\nr/b/c:\n",
+          complaint: "ls: r/a/up: a directory that it is in itself; not listed again\n", status: 1)
+}
+
+func mistakes() {
+    check("none a", "a\n", complaint: "ls: none: No such file or directory\n", status: 1)
+    check("none d", "d:\nsub\nx\n", complaint: "ls: none: No such file or directory\n", status: 1)
+    shell("mkdir shut; chmod 0 shut")
+    check("shut d", "d:\nsub\nx\n", complaint: "ls: shut: Permission denied\n", status: 1)
+    // The names can be read, and nothing else about them.
+    shell("chmod 700 shut; touch shut/x; chmod 400 shut")
+    check("shut", "x\n")
+    check("-F shut", "x\n", complaint: "ls: shut/x: Permission denied\n", status: 1)
+    check("-l shut", "total 0\n", complaint: "ls: shut/x: Permission denied\n", status: 1)
+    shell("chmod 700 shut")
+    let usage = "usage: ls [-1ACFHLNRSUXabcdfghiklmnopqrstux] [-w COLUMNS] [--full-time] [--group-directories-first] [FILE...]\n"
+    check("-Z", "", complaint: "ls: unknown option -Z\n{usage}", status: 1)
+    check("-w x", "", complaint: "ls: -w x: not a number of columns\n", status: 1)
+}

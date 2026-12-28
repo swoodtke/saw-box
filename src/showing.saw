@@ -1,0 +1,68 @@
+//! Names of files as a terminal can take them.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import characters.{STRAY, decode}
+import width.{width_of}
+
+/// What becomes of a character that can't be shown.
+public enum Quoting {
+    /// It is written as it is.
+    case Plain,
+    /// A `?` stands for it.
+    case Marked,
+    /// It is written as an escape of C's: `\n` or `\033`. So are a blank and a
+    /// backslash.
+    case Escaped
+}
+
+/// The bytes to write for `name`.
+public func quoted(name: SystemText, quoting: Quoting) -> Data {
+    let bytes = name.bytes()
+    let is_escaped = match quoting { case Plain -> { return bytes }, case Marked -> false, case Escaped -> true }
+    var text = Data()
+    var at = 0
+    while at < bytes.len() {
+        let (character, length) = decode(&bytes[..], at, bytes.len())
+        if is_escaped && (character == 0x20 || character == 0x5C) { try! text.push(0x5C) }
+        if is_shown(character) {
+            for i in 0..length { try! text.push(bytes[at + i]) }
+        } else if is_escaped {
+            for i in 0..length { push_escape(&var text, bytes[at + i]) }
+        } else {
+            try! text.push(0x3F)
+        }
+        at += length
+    }
+    text
+}
+
+// Whether a terminal shows a character, and doesn't do as it says.
+func is_shown(character: Int) -> Bool { character < STRAY && character >= 0x20 && not (character >= 0x7F && character < 0xA0) }
+
+func push_escape(text: &var Data, byte: UInt8) {
+    try! text.push(0x5C)
+    let letter = match byte {
+        case 0x07 -> 0x61, case 0x08 -> 0x62, case 0x09 -> 0x74, case 0x0A -> 0x6E, case 0x0B -> 0x76, case 0x0C -> 0x66, case 0x0D -> 0x72,
+        case _ -> 0u8
+    }
+    if letter != 0 {
+        try! text.push(letter)
+        return
+    }
+    try! text.push(0x30 + (byte >> 6))
+    try! text.push(0x30 + (byte >> 3 & 7))
+    try! text.push(0x30 + (byte & 7))
+}
+
+/// How many columns of a terminal `text` takes. What can't be shown counts as one.
+public func width_of_text(text: &[UInt8]) -> Int {
+    var width = 0
+    var at = 0
+    while at < text.len() {
+        let (character, length) = decode(&text, at, text.len())
+        width += if is_shown(character) { width_of(character) } else { 1 }
+        at += length
+    }
+    width
+}

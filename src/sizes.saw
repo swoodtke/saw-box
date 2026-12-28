@@ -1,0 +1,29 @@
+//! Numbers of bytes as a person likes to read them.
+
+/// `bytes` with a letter for its unit of 1,024, 1,024 times that and so on, and
+/// with one decimal place below 10. It is rounded up: `1023`, `1.0K`, `10K`.
+public func short_size(bytes: Int) -> String {
+    if bytes < 1024 { return bytes.to_string() }
+    var unit = 1024
+    for letter in "KMGTPE".bytes() {
+        let whole = bytes / unit
+        let rest = bytes % unit
+        if whole < 10 {
+            // `rest` is below 2 to the 60th, so five times that still fits.
+            let tenths = whole * 10 + (rest * 5 + unit / 2 - 1) / (unit / 2)
+            if tenths < 100 { return "{tenths / 10}.{tenths % 10}{letter_text(letter)}" }
+            return "10{letter_text(letter)}"
+        }
+        let up = whole + (if rest > 0 { 1 } else { 0 })
+        if up < 1024 { return "{up}{letter_text(letter)}" }
+        if letter == 0x45 { break }
+        unit *= 1024
+    }
+    bytes.to_string()
+}
+
+func letter_text(letter: Byte) -> String {
+    var text = StringBuilder()
+    try! text.append(letter)
+    text.build()
+}

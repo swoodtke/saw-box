@@ -1,0 +1,33 @@
+//! Names in columns, as `ls` writes them.
+
+// More columns than this are never tried, however long a line may be.
+static MOST: Int = 500
+// What is between two columns.
+static GAP: Int = 2
+
+/// The widths of the columns, as many as fit in a line of `line`, for names that
+/// are as wide as `widths` say, sorted `down` the columns or across them. There
+/// is always one, and each line stays shorter than `line` when there are more.
+public func arrange(widths: &Vector<Int>, line: Int, down: Bool) -> Vector<Int> {
+    // The narrowest name and what is after it take three.
+    var count = widths.len().min(MOST).min(line / (GAP + 1) + 1)
+    while count > 1 {
+        let rows = (widths.len() + count - 1) / count
+        // Down the columns, the last ones may have nothing left.
+        if not down || (widths.len() + rows - 1) / rows == count {
+            var columns: Vector<Int> = []
+            for _ in 0..count { try! columns.push(0) }
+            for i in 0..widths.len() {
+                let column = if down { i / rows } else { i % count }
+                columns[column] = columns[column].max(widths[i])
+            }
+            var total = GAP * (count - 1)
+            for i in 0..count { total += columns[i] }
+            if total < line { return move columns }
+        }
+        count -= 1
+    }
+    var widest = 0
+    for i in 0..widths.len() { widest = widest.max(widths[i]) }
+    [widest]
+}
