@@ -1,0 +1,294 @@
+//! `stat`.
+
+import std.data.{Data}
+import std.file.{File, FileKind, FileMetadata}
+import std.path.{Path, SystemText}
+import std.time.{Timestamp}
+import date.{format_time}
+import escapes.{EscapeStyle, read_escape}
+import input.{reason}
+import modes.{letter_of, letters_of}
+import names.{as_name, joined, shown_part, with_each}
+import options.{OptionReader}
+import showing.{tame}
+import streams.{OutputError, Streams}
+import zones.{Zone}
+
+// What `OptionReader` answers for `--printf`, which has no letter.
+static PRINTF: UInt8 = 1
+// The widest field. A slip of the finger should be an error.
+static WIDEST: Int = 4096
+
+// How a field is to be filled up.
+struct Shape {
+    at_left: Bool
+    zeros: Bool
+    // `#`: a number says what it is written in.
+    marked: Bool
+    width: Int
+    // How many digits of a second there are, or `None` for whole ones.
+    places: Int?
+}
+
+/// `stat [-L] [-c FORMAT | --printf=FORMAT] FILE...`: writes what the system knows
+/// of files, or what FORMAT asks for. After `-c` comes a newline, and after
+/// `--printf` none, but it reads escapes. `-L` follows links.
+///
+/// `%n` is the name, `%s` the size, `%a` and `%A` the mode, `%F` the kind, `%u` and
+/// `%g` the owner and the group, `%h` how many names it has, `%i` and `%d` its
+/// number and its disk's, `%b` how many blocks it takes and `%B` of what size.
+/// `%x`, `%y`, `%z` and `%w` say when it was read, written, changed and made, and
+/// `%X` to `%W` the same in seconds.
+public func run_stat(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var follows = false
+    var given: SystemText? = None
+    var reads_escapes = false
+    var reader = OptionReader("Lc:\u{1}:", names: "dereference=L format=c printf=\u{1}")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return stat_usage(&var streams)
+        }
+        guard let option = found else { break }
+        if option.letter == 0x4C {
+            follows = true
+            continue
+        }
+        given = option.raw
+        reads_escapes = option.letter as UInt8 == PRINTF
+    }
+    let first = reader.operands()
+    if first == args.len() { return stat_usage(&var streams) }
+    let zone = try Zone.local() catch {
+        streams.complain(error)
+        return 1
+    }
+    var status = 0
+    for i in first..args.len() {
+        let data = try File.metadata(Path(args[i]), follow_links: follows) catch {
+            streams.complain("{args[i].shown()}: {reason(error)}")
+            status = 1
+            continue
+        }
+        let subject = Subject(name: args[i], data: data)
+        if let format = given {
+            let line = try subject.expand(&format.bytes()[..], reads_escapes, &zone) catch {
+                streams.complain(error)
+                return 1
+            }
+            try streams.out.write_bytes(line)
+            if not reads_escapes { try streams.out.write("\n") }
+        } else {
+            try streams.out.write(subject.description(&zone))
+        }
+    }
+    status
+}
+
+func stat_usage(streams: &var Streams) -> Int {
+    streams.show_usage("stat [-L] [-c FORMAT | --printf=FORMAT] FILE...")
+    1
+}
+
+struct Subject: NoCopy {
+    name: SystemText
+    data: FileMetadata
+}
+
+extension Subject {
+    // `format` with its fields filled in, or what is wrong with it.
+    func expand(&self, format: &[UInt8], reads_escapes: Bool, zone: &Zone) -> Result<Data, String> {
+        var line = Data()
+        var i = 0
+        while i < format.len() {
+            let byte = format[i]
+            if byte == 0x5C && reads_escapes {
+                match read_escape(&format, i, EscapeStyle.Format) {
+                    case Byte(value, next) -> {
+                        try! line.push(value)
+                        i = next
+                        continue
+                    },
+                    case Stop -> { return .Ok(value: line) },
+                    case Literal -> {},
+                    case MissingDigits -> { return .Err(error: "\\x has no digits after it") }
+                }
+            }
+            // One at the very end stands for itself.
+            if byte != 0x25 || i + 1 == format.len() {
+                try! line.push(byte)
+                i += 1
+                continue
+            }
+            let start = i
+            i += 1
+            let shape = try read_shape(&format, &var i)
+            if i == format.len() { return .Err(error: "{shown_part(&format, start, i)}: the field is not complete") }
+            guard let text = self.field(format[i], &shape, &zone) else {
+                return .Err(error: "{shown_part(&format, start, i + 1)}: no such field, or not supported")
+            }
+            // Zeros go before a number alone.
+            fill(&var line, text, if shape.zeros && is_number(format[i]) { 0x30 } else { 0x20 }, &shape)
+            i += 1
+        }
+        .Ok(value: line)
+    }
+
+    // What a letter stands for, or `None` for one that is not known.
+    func field(&self, letter: UInt8, shape: &Shape, zone: &Zone) -> Data? {
+        let data = self.data
+        let created = data.created
+        // Only what is told in seconds has parts of them.
+        if shape.places.is_some() && not (letter >= 0x57 && letter <= 0x5A) { return None }
+        let text = match letter {
+            case 0x25 -> "%",
+            case 0x61 -> marked(data.mode.to_string(radix: 8), "0", &shape),
+            case 0x41 -> "{letter_of(data.kind)}{letters_of(data.mode)}",
+            case 0x62 -> ((data.allocated + 511) / 512).to_string(),
+            case 0x42 -> "512",
+            case 0x64 -> data.device.to_string(),
+            case 0x44 -> marked(data.device.to_string(radix: 16), "0x", &shape),
+            case 0x66 -> marked((kind_bits(data.kind) | data.mode).to_string(radix: 16), "0x", &shape),
+            case 0x46 -> kind_name(&data),
+            case 0x67 -> data.group.to_string(),
+            case 0x68 -> data.links.to_string(),
+            case 0x69 -> data.inode.to_string(),
+            case 0x6E -> { return self.name.bytes() },
+            case 0x4E -> { return self.quoted_name().bytes() },
+            case 0x73 -> data.size.to_string(),
+            case 0x74 -> marked(data.device_major.to_string(radix: 16), "0x", &shape),
+            case 0x54 -> marked(data.device_minor.to_string(radix: 16), "0x", &shape),
+            case 0x75 -> data.owner.to_string(),
+            case 0x77 -> if let time = created { moment(time, &zone) } else { "-" },
+            case 0x57 -> seconds(created ?? Timestamp(seconds: 0, nanoseconds: 0), shape.places),
+            case 0x78 -> moment(data.accessed, &zone),
+            case 0x58 -> seconds(data.accessed, shape.places),
+            case 0x79 -> moment(data.modified, &zone),
+            case 0x59 -> seconds(data.modified, shape.places),
+            case 0x7A -> moment(data.changed, &zone),
+            case 0x5A -> seconds(data.changed, shape.places),
+            case _ -> { return None }
+        }
+        try! text.to_data()
+    }
+
+    // The name between quotes, and what a link holds after it.
+    func quoted_name(&self) -> SystemText {
+        let name = in_quotes(self.name)
+        if self.data.kind != FileKind.SymbolicLink { return name }
+        guard let target = try? File.read_symbolic_link(Path(self.name)) else { return name }
+        guard let text = try? target.to_system_text() else { return name }
+        joined(joined(name, as_name(" -> ")), in_quotes(text))
+    }
+
+    // What is written without a format.
+    func description(&self, zone: &Zone) -> String {
+        let data = self.data
+        var text = StringBuilder()
+        var name = tame(self.name.shown())
+        if data.kind == FileKind.SymbolicLink && let target = try? File.read_symbolic_link(Path(self.name)) {
+            name = "{name} -> {tame(target.shown())}"
+        }
+        try! text.append("  File: {name}\n")
+        try! text.append("  Size: {data.size}  Blocks: {(data.allocated + 511) / 512}  {kind_name(&data)}\n")
+        try! text.append("Device: {data.device}  Inode: {data.inode}  Links: {data.links}")
+        if data.kind == FileKind.CharacterDevice || data.kind == FileKind.BlockDevice {
+            try! text.append("  Device type: {data.device_major},{data.device_minor}")
+        }
+        let octal = (0o10000 + data.mode).to_string(radix: 8)
+        try! text.append("\nAccess: ({octal.substring(1, 5)}/{letter_of(data.kind)}{letters_of(data.mode)})  Uid: {data.owner}  Gid: {data.group}\n")
+        try! text.append("Access: {moment(data.accessed, &zone)}\n")
+        try! text.append("Modify: {moment(data.modified, &zone)}\n")
+        try! text.append("Change: {moment(data.changed, &zone)}\n")
+        if let time = data.created { try! text.append(" Birth: {moment(time, &zone)}\n") }
+        text.build()
+    }
+}
+
+func in_quotes(name: SystemText) -> SystemText {
+    joined(joined(as_name("'"), with_each(name, as_name("'"), as_name("'\\''"))), as_name("'"))
+}
+
+func marked(digits: String, mark: String, shape: &Shape) -> String {
+    if shape.marked && digits != "0" { "{mark}{digits}" } else { digits }
+}
+
+func moment(time: Timestamp, zone: &Zone) -> String {
+    try! format_time("%F %T.%N %z", time.seconds as Int, &zone, nanoseconds: time.nanoseconds as Int)
+}
+
+// Seconds since 1970 began, with some digits of the next one. Before that a part
+// goes back from the whole second after it.
+func seconds(time: Timestamp, places: Int?) -> String {
+    guard let count = places else { return time.seconds.to_string() }
+    if count == 0 { return time.seconds.to_string() }
+    let is_before = time.seconds < 0 && time.nanoseconds > 0
+    let whole = if is_before { time.seconds + 1 } else { time.seconds }
+    let part = if is_before { 1_000_000_000 - time.nanoseconds as Int } else { time.nanoseconds as Int }
+    let digits = (1_000_000_000 + part).to_string().substring(1, 10)
+    var text = StringBuilder()
+    try! text.append("{if is_before && whole == 0 { "-" } else { "" }}{whole}.{digits.substring(0, count.min(9))}")
+    for _ in 9..count.max(9) { try! text.append("0") }
+    text.build()
+}
+
+func kind_bits(kind: FileKind) -> Int {
+    match kind {
+        case Pipe -> 0x1000, case CharacterDevice -> 0x2000, case Directory -> 0x4000, case BlockDevice -> 0x6000,
+        case File -> 0x8000, case SymbolicLink -> 0xA000, case Socket -> 0xC000,
+        case _ -> 0
+    }
+}
+
+func kind_name(data: &FileMetadata) -> String {
+    match data.kind {
+        case File -> if data.size == 0 { "regular empty file" } else { "regular file" },
+        case Directory -> "directory", case SymbolicLink -> "symbolic link", case Pipe -> "fifo", case Socket -> "socket",
+        case CharacterDevice -> "character special file", case BlockDevice -> "block special file",
+        case _ -> "unknown"
+    }
+}
+
+// Reads the flags, the width and the places between a `%` and its letter.
+func read_shape(format: &[UInt8], at: &var Int) -> Result<Shape, String> {
+    var shape = Shape(at_left: false, zeros: false, marked: false, width: 0, places: None)
+    while at < format.len() {
+        match format[at] {
+            case 0x2D -> { shape.at_left = true },
+            case 0x30 -> { shape.zeros = true },
+            case 0x23 -> { shape.marked = true },
+            case _ -> { break }
+        }
+        at += 1
+    }
+    shape.width = read_number(&format, &var at) ?? 0
+    if at < format.len() && format[at] == 0x2E {
+        at += 1
+        shape.places = read_number(&format, &var at) ?? 9
+    }
+    if shape.width > WIDEST || (shape.places ?? 0) > WIDEST { return .Err(error: "a field of more than {WIDEST} characters: not supported") }
+    .Ok(value: shape)
+}
+
+func read_number(format: &[UInt8], at: &var Int) -> Int? {
+    let start = at
+    var value = 0
+    while at < format.len() && format[at] >= 0x30 && format[at] <= 0x39 {
+        value = (value * 10 + format[at] as Int - 0x30).min(WIDEST + 1)
+        at += 1
+    }
+    if at == start { None } else { value }
+}
+
+func is_number(letter: UInt8) -> Bool { "abBdDfghistTuWXYZ".index_of(letter).is_some() }
+
+func fill(line: &var Data, text: Data, blank: UInt8, shape: &Shape) {
+    let missing = shape.width - text.len()
+    // They come after the sign or the mark of a number that has one.
+    let has_sign = blank == 0x30 && text.len() > 0 && text[0] == 0x2D
+    let mark = if has_sign { 1 } else if blank == 0x30 && text.len() > 1 && text[1] == 0x78 { 2 } else { 0 }
+    try! line.append(text.slice(0, mark)!)
+    if not shape.at_left { for _ in 0..missing.max(0) { try! line.push(blank) } }
+    try! line.append(text.slice(mark, text.len())!)
+    if shape.at_left { for _ in 0..missing.max(0) { try! line.push(0x20) } }
+}

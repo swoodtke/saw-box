@@ -5,17 +5,14 @@
 ?test -g	A sandbox on a Mac may take the bit from a file without a word.
 head file	It gives an option after an operand, which POSIX makes an operand.
 cut -d newline	A line holds no newline, so none has this delimiter and each goes out as it is.
+stat %unknown = ?	It has a `?` stand for a field that is not known, which is an error here.
 touch -t MMDDhhmm	It gives an option after an operand, which POSIX makes an operand.
 touch -t YYMMDDhhmm	It gives an option after an operand, which POSIX makes an operand.
 touch -t CCMMDDhhmm	It gives an option after an operand, which POSIX makes an operand.
 touch -t -	It has `-` mean standard output, and POSIX a file of that name.
-touch -a	The Mac's `stat` has no `-c`.
-touch -m	The Mac's `stat` has no `-c`.
-touch -am	The Mac's `stat` has no `-c`.
 tr -t one arg	A translation needs two strings, and one alone is a mistake.
 ls -Z	It asks for a security context, which no system here has.
 ls -lZ	It asks for a security context, which no system here has.
-ls -i	The Mac's `stat` has no `-c`.
 ls -w test 4	It fills a line to its end, which `-w test 2` forbids.
 md5sum -c multiple	It gives an option after an operand, which POSIX makes an operand.
 readlink link->link (recursive)	It has `ln -snf` replace a link by one to itself. POSIX wants an error of `ln`, and no change.
@@ -27,13 +24,5 @@ realpath --relative-to	It gives an option after an operand, which POSIX makes an
 realpath --relative-to3	It gives an option after an operand, which POSIX makes an operand.
 realpath --relative-to4	It gives an option after an operand, which POSIX makes an operand.
 realpath --relative-base	It gives an option after an operand, which POSIX makes an operand.
-mkdir (default permissions)	The Mac's `stat` has no `-c`. The mode is right.
-pwd -P2	The Mac's `stat` has no `-c`.
-mkdir -m 124	The Mac's `stat` has no `-c`.
-mkdir -p -m 653	The Mac's `stat` has no `-c`.
-mkdir -p -m 777 (022 umask)	The Mac's `stat` has no `-c`.
-mkdir -p -m 777 (377 umask)	The Mac's `stat` has no `-c`.
-mkdir continue after fail	The Mac's `stat` has no `-c`.
-mv random file to new file	The Mac's `stat` has no `-c`.
 xargs -t	It writes a blank at the end of the line. POSIX wants the command as it will run.
 xargs --process-slot-var	It is GNU's own, and refused.

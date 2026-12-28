@@ -11,7 +11,7 @@ import arguments.{read_count}
 import columns.{arrange}
 import date.{format_time}
 import input.{reason}
-import modes.{letters_of}
+import modes.{letter_of, letters_of}
 import names.{as_name}
 import options.{OptionReader}
 import showing.{Quoting, quoted, width_of_text}
@@ -582,14 +582,6 @@ extension Listing {
             return try! format_time(if is_recent { "%b %e %H:%M" } else { "%b %e  %Y" }, seconds, &zone)
         }
         ""
-    }
-}
-
-func letter_of(kind: FileKind) -> String {
-    match kind {
-        case Directory -> "d", case SymbolicLink -> "l", case Pipe -> "p", case Socket -> "s",
-        case CharacterDevice -> "c", case BlockDevice -> "b", case File -> "-",
-        case _ -> "?"
     }
 }
 

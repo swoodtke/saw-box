@@ -1,0 +1,162 @@
+//! `stat`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.file.{File, FileMetadata, TimeChange}
+import std.path.{Path}
+import std.process.{Command}
+import std.time.{Timestamp}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+func run(args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("stat")
+    let got = run_command(&args[..], &var streams)
+    let line = "stat {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+// Holds what `format` makes of `f` to what is wanted.
+func fields(format: String, want: String) { run(["-c", format, "f"], "{want}\n") }
+
+func known(path: String) -> FileMetadata { try! File.metadata(Path(path)) }
+
+func set(path: String, accessed: (Int, Int), modified: (Int, Int)) {
+    let (a, a_part) = accessed
+    let (m, m_part) = modified
+    try! File.set_times(Path(path), accessed: TimeChange.To(time: Timestamp(seconds: a as Int64, nanoseconds: a_part as Int32)),
+                        modified: TimeChange.To(time: Timestamp(seconds: m as Int64, nanoseconds: m_part as Int32)))
+}
+
+func main() {
+    shell("rm -rf .build/test-stat && mkdir -p .build/test-stat/d")
+    try! Directory.set_current(Path(".build/test-stat"))
+    try! Env.set("TZ", "EST5")
+    shell("printf 12345 >f; ln f g; chmod 640 f; chmod 1755 d; : >none; chmod 0 none; mkfifo p; ln -s f link; ln -s \"it's\" odd")
+    set("f", accessed: (5, 120_000_000), modified: (1_234_567_890, 123_456_789))
+    simple()
+    kinds()
+    times()
+    shapes()
+    escapes()
+    whole()
+    hostile()
+    mistakes()
+}
+
+func simple() {
+    let data = known("f")
+    fields("%n|%s|%a|%A|%h|%F", "f|5|640|-rw-r-----|2|regular file")
+    fields("%u|%g|%i|%d", "{data.owner}|{data.group}|{data.inode}|{data.device}")
+    fields("%b|%B|%D", "{data.allocated / 512}|512|{data.device.to_string(radix: 16)}")
+    fields("%f|%%|%", "81a0|%|%")
+    fields("né%n", "néf")
+    fields("", "")
+    run(["-c", "%n", "d", "f"], "d\nf\n")
+    run(["--format=%s", "f"], "5\n")
+}
+
+func kinds() {
+    run(["-c", "%F %A %f", "d", "none", "p", "link"],
+        "directory drwxr-xr-t 43ed\nregular empty file ---------- 8000\nfifo {letters("p")} 11a4\nsymbolic link {letters("link")} {link_bits()}\n")
+    // With `-L` what a link leads to, under the name of the link.
+    run(["-L", "-c", "%n %F %s", "link"], "link regular file 5\n")
+    run(["-c", "%N", "f", "link", "odd"], "'f'\n'link' -> 'f'\n'odd' -> 'it'\\''s'\n")
+    run(["-L", "-c", "%N", "link"], "'link'\n")
+    let device = known("/dev/null")
+    run(["-c", "%F %t,%T", "/dev/null"], "character special file {device.device_major.to_string(radix: 16)},{device.device_minor.to_string(radix: 16)}\n")
+    fields("%t,%T", "0,0")
+}
+
+func letters(path: String) -> String { if path == "p" { "prw-r--r--" } else if known("link").mode == 0o777 { "lrwxrwxrwx" } else { "lrwxr-xr-x" } }
+
+func link_bits() -> String { if known("link").mode == 0o777 { "a1ff" } else { "a1ed" } }
+
+func times() {
+    fields("%x|%X", "1969-12-31 19:00:05.120000000 -0500|5")
+    fields("%y|%Y", "2009-02-13 18:31:30.123456789 -0500|1234567890")
+    let changed = known("f").changed
+    fields("%Z", "{changed.seconds}")
+    fields("%.X|%.3X|%.1Y|%.0Y|%.11Y", "5.120000000|5.120|1234567890.1|1234567890|1234567890.12345678900")
+    // Before 1970 a part of a second goes back from the next whole one.
+    set("none", accessed: (-2, 750_000_000), modified: (-1, 500_000_000))
+    run(["-c", "%.2X %X %.1Y", "none"], "-1.25 -2 -0.5\n")
+    set("none", accessed: (-2, 0), modified: (-3, 0))
+    run(["-c", "%.1X %.1Y", "none"], "-2.0 -3.0\n")
+    // Zeros come after the sign, and blanks before it.
+    run(["-c", "%05X|%07.1Y|%5X|%-5X|", "none"], "-0002|-0003.0|   -2|-2   |\n")
+    if let made = known("f").created {
+        fields("%W", "{made.seconds}")
+    } else {
+        fields("%w %W", "- 0")
+    }
+}
+
+func shapes() {
+    fields("[%4s][%-4s][%04s][%1s][%-04s]", "[   5][5   ][0005][5][5   ]")
+    fields("[%4n][%04n][%-4n]", "[   f][   f][f   ]")
+    fields("%#a %#f %#t %#10f %#010f", "0640 0x81a0 0     0x81a0 0x000081a0")
+    run(["-c", "%#a", "none"], "0\n")
+}
+
+func escapes() {
+    // `-c` leaves them as they are, and ends each line.
+    fields("a\\t%n", "a\\tf")
+    run(["--printf=%n\\t%s\\n", "f", "d/."], "f\t5\nd/.\t{known("d").size}\n")
+    run(["--printf", "%n", "f", "g"], "fg")
+    run(["--printf=\\101\\x41%s\\c%n", "f"], "AA5")
+    run(["--printf=\\x", "f"], "", complaint: "stat: \\x has no digits after it\n", status: 1)
+}
+
+func whole() {
+    let data = known("f")
+    var want = StringBuilder()
+    try! want.append("  File: f\n  Size: 5  Blocks: {data.allocated / 512}  regular file\n")
+    try! want.append("Device: {data.device}  Inode: {data.inode}  Links: 2\n")
+    try! want.append("Access: (0640/-rw-r-----)  Uid: {data.owner}  Gid: {data.group}\n")
+    try! want.append("Access: 1969-12-31 19:00:05.120000000 -0500\nModify: 2009-02-13 18:31:30.123456789 -0500\nChange: ")
+    var streams = Streams.memory("stat")
+    let args: Vector<String> = ["f", "link", "/dev/null"]
+    assert(run_command(&args[..], &var streams) == 0, "stat failed")
+    let got = streams.out.text()
+    assert(got.starts_with(want.build()), "stat f: <{got}>, not <{want.build()}>")
+    assert(got.contains("\n  File: link -> f\n"), "stat link: <{got}>")
+    let device = known("/dev/null")
+    assert(got.contains("  Device type: {device.device_major},{device.device_minor}\n"), "stat /dev/null: <{got}>")
+    assert(got.contains("\n Birth: ") == data.created.is_some(), "stat f: when it was made: <{got}>")
+}
+
+// A name that a terminal would obey is only shown, as itself and as what a link
+// holds. A format gets it as it is.
+func hostile() {
+    shell("touch \"$(printf 'sly\\033[2J')\"; ln -s \"$(printf 'to\\033[2J')\" lead")
+    var streams = Streams.memory("stat")
+    let args: Vector<String> = ["sly\u{1B}[2J", "lead"]
+    assert(run_command(&args[..], &var streams) == 0, "stat of a hostile name failed")
+    let got = streams.out.text()
+    assert(got.starts_with("  File: sly\\033[2J\n") && got.contains("\n  File: lead -> to\\033[2J\n"), "stat of a hostile name: <{got}>")
+    run(["-c", "%n", "sly\u{1B}[2J"], "sly\u{1B}[2J\n")
+}
+
+func mistakes() {
+    let usage = "usage: stat [-L] [-c FORMAT | --printf=FORMAT] FILE...\n"
+    run([], "", complaint: usage, status: 1)
+    run(["-c", "%s"], "", complaint: usage, status: 1)
+    run(["-f", "f"], "", complaint: "stat: unknown option -f\n{usage}", status: 1)
+    run(["-c", "%s", "nothing", "f"], "5\n", complaint: "stat: nothing: No such file or directory\n", status: 1)
+    // The names of an owner and a group are nothing that can be told.
+    let wrong: Vector<(String, String)> = [("%q", "%q"), ("%U", "%U"), ("a%-5Gb", "%-5G"), ("%.2s", "%.2s"), ("%é", "%\\xC3")]
+    for (format, part) in wrong.iter() { run(["-c", format, "f"], "", complaint: "stat: {part}: no such field, or not supported\n", status: 1) }
+    run(["-c", "x%-5", "f"], "", complaint: "stat: %-5: the field is not complete\n", status: 1)
+    run(["-c", "%9999s", "f"], "", complaint: "stat: a field of more than 4096 characters: not supported\n", status: 1)
+    run(["-c", "%.9999X", "f"], "", complaint: "stat: a field of more than 4096 characters: not supported\n", status: 1)
+}

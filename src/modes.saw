@@ -1,5 +1,6 @@
 //! Modes of files as `chmod` and `mkdir -m` are given them.
 
+import std.file.{FileKind}
 import std.path.{SystemText}
 import std.process.{Process}
 import std.systemerror.{SystemError}
@@ -153,6 +154,15 @@ func read_step(text: SystemText, at: &var Int, scope: Int) -> Step {
         at += 1
     }
     step
+}
+
+/// The letter for a kind of file, which `ls` has before its mode.
+public func letter_of(kind: FileKind) -> String {
+    match kind {
+        case Directory -> "d", case SymbolicLink -> "l", case Pipe -> "p", case Socket -> "s",
+        case CharacterDevice -> "c", case BlockDevice -> "b", case File -> "-",
+        case _ -> "?"
+    }
 }
 
 /// `mode` as `ls` shows it, without the letter for the kind of file: `rwxr-xr-x`.

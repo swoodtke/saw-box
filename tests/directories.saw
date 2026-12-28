@@ -116,6 +116,8 @@ func modes() {
     let _ = try! Process.set_creation_mask(0o377)
     check("mkdir -p w/x/y", "")
     assert(mode_of("w") == "0700" && mode_of("w/x") == "0700", "mkdir -p under 377: {mode_of("w")} {mode_of("w/x")}")
+    check("mkdir -p -m 750 way/x", "")
+    assert(mode_of("way") == "0700" && mode_of("way/x") == "0750", "mkdir -pm under 377: {mode_of("way")} {mode_of("way/x")}")
     assert(mode_of("w/x/y") == "0400", "mkdir -p under 377, the last: {mode_of("w/x/y")}")
     let _ = try! Process.set_creation_mask(before)
     from_above()
