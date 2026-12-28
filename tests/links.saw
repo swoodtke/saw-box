@@ -1,0 +1,183 @@
+//! `ln` and `readlink`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.path.{Path}
+import std.process.{Command}
+
+// Runs a line of shell and returns what it writes.
+func shell(line: String) -> String {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    let output = try! command.output()
+    assert(output.success(), "{line} failed")
+    output.stdout
+}
+
+func run(line: String, want: String = "", complaint: String = "", status: Int = 0, answers: String = "") {
+    var words: Vector<String> = []
+    for part in (try! line.split(" ")).iter() { if not part.is_empty() { try! words.push(part) } }
+    var streams = Streams.memory(words[0], input: try! answers.to_data())
+    let got = run_command(&words[1..], &var streams)
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+// Holds what a line of shell writes to what is wanted.
+func holds(line: String, want: String) {
+    let got = shell(line)
+    assert(got == want, "{line}: <{got}>, not <{want}>")
+}
+
+func main() {
+    let _ = shell("rm -rf .build/test-links-made && mkdir -p .build/test-links-made/d && cd .build/test-links-made && echo one >a && echo two >b && ln -s d to-d")
+    try! Directory.set_current(Path(".build/test-links-made"))
+    names()
+    places()
+    replacing()
+    relative()
+    mistakes()
+    reading()
+    whole()
+}
+
+func names() {
+    run("ln a a1")
+    holds("[ a -ef a1 ] && cat a1", "one\n")
+    run("ln -s a s")
+    holds("cat s; [ -L s ] && echo link", "one\nlink\n")
+    run("ln -s nowhere/at/all n")
+    run("readlink n", "nowhere/at/all\n")
+    run("ln -v b b1", "'b1' => 'b'\n")
+    run("ln -sv b sb", "'sb' -> 'b'\n")
+    // A hard link to a link is one more name of the link, or of what it leads to.
+    run("ln s s1")
+    run("readlink s1", "a\n")
+    run("ln -L s a2")
+    holds("[ ! -L a2 ] && [ a -ef a2 ] && echo a", "a\n")
+    run("ln -LP s s2")
+    run("readlink s2", "a\n")
+    let _ = shell("rm a1 a2 b1 s s1 s2 sb n")
+}
+
+func places() {
+    run("ln a b d")
+    run("ln -s a d/s")
+    run("ln -s x/y/ z to-d/")
+    holds("ls d", "a\nb\ns\ny\nz\n")
+    run("readlink d/y", "x/y/\n")
+    let _ = shell("rm d/*")
+    run("ln -t d a b")
+    holds("ls d", "a\nb\n")
+    run("ln -s ../e/f")
+    run("readlink f", "../e/f\n")
+    // What a link to a directory leads to is where to, unless `-n` or `-T` says
+    // that it is the file.
+    let _ = shell("rm d/* f")
+    run("ln -s a to-d")
+    holds("ls d", "a\n")
+    run("ln -ns b to-d", complaint: "ln: b to to-d: File exists\n", status: 1)
+    run("ln -Ts b d", complaint: "ln: b to d: File exists\n", status: 1)
+    run("ln -Tsf b d", complaint: "ln: b to d: Is a directory\n", status: 1)
+    holds("ls -A . d", ".:\na\nb\nd\nto-d\n\nd:\na\n")
+    let _ = shell("rm d/*")
+}
+
+func replacing() {
+    let _ = shell("cp a c; cp b e")
+    run("ln a c", complaint: "ln: a to c: File exists\n", status: 1)
+    run("ln -f a c")
+    holds("[ a -ef c ] && cat c", "one\n")
+    // Two names of one file, and nothing is left over from the change.
+    run("ln -f a c")
+    holds("[ a -ef c ] && ls -A", "a\nb\nc\nd\ne\nto-d\n")
+    run("ln -sf b c")
+    run("readlink c", "b\n")
+    run("ln -sfn e to-d")
+    run("readlink to-d", "e\n")
+    run("ln -sfn d to-d")
+    // One that can't be made leaves what was there.
+    run("ln -f none e", complaint: "ln: none to e: No such file or directory\n", status: 1)
+    holds("cat e; ls -A", "two\na\nb\nc\nd\ne\nto-d\n")
+    // A name is never replaced by a link to itself.
+    run("ln -f a a", complaint: "ln: a and a are the same file\n", status: 1)
+    run("ln -sf ./a a", complaint: "ln: ./a and a are the same file\n", status: 1)
+    run("ln -sf d/../a .", complaint: "ln: d/../a and ./a are the same file\n", status: 1)
+    holds("cat a", "one\n")
+    // Another of the same name elsewhere is.
+    run("ln -sf b d/a")
+    run("ln -sfv a d/", "'d/a' -> 'a'\n")
+    run("readlink d/a", "a\n")
+    run("ln -sf a c")
+    run("readlink c", "a\n")
+    holds("ls -A", "a\nb\nc\nd\ne\nto-d\n")
+    // Nor is it where the disk takes one name for another.
+    if shell("[ B -ef b ] && echo same || true") == "same\n" {
+        run("ln -sf b B", complaint: "ln: b and B are the same file\n", status: 1)
+        run("ln -f b B", complaint: "ln: b and B are the same file\n", status: 1)
+    }
+    holds("cat b", "two\n")
+    // The last of `-i` and `-f` counts.
+    run("ln -i b c e", complaint: "ln: e: Not a directory\n", status: 1)
+    run("ln -si b c", complaint: "ln: replace 'c'? ", answers: "n\n")
+    run("readlink c", "a\n")
+    run("ln -fsi b c", complaint: "ln: replace 'c'? ", answers: "y\n")
+    run("readlink c", "b\n")
+    run("ln -isf a c")
+    run("readlink c", "a\n")
+    let _ = shell("rm c e d/a")
+}
+
+func relative() {
+    let _ = shell("mkdir -p d/in")
+    run("ln -sr a d/in/up")
+    run("readlink d/in/up", "../../a\n")
+    run("ln -sr d/in/none here")
+    run("readlink here", "d/in/none\n")
+    run("ln -srv to-d/in d/in", "'d/in/in' -> '.'\n")
+    run("ln -r a x", complaint: "ln: -r goes with -s alone\n", status: 1)
+    let _ = shell("rm -r d/in here")
+}
+
+func mistakes() {
+    let usage = "usage: ln [-finrsvLP] [-T] SOURCE TARGET | ln [-finrsvLP] SOURCE... DIR | ln [-finrsvLP] -t DIR SOURCE...\n"
+    run("ln", complaint: usage, status: 1)
+    run("ln -T a", complaint: usage, status: 1)
+    run("ln -T a b c", complaint: usage, status: 1)
+    run("ln -q a b", complaint: "ln: unknown option -q\n{usage}", status: 1)
+    run("ln a b none", complaint: "ln: none: Not a directory\n", status: 1)
+    run("ln -t none a", complaint: "ln: none: Not a directory\n", status: 1)
+    run("ln none x", complaint: "ln: none to x: No such file or directory\n", status: 1)
+    // One that fails doesn't stop the rest.
+    run("ln none a d", complaint: "ln: none to d/none: No such file or directory\n", status: 1)
+    holds("ls d; rm d/a", "a\n")
+}
+
+func reading() {
+    let _ = shell("ln -s a one; ln -s 'b c' two")
+    run("readlink one two", "a\nb c\n")
+    run("readlink -n one two", "a\nb c")
+    run("readlink -z one two", "a\0b c\0")
+    run("readlink -nz one", "a")
+    run("readlink a none one", "a\n", complaint: "readlink: a: not a symbolic link\nreadlink: none: No such file or directory\n", status: 1)
+    run("readlink -q a none", status: 1)
+    let usage = "usage: readlink [-f | -e | -m] [-nqz] FILE...\n"
+    run("readlink", complaint: usage, status: 1)
+    run("readlink -x a", complaint: "readlink: unknown option -x\n{usage}", status: 1)
+}
+
+func whole() {
+    let here = shell("pwd -P").trim()
+    let _ = shell("ln -s d/none three")
+    run("readlink -f one three d/x", "{here}/a\n{here}/d/none\n{here}/d/x\n")
+    run("readlink -f none/x", complaint: "readlink: none/x: No such file or directory\n", status: 1)
+    run("readlink -e one", "{here}/a\n")
+    run("readlink -e three", complaint: "readlink: three: No such file or directory\n", status: 1)
+    run("readlink -m none/x/../y", "{here}/none/y\n")
+    // The last of them counts.
+    run("readlink -em none/x", "{here}/none/x\n")
+}

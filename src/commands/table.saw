@@ -12,12 +12,14 @@ import digests.{Algorithm}
 import directories.{run_mkdir, run_pwd, run_rmdir}
 import echo.{run_echo}
 import head.{run_head}
+import ln.{run_ln}
 import ls.{run_ls}
 import mv.{run_mv}
 import names.{as_name}
 import od.{run_od}
 import paths.{run_basename, run_dirname}
 import printf.{run_printf}
+import readlink.{run_readlink}
 import realpath.{run_realpath}
 import rm.{run_rm}
 import seq.{run_seq}
@@ -38,7 +40,7 @@ public static UNKNOWN_STATUS: Int = 127
 /// Every name, in the order a list shows them.
 public func command_names() -> Vector<String> {
     ["[", "basename", "cat", "chmod", "clear", "cmp", "cut", "date", "dirname", "echo",
-     "false", "head", "ls", "md5sum", "mkdir", "mv", "od", "printf", "pwd", "realpath", "rm",
+     "false", "head", "ln", "ls", "md5sum", "mkdir", "mv", "od", "printf", "pwd", "readlink", "realpath", "rm",
      "rmdir", "seq", "sha1sum", "sha256sum", "sleep", "sort", "tail", "tee",
      "test", "tr", "true", "uniq", "wc", "xargs", "yes"]
 }
@@ -87,6 +89,7 @@ func start(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputErro
         case "echo" -> run_echo(&args, &var streams),
         case "false" -> run_false(&args, &var streams),
         case "head" -> run_head(&args, &var streams),
+        case "ln" -> run_ln(&args, &var streams),
         case "ls" -> run_ls(&args, &var streams),
         case "md5sum" -> run_checksum(&args, Algorithm.Md5, &var streams),
         case "mkdir" -> run_mkdir(&args, &var streams),
@@ -94,6 +97,7 @@ func start(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputErro
         case "od" -> run_od(&args, &var streams),
         case "printf" -> run_printf(&args, &var streams),
         case "pwd" -> run_pwd(&args, &var streams),
+        case "readlink" -> run_readlink(&args, &var streams),
         case "realpath" -> run_realpath(&args, &var streams),
         case "rm" -> run_rm(&args, &var streams),
         case "rmdir" -> run_rmdir(&args, &var streams),

@@ -1,0 +1,66 @@
+//! `readlink`.
+
+import std.file.{File}
+import std.path.{Path, SystemText}
+import std.systemerror.{SystemErrorKind}
+import input.{reason}
+import options.{OptionReader}
+import realpath.{Needed, whole_path}
+import streams.{OutputError, Streams}
+
+/// `readlink [-nqz] FILE...`: writes what each link holds. With `-f`, `-e` or `-m`
+/// it writes the whole path from the root, with no link in it: all but the last
+/// part of it has to be there, or all, or nothing.
+///
+/// `-n` leaves out the newline at the end, and `-q` says nothing of what is no link.
+public func run_readlink(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var needed: Needed? = None
+    var is_quiet = false
+    var ends = true
+    var ending = 0x0Au8
+    var reader = OptionReader("efmnqsz", names: "canonicalize=f canonicalize-existing=e canonicalize-missing=m no-newline=n quiet=q silent=s zero=z")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return readlink_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x65 -> { needed = Needed.All },
+            case 0x66 -> { needed = Needed.Parents },
+            case 0x6D -> { needed = Needed.Nothing },
+            case 0x6E -> { ends = false },
+            case 0x7A -> { ending = 0 },
+            case _ -> { is_quiet = true }
+        }
+    }
+    let first = reader.operands()
+    if first == args.len() { return readlink_usage(&var streams) }
+    var status = 0
+    var has_written = false
+    for i in first..args.len() {
+        let text = try (if let how = needed { whole_path(args[i], how) } else { contents(args[i]) }) catch {
+            if not is_quiet { streams.complain("{args[i].shown()}: {error}") }
+            status = 1
+            continue
+        }
+        if has_written { try streams.out.write_byte(ending) }
+        try streams.out.write(text)
+        has_written = true
+    }
+    if has_written && ends { try streams.out.write_byte(ending) }
+    status
+}
+
+func readlink_usage(streams: &var Streams) -> Int {
+    streams.show_usage("readlink [-f | -e | -m] [-nqz] FILE...")
+    1
+}
+
+func contents(path: SystemText) -> Result<SystemText, String> {
+    let target = try File.read_symbolic_link(Path(path)) catch {
+        return .Err(error: if error.kind() == SystemErrorKind.InvalidArgument { "not a symbolic link" } else { reason(error) })
+    }
+    let text = try target.to_system_text() catch { return .Err(error: reason(error)) }
+    .Ok(value: text)
+}

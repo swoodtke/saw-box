@@ -38,6 +38,7 @@ func main() {
     copies()
     interrupted()
     asking()
+    linking_at_once()
     closed_streams()
     terminals()
     moving_away()
@@ -281,6 +282,12 @@ func closed_streams() {
     check("echo a >$b/in; $b/cat - $b/in 2>&1 <&-", "cat: standard input: Bad file descriptor\na\n", status: 1)
     check("echo a >$b/in; $b/cat $b/in - 2>&1 <&-", "a\ncat: standard input: Bad file descriptor\n", status: 1)
     check("echo a >$b/in; $b/tee $b/out <$b/in >&- 2>&- <&-; echo $?; cat $b/out", "1\n")
+}
+
+// Several of them in one directory leave each other's links alone.
+func linking_at_once() {
+    check("mkdir $b/many; for round in 1 2 3 4; do for p in 1 2 3 4; do $b/ln -sf -t $b/many $($b/seq -f \"$p-%g\" 1 300) 2>&1 & done; wait; done; cd $b/many; ls -A >../names; ../readlink * | ../cmp - ../names && ../wc -l <../names; cd ..; rm -r many names",
+          "1200\n")
 }
 
 // A question comes after what was done before it.

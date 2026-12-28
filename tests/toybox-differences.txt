@@ -14,6 +14,11 @@ ls -w test 1	The Mac's `touch` takes `-d` after a name for a file, and makes it.
 ls -w test 2	The Mac's `touch` takes `-d` after a name for a file, and makes it.
 ls -w test 4	It fills a line to its end, which `-w test 2` forbids.
 md5sum -c multiple	It gives an option after an operand, which POSIX makes an operand.
+readlink link->link (recursive)	It has `ln -snf` replace a link by one to itself. POSIX wants an error of `ln`, and no change.
+readlink -f link->link (recursive)	It has `ln -snf` replace a link by one to itself. POSIX wants an error of `ln`, and no change.
+readlink -q link	It has `ln -snf` replace a link by one to itself. POSIX wants an error of `ln`, and no change.
+readlink -nz	It has `ln -snf` replace a link by one to itself. POSIX wants an error of `ln`, and no change.
+readlink -z	It has `ln -snf` replace a link by one to itself. POSIX wants an error of `ln`, and no change.
 realpath --relative-to	It gives an option after an operand, which POSIX makes an operand.
 realpath --relative-to3	It gives an option after an operand, which POSIX makes an operand.
 realpath --relative-to4	It gives an option after an operand, which POSIX makes an operand.

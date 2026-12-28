@@ -32,7 +32,7 @@ func shell(line: String) {
 
 func main() {
     let scratch = ".build/test-realpath"
-    shell("rm -rf {scratch} && mkdir -p {scratch}/one/two/three && cd {scratch} && touch file && ln -s ./one uno && ln -s one/two dos && ln -s missing dangling && ln -s a b && ln -s b a && ln -s file/ slashed && ln -s ../two/.. one/two/up")
+    shell("rm -rf {scratch} && mkdir -p {scratch}/one/two/three && cd {scratch} && touch file && ln -s ./one uno && ln -s one/two dos && ln -s missing dangling && ln -s dos/../missing far && ln -s /missing rooted && ln -s dangling/more deeper && ln -s missing/../back back && ln -s a b && ln -s b a && ln -s file/ slashed && ln -s ../two/.. one/two/up")
     try! Directory.set_current(Path(scratch))
     whole()
     needed()
@@ -87,7 +87,12 @@ func needed() {
     }
     // A link that leads nowhere.
     check("-e dangling", "", complaint: "realpath: dangling: {none}", status: 1)
-    check("dangling", "", complaint: "realpath: dangling: it leads through a link to nothing: not supported\n", status: 1)
+    check("dangling", "T/missing\n")
+    check("one/../dangling", "T/missing\n")
+    check("far", "T/one/missing\n")
+    check("rooted", "/missing\n")
+    check("dangling/x", "", complaint: "realpath: dangling/x: No such file or directory\n", status: 1)
+    check("deeper", "", complaint: "realpath: deeper: No such file or directory\n", status: 1)
     // A directory that may not be entered can't be told to lack the file.
     shell("mkdir shut && chmod 0 shut")
     check("shut", "T/shut\n")
@@ -105,7 +110,12 @@ func needed() {
     check("-s a", "T/a\n")
     check("-s a/x", "", complaint: "realpath: a/x: {round}\n", status: 1)
     check("-es a", "", complaint: "realpath: a: {round}\n", status: 1)
-    check("-m dangling", "", complaint: "realpath: dangling: it leads through a link to nothing: not supported\n", status: 1)
+    check("-m dangling", "T/missing\n")
+    // One that comes back through what is missing never ends by itself.
+    check("-m back", "", complaint: "realpath: back: Too many levels of symbolic links\n", status: 1)
+    check("-m back/x", "", complaint: "realpath: back/x: Too many levels of symbolic links\n", status: 1)
+    check("-m dangling/x/../y", "T/missing/y\n")
+    check("-m deeper/x", "T/missing/more/x\n")
     // One that can't be told doesn't stop the rest, and `-q` says nothing of it.
     check("missing/x file", "T/file\n", complaint: "realpath: missing/x: {none}", status: 1)
     check("-q missing/x file", "T/file\n", status: 1)

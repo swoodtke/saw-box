@@ -1,0 +1,183 @@
+//! `ln`.
+
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
+import std.systemerror.{SystemError, SystemErrorKind}
+import std.time.{Timestamp}
+import input.{reason}
+import names.{as_name, joined}
+import options.{OptionReader}
+import paths.{base_name, dir_name}
+import prompts.{Prompter}
+import realpath.{way_between}
+import streams.{OutputError, Streams}
+
+// How many names are tried for a link that is to replace something.
+static TRIES: Int = 1000
+
+struct Request {
+    is_symbolic: Bool
+    // `-L`: a hard link to what a link leads to, and not to the link itself.
+    follows: Bool
+    // `-r`: the way from the new link to its source, whichever way it is given.
+    is_relative: Bool
+    replaces: Bool
+    asks: Bool
+    tells: Bool
+}
+
+/// `ln [-finrsvLP] [-T] SOURCE TARGET`, `ln [-finrsvLP] SOURCE... DIR`, the same
+/// with `-t DIR` before SOURCE, and `ln SOURCE` for a link here: gives a file
+/// another name, or with `-s` makes a link that holds SOURCE.
+///
+/// `-n` takes a link to a directory for a file, and `-T` every TARGET. What a new
+/// link replaces is only gone once the link is there.
+public func run_ln(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var request = Request(is_symbolic: false, follows: false, is_relative: false, replaces: false, asks: false, tells: false)
+    var takes_link = false
+    var is_file = false
+    var given: SystemText? = None
+    var reader = OptionReader("LPTfinrst:v", names: "force=f interactive=i logical=L no-dereference=n no-target-directory=T physical=P relative=r symbolic=s target-directory=t verbose=v")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return ln_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x4C -> { request.follows = true },
+            case 0x50 -> { request.follows = false },
+            case 0x54 -> { is_file = true },
+            // The last of the two counts.
+            case 0x66 -> {
+                request.replaces = true
+                request.asks = false
+            },
+            case 0x69 -> {
+                request.replaces = true
+                request.asks = true
+            },
+            case 0x6E -> { takes_link = true },
+            case 0x72 -> { request.is_relative = true },
+            case 0x73 -> { request.is_symbolic = true },
+            case 0x74 -> { given = option.raw },
+            case _ -> { request.tells = true }
+        }
+    }
+    if request.is_relative && not request.is_symbolic {
+        streams.complain("-r goes with -s alone")
+        return 1
+    }
+    let first = reader.operands()
+    let count = args.len() - first
+    if count == 0 || (is_file && (given.is_some() || count != 2)) { return ln_usage(&var streams) }
+    // The last operand is where to, unless something else says so.
+    let is_told = given.is_some() || count == 1
+    let target = given ?? (if count == 1 { as_name(".") } else { args[args.len() - 1] })
+    let into = is_told || (not is_file && is_directory(target, not takes_link))
+    if into && not is_directory(target, true) {
+        streams.complain("{target.shown()}: Not a directory")
+        return 1
+    }
+    if not into && count > 2 {
+        streams.complain("{target.shown()}: Not a directory")
+        return 1
+    }
+    var prompter = Prompter()
+    var status = 0
+    for i in first..(if is_told { args.len() } else { args.len() - 1 }) {
+        let place = if into { within(target, base_name(args[i], as_name(""))) } else { target }
+        if not (try link_one(args[i], place, &request, &var prompter, &var streams)) { status = 1 }
+    }
+    status
+}
+
+func ln_usage(streams: &var Streams) -> Int {
+    streams.show_usage("ln [-finrsvLP] [-T] SOURCE TARGET | ln [-finrsvLP] SOURCE... DIR | ln [-finrsvLP] -t DIR SOURCE...")
+    1
+}
+
+func is_directory(path: SystemText, follows: Bool) -> Bool {
+    if let data = try? File.metadata(Path(path), follow_links: follows) { data.kind == FileKind.Directory } else { false }
+}
+
+func within(directory: SystemText, name: SystemText) -> SystemText {
+    joined(if directory.ends_with("/") { directory } else { joined(directory, as_name("/")) }, name)
+}
+
+func link_one(source: SystemText, place: SystemText, request: &Request, prompter: &var Prompter, streams: &var Streams) -> Result<Bool, OutputError> {
+    var held = source
+    if request.is_relative {
+        held = try way_between(dir_name(place), source) catch {
+            streams.complain("{source.shown()}: {error}")
+            return false
+        }
+    }
+    let there = try? File.metadata(Path(place))
+    if there.is_some() && request.replaces {
+        if is_same_entry(source, place) {
+            streams.complain("{source.shown()} and {place.shown()} are the same file")
+            return false
+        }
+        if request.asks && not prompter.agrees("replace '{place.shown()}'?", &var streams) { return true }
+        try replace(held, place, &request) catch {
+            streams.complain("{source.shown()} to {place.shown()}: {reason(error)}")
+            return false
+        }
+    } else {
+        try make(held, Path(place), &request) catch {
+            streams.complain("{source.shown()} to {place.shown()}: {reason(error)}")
+            return false
+        }
+    }
+    if request.tells { try streams.out.write("'{place.shown()}' {if request.is_symbolic { "->" } else { "=>" }} '{held.shown()}'\n") }
+    true
+}
+
+func make(source: SystemText, place: Path, request: &Request) -> Result<Void, SystemError> {
+    if request.is_symbolic { return File.create_symbolic_link(Path(source), place) }
+    File.create_hard_link(Path(source), place, follow_links: request.follows)
+}
+
+// Makes the link under a name that nothing has, and then gives it the name of what
+// it replaces, which stays as it was if any of that fails.
+//
+// Several may do so in one directory at once. So the name is by the clock, which
+// no two of them share for long, and it is only taken away where it is surely the
+// one that was made here.
+func replace(source: SystemText, place: SystemText, request: &Request) -> Result<Void, SystemError> {
+    let directory = dir_name(place)
+    var tries = 0
+    while {
+        let now = Timestamp.now()
+        let passing = Path(within(directory, as_name(".ln{now.seconds}-{now.nanoseconds}-{tries}")))
+        tries += 1
+        try make(source, passing, &request) catch {
+            if error.kind() == SystemErrorKind.AlreadyExists && tries < TRIES { continue }
+            return error
+        }
+        try File.rename(passing, Path(place)) catch {
+            let _ = File.remove(passing)
+            return error
+        }
+        // Two names of one file both stay when one is given the other's.
+        if not request.is_symbolic && are_one(passing, Path(place)) { let _ = File.remove(passing) }
+        return
+    }
+}
+
+func are_one(a: Path, b: Path) -> Bool {
+    guard let first = try? File.metadata(a) else { return false }
+    guard let second = try? File.metadata(b) else { return false }
+    first.is_same_file(&second)
+}
+
+// Whether two paths are one name in one directory, and not only one file.
+func is_same_entry(a: SystemText, b: SystemText) -> Bool {
+    // A file with one name has no other, though a disk may take `A` for `a`.
+    if let data = try? File.metadata(Path(a)) && data.links == 1 && are_one(Path(a), Path(b)) { return true }
+    if base_name(a, as_name("")) != base_name(b, as_name("")) { return false }
+    guard let first = try? File.metadata(Path(dir_name(a)), follow_links: true) else { return false }
+    guard let second = try? File.metadata(Path(dir_name(b)), follow_links: true) else { return false }
+    first.is_same_file(&second)
+}

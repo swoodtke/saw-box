@@ -1,5 +1,6 @@
 //! `realpath`.
 
+import std.directory.{Directory}
 import std.file.{File, FileKind}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemErrorKind}
@@ -12,13 +13,16 @@ import streams.{OutputError, Streams}
 // What `OptionReader` answers for a name that has no letter.
 static RELATIVE_TO: UInt8 = 1
 
-// How much of a path has to be there.
-enum Needed {
-    // `-e`: all of it.
+// How many links that lead nowhere are walked. A system gives up after as many.
+static MOST_LINKS: Int = 40
+
+/// How much of a path has to be there.
+public enum Needed {
+    /// `-e`: all of it.
     case All,
-    // `-E`: all but the last component.
+    /// `-E`: all but the last component.
     case Parents,
-    // `-m`: nothing.
+    /// `-m`: nothing.
     case Nothing
 }
 
@@ -110,6 +114,24 @@ func realpath_usage(streams: &var Streams) -> Int {
     1
 }
 
+/// The path from the root with no link in it, or what is wrong with it.
+public func whole_path(path: SystemText, needed: Needed) -> Result<SystemText, String> {
+    let here = try from_here() catch { return .Err(error: error) }
+    resolved(path, &Request(needed: needed, keeps_links: false, logical: false, here: here))
+}
+
+/// The way to `path` from the directory `from`, once there are no links in either.
+public func way_between(from: SystemText, path: SystemText) -> Result<SystemText, String> {
+    let start = try whole_path(from, Needed.All)
+    .Ok(value: relative(try whole_path(path, Needed.Nothing), start))
+}
+
+func from_here() -> Result<SystemText, String> {
+    let here = try Directory.current() catch { return .Err(error: "the current directory: {reason(error)}") }
+    let whole = try here.to_system_text() catch { return .Err(error: "the current directory: {reason(error)}") }
+    .Ok(value: whole)
+}
+
 // The path from the root, or what is wrong with it.
 //
 // It is walked from its beginning, and what has been walked never holds a link,
@@ -124,12 +146,14 @@ func resolved(path: SystemText, request: &Request) -> Result<SystemText, String>
         return resolved(try resolved(path, &plain), &links)
     }
     var walked = if path.starts_with("/") { as_name("/") } else { request.here }
-    let parts = components(path)
-    var last = parts.len()
-    while last > 0 && parts[last - 1].is_empty() { last -= 1 }
+    // What is still to be walked, the next part last.
+    var parts = components(path)
+    let ends_in_slash = parts[parts.len() - 1].is_empty()
+    while parts.len() > 0 && parts[parts.len() - 1].is_empty() { let _ = parts.pop() }
+    parts.reverse()
     var is_there = true
-    for i in 0..last {
-        let part = parts[i]
+    var walks = 0
+    while let part = parts.pop() {
         if part.is_empty() || part.is(".") || part.is("..") {
             // These ask for a directory.
             if not part.is_empty() && request.needed != Needed.Nothing { try need_directory(walked, is_there) }
@@ -150,13 +174,23 @@ func resolved(path: SystemText, request: &Request) -> Result<SystemText, String>
             // isn't there.
             if is_loop(error) && request.needed != Needed.Nothing && not request.keeps_links { return .Err(error: reason(error)) }
             if (is_loop(error) || request.keeps_links) && request.needed != Needed.All { continue }
-            // `std` can't read where a link leads that leads nowhere.
-            return .Err(error: if request.needed == Needed.All { reason(error) } else { "it leads through a link to nothing: not supported" })
+            if request.needed == Needed.All { return .Err(error: reason(error)) }
+            // The system says so too of one that comes back through a part that is
+            // missing, which would be walked for ever.
+            walks += 1
+            if walks > MOST_LINKS { return .Err(error: "Too many levels of symbolic links") }
+            // It leads nowhere, so what it holds is walked as if it stood here.
+            let held = try File.read_symbolic_link(Path(walked)) catch { return .Err(error: reason(error)) }
+            let way = try held.to_system_text() catch { return .Err(error: reason(error)) }
+            walked = if way.starts_with("/") { as_name("/") } else { above(walked) }
+            var steps = components(way)
+            while let step = steps.pop() { try! parts.push(step) }
+            continue
         }
         if not request.keeps_links { walked = try target.to_system_text() catch { return .Err(error: reason(error)) } }
     }
     // A slash at the end asks for a directory too, if there is anything.
-    if last < parts.len() && is_there && request.needed != Needed.Nothing { try need_directory(walked, true) }
+    if ends_in_slash && is_there && request.needed != Needed.Nothing { try need_directory(walked, true) }
     .Ok(value: walked)
 }
 
