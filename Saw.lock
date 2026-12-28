@@ -1,2 +1,8 @@
 [lock]
-manifest_hash = "5381"
+manifest_hash = "4964498719930184445"
+
+[pkg.regex]
+version = "0.1.0"
+source = "path"
+loc = ".toolchain/libs/regex"
+rev = ""

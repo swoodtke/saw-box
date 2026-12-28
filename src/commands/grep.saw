@@ -1,0 +1,589 @@
+//! `grep`.
+
+import regex.{Regex, Syntax, Whole}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
+import arguments.{read_count}
+import input.{reason, title}
+import names.{as_name, joined}
+import options.{OptionReader}
+import paths.{base_name}
+import patterns.{matches}
+import streams.{OutputError, Streams}
+
+// What `OptionReader` answers for names that have no letter.
+static COLOR: UInt8 = 1
+static INCLUDE: UInt8 = 2
+static EXCLUDE: UInt8 = 3
+static EXCLUDE_DIRECTORY: UInt8 = 4
+
+static NONE_SELECTED: Int = 1
+/// The status when something went wrong.
+public static GREP_FAILED: Int = 2
+
+// What is written instead of the lines of a file.
+enum Report { case Lines, case Count, case Names, case OtherNames, case Nothing }
+
+@synthesize
+extension Report: Equatable {}
+
+struct Request: NoCopy {
+    // `None` when there is no pattern at all, and then nothing matches.
+    regex: Regex?
+    is_inverted: Bool
+    report: Report
+    // `-o`: only what matches, each on a line of its own.
+    only_matches: Bool
+    shows_name: Bool
+    shows_line: Bool
+    shows_offset: Bool
+    before: Int
+    after: Int
+    // Whether `--` parts what has lines left out between it.
+    parts_groups: Bool
+    most: Int
+    ending: UInt8
+    name_ending: UInt8?
+    is_silent: Bool
+    colors: Bool
+    // `-a`: a file with a NUL in it is text all the same, and `-I`: it is not looked at.
+    takes_all: Bool
+    skips_binary: Bool
+    is_deep: Bool
+    follows_all: Bool
+    included: Vector<SystemText>
+    excluded: Vector<SystemText>
+    excluded_directories: Vector<SystemText>
+}
+
+// A line that was not selected and may come before one that is.
+@synthesize
+struct Kept: Copy {
+    text: Data
+    number: Int
+    offset: Int
+}
+
+// The search of one file.
+struct Search: NoCopy {
+    name: SystemText
+    // How many lines were selected, and how many came before the one in hand.
+    count: Int
+    number: Int
+    offset: Int
+    kept: Vector<Kept>
+    // How many lines after one that was selected are still to be written.
+    owed: Int
+    // The number of the last line that was written, or -1, which no line follows.
+    last: Int
+    is_binary: Bool
+    is_over: Bool
+}
+
+/// `grep [-E | -F] [OPTION...] PATTERN [FILE...]`, or with `-e PATTERN` or `-f FILE`
+/// instead of PATTERN: writes the lines that match.
+///
+/// Beside POSIX's options it has `-r` and `-R` for directories, `-w` for whole
+/// words, `-o`, `-A`, `-B`, `-C` and `-m`, `-H` and `-h`, `-L`, `-b`, `-a` and `-I`,
+/// `-z` and `-Z`, and `--include`, `--exclude`, `--exclude-dir` and `--color`.
+public func run_grep(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var syntax = Syntax.Basic
+    var whole = Whole.Anything
+    var ignores_case = false
+    var shows_name: Bool? = None
+    var patterns: Vector<Data> = []
+    var is_given = false
+    var is_quiet = false
+    var in_number = false
+    // `-C`, which counts where neither `-A` nor `-B` says something else.
+    var around = 0
+    var after: Int? = None
+    var before: Int? = None
+    var request = Request(regex: None, is_inverted: false, report: Report.Lines, only_matches: false, shows_name: false, shows_line: false, shows_offset: false,
+                          before: 0, after: 0, parts_groups: false, most: Int.max, ending: 0x0A, name_ending: None, is_silent: false, colors: false, takes_all: false,
+                          skips_binary: false, is_deep: false, follows_all: false, included: [], excluded: [], excluded_directories: [])
+    var reader = OptionReader("0123456789A:B:C:EFGHILRZabce:f:hilm:noqrsvwxz\u{1}?\u{2}:\u{3}:\u{4}:", names: "after-context=A basic-regexp=G before-context=B byte-offset=b color=\u{1} colour=\u{1} context=C count=c dereference-recursive=R exclude=\u{3} exclude-dir=\u{4} extended-regexp=E file=f files-with-matches=l files-without-match=L fixed-strings=F ignore-case=i include=\u{2} invert-match=v line-number=n line-regexp=x max-count=m no-filename=h no-messages=s null=Z null-data=z only-matching=o quiet=q recursive=r regexp=e silent=q text=a with-filename=H word-regexp=w")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return grep_usage(&var streams)
+        }
+        guard let option = found else { break }
+        let letter = option.letter as UInt8
+        if letter >= 0x30 && letter <= 0x39 {
+            // `-12` is `-C 12`.
+            let digit = letter as Int - 0x30
+            around = if in_number { (around * 10 + digit).min(Int.max / 100) } else { digit }
+            request.parts_groups = true
+            in_number = true
+            continue
+        }
+        in_number = false
+        match letter {
+            case 0x45 -> { syntax = Syntax.Extended },
+            case 0x46 -> { syntax = Syntax.Literal },
+            case 0x47 -> { syntax = Syntax.Basic },
+            case 0x65 -> {
+                is_given = true
+                add_patterns(&option.raw.bytes()[..], &var patterns)
+            },
+            case 0x66 -> {
+                is_given = true
+                guard let text = read_whole(option.raw, &var streams) else { return GREP_FAILED }
+                // The last line has its end, which begins no other.
+                let end = if text.len() > 0 && text[text.len() - 1] == 0x0A { text.len() - 1 } else { text.len() }
+                if text.len() > 0 { add_patterns(&text[..end], &var patterns) }
+            },
+            case 0x77 -> { if whole != Whole.Line { whole = Whole.Word } },
+            case 0x78 -> { whole = Whole.Line },
+            case 0x69 -> { ignores_case = true },
+            case 0x48 -> { shows_name = true },
+            case 0x68 -> { shows_name = false },
+            case 0x71 -> { is_quiet = true },
+            case which if which == 0x41 || which == 0x42 || which == 0x43 || which == 0x6D -> {
+                guard let count = read_count(option.value) else {
+                    streams.complain("{option.value}: not a number of lines")
+                    return GREP_FAILED
+                }
+                if which == 0x6D { request.most = count } else {
+                    request.parts_groups = true
+                    if which == 0x41 { after = count } else if which == 0x42 { before = count } else { around = count }
+                }
+            },
+            case which if which == COLOR -> {
+                match option.value {
+                    case "" -> { request.colors = streams.out.is_terminal() },
+                    case "auto" -> { request.colors = streams.out.is_terminal() },
+                    case "always" -> { request.colors = true },
+                    case "never" -> { request.colors = false },
+                    case _ -> {
+                        streams.complain("--color={option.value}: must be always, auto or never")
+                        return GREP_FAILED
+                    }
+                }
+            },
+            case which if which == INCLUDE -> { try! request.included.push(option.raw) },
+            case which if which == EXCLUDE -> { try! request.excluded.push(option.raw) },
+            case which if which == EXCLUDE_DIRECTORY -> { try! request.excluded_directories.push(option.raw) },
+            case other -> { request.take(other) }
+        }
+    }
+    request.before = before ?? around
+    request.after = after ?? around
+    var first = reader.operands()
+    if not is_given {
+        if first == args.len() { return grep_usage(&var streams) }
+        add_patterns(&args[first].bytes()[..], &var patterns)
+        first += 1
+    }
+    if is_quiet { request.report = Report.Nothing }
+    if not patterns.is_empty() {
+        let made = try Regex.any_of(&patterns[..], syntax, ignore_case: ignores_case, lines: true, line_ending: request.ending, whole: whole) catch {
+            streams.complain("{as_text(patterns[error.pattern])}: {error}")
+            return GREP_FAILED
+        }
+        request.regex = made
+    }
+    let count = args.len() - first
+    let is_directory = count == 1 && request.is_deep && Directory.exists(Path(args[first]))
+    request.shows_name = shows_name ?? (count > 1 || is_directory || (count == 0 && request.is_deep))
+    var grep = Grep(request: move request, has_written: false, is_found: false, has_failed: false)
+    if count == 0 {
+        if grep.request.is_deep { try grep.enter(as_name("."), as_name(""), &var streams) } else { try grep.search(as_name("-"), &var streams) }
+    }
+    for i in first..args.len() {
+        if grep.is_done() { break }
+        try grep.look_at(args[i], &var streams)
+    }
+    // An answer is an answer for `-q`, whatever went wrong beside it.
+    if grep.has_failed && not grep.is_done() { return GREP_FAILED }
+    if grep.is_found { 0 } else { NONE_SELECTED }
+}
+
+func grep_usage(streams: &var Streams) -> Int {
+    streams.show_usage("grep [-EFGHILRZabchilnoqrsvwxz] [-A N] [-B N] [-C N] [-m N] [-e PATTERN]... [-f FILE]... [PATTERN] [FILE...]")
+    GREP_FAILED
+}
+
+// Each line of a list is a pattern, an empty one too.
+func add_patterns(list: &[UInt8], patterns: &var Vector<Data>) {
+    var pattern = Data()
+    for i in 0..list.len() {
+        if list[i] == 0x0A {
+            try! patterns.push(pattern)
+            pattern = Data()
+        } else {
+            try! pattern.push(list[i])
+        }
+    }
+    try! patterns.push(pattern)
+}
+
+func as_text(pattern: Data) -> String { if let text = try? SystemText(pattern) { text.shown() } else { "a pattern with a NUL in it" } }
+
+// All that a file holds, or `None` after a complaint.
+func read_whole(operand: SystemText, streams: &var Streams) -> Data? {
+    guard var input = streams.open(operand) else { return None }
+    var text = Data()
+    while {
+        let piece = try input.read() catch {
+            streams.complain("{title(operand)}: {reason(error)}")
+            return None
+        }
+        if piece.is_empty() { return text }
+        try! text.append(piece)
+    }
+}
+
+extension Request {
+    // Takes in an option that has no value.
+    func take(&var self, letter: UInt8) {
+        match letter {
+            case 0x49 -> { self.skips_binary = true },
+            case 0x4C -> { self.report = Report.OtherNames },
+            case 0x52 -> {
+                self.is_deep = true
+                self.follows_all = true
+            },
+            case 0x5A -> { self.name_ending = 0 },
+            case 0x61 -> { self.takes_all = true },
+            case 0x62 -> { self.shows_offset = true },
+            case 0x63 -> { if self.report == Report.Lines { self.report = Report.Count } },
+            case 0x6C -> { self.report = Report.Names },
+            case 0x6E -> { self.shows_line = true },
+            case 0x6F -> { self.only_matches = true },
+            case 0x72 -> { self.is_deep = true },
+            case 0x73 -> { self.is_silent = true },
+            case 0x76 -> { self.is_inverted = true },
+            case _ -> { self.ending = 0 }
+        }
+    }
+
+    // Whether `--include` and `--exclude` let a file by, by its name alone.
+    func wants(&self, name: SystemText) -> Bool {
+        if is_like_any(name, &self.excluded) { return false }
+        self.included.is_empty() || is_like_any(name, &self.included)
+    }
+}
+
+func is_like_any(name: SystemText, patterns: &Vector<SystemText>) -> Bool {
+    for pattern in patterns.iter() { if matches(&pattern.bytes()[..], &name.bytes()[..]) { return true } }
+    false
+}
+
+struct Grep: NoCopy {
+    request: Request
+    // Whether a line was written of any file.
+    has_written: Bool
+    is_found: Bool
+    has_failed: Bool
+}
+
+extension Grep {
+    // Whether nothing more can change the answer.
+    func is_done(&self) -> Bool { self.is_found && self.request.report == Report.Nothing }
+
+    func fail(&var self, problem: String, streams: &var Streams) {
+        self.has_failed = true
+        if not self.request.is_silent { streams.complain(problem) }
+    }
+
+    // Searches what an operand names, with all that is in it.
+    func look_at(&var self, operand: SystemText, streams: &var Streams) -> Result<Void, OutputError> {
+        if operand.is("-") { return self.search(operand, &var streams) }
+        let is_directory = Directory.exists(Path(operand))
+        if is_directory && self.request.is_deep {
+            if is_like_any(base_name(operand, as_name("")), &self.request.excluded_directories) { return }
+            return self.enter(operand, if operand.ends_with("/") { operand } else { joined(operand, as_name("/")) }, &var streams)
+        }
+        if not is_directory && not self.request.wants(base_name(operand, as_name(""))) { return }
+        self.search(operand, &var streams)
+    }
+
+    // Searches a tree. `front` is what its names begin with.
+    func enter(&var self, directory: SystemText, front: SystemText, streams: &var Streams) -> Result<Void, OutputError> {
+        // What is still to be looked at, the next one last, so that no tree is too
+        // deep for the stack.
+        var left: Vector<(SystemText, SystemText)> = [(directory, front)]
+        while let (path, names_front) = left.pop() {
+            if self.is_done() { return }
+            // A directory has a front, and a file none.
+            if names_front.is_empty() && not path.is(".") {
+                try self.search(path, &var streams)
+                continue
+            }
+            var names: Vector<SystemText> = []
+            match Directory.list(Path(path)) {
+                case Ok(found) -> { for i in 0..found.len() { if let name = found[i].file_name() { try! names.push(name) } } },
+                case Err(error) -> { self.fail("{path.shown()}: {reason(error)}", &var streams) }
+            }
+            names.sort()
+            for i in 0..names.len() {
+                let name = names[names.len() - 1 - i]
+                let own = joined(names_front, name)
+                guard let data = try? File.metadata(Path(own), follow_links: self.request.follows_all) else { continue }
+                if data.kind == FileKind.Directory {
+                    if not is_like_any(name, &self.request.excluded_directories) { try! left.push((own, joined(own, as_name("/")))) }
+                } else if data.kind == FileKind.File && self.request.wants(name) {
+                    // A link, a pipe or a device that nobody named is left alone.
+                    try! left.push((own, as_name("")))
+                }
+            }
+        }
+        return
+    }
+
+    // Searches one file, or standard input for `-`.
+    func search(&var self, operand: SystemText, streams: &var Streams) -> Result<Void, OutputError> {
+        guard var input = streams.open(operand, quiet: self.request.is_silent) else {
+            self.has_failed = true
+            return
+        }
+        let name = if operand.is("-") { as_name("(standard input)") } else { operand }
+        var search = Search(name: name, count: 0, number: 0, offset: 0, kept: [], owed: 0, last: -1, is_binary: false, is_over: self.request.most == 0)
+        // What was read of a line whose end has not come.
+        var held = Data()
+        var searched = 0
+        var is_first = true
+        while not search.is_over {
+            try streams.out.flush()
+            let piece = try input.read() catch {
+                self.fail("{title(operand)}: {reason(error)}", &var streams)
+                break
+            }
+            if is_first {
+                is_first = false
+                if self.request.ending != 0 && not self.request.takes_all && has_byte(&piece[..], 0) {
+                    if self.request.skips_binary { break }
+                    search.is_binary = true
+                }
+            }
+            if piece.is_empty() {
+                if not held.is_empty() { try self.take(held, &var search, &var streams) }
+                break
+            }
+            try! held.append(piece)
+            guard let end = last_ending(&held[..], searched, self.request.ending) else {
+                searched = held.len()
+                continue
+            }
+            let whole = held.slice(0, end + 1)!
+            held = try! held.slice(end + 1, held.len())!.detached()
+            searched = held.len()
+            try self.take(whole, &var search, &var streams)
+        }
+        self.finish(&search, &var streams)
+    }
+
+    // Writes what is to be said of a file once it is searched.
+    func finish(&var self, search: &Search, streams: &var Streams) -> Result<Void, OutputError> {
+        if search.count > 0 { self.is_found = true }
+        match self.request.report {
+            case Count -> {
+                if self.request.shows_name { try self.write_name(search.name, 0x3A, &var streams) }
+                try streams.out.write("{search.count}\n")
+            },
+            case Names -> { if search.count > 0 { try self.write_name(search.name, 0x0A, &var streams) } },
+            case OtherNames -> { if search.count == 0 { try self.write_name(search.name, 0x0A, &var streams) } },
+            case Lines -> {
+                if search.is_binary && search.count > 0 {
+                    try streams.out.write("binary file ")
+                    try streams.out.write(search.name)
+                    try streams.out.write(" matches\n")
+                }
+            },
+            case Nothing -> {}
+        }
+        return
+    }
+
+    func write_name(&self, name: SystemText, ending: UInt8, streams: &var Streams) -> Result<Void, OutputError> {
+        try streams.out.write(name)
+        streams.out.write_byte(self.request.name_ending ?? ending)
+    }
+
+    // Takes in whole lines, all but the very last of which have their ending.
+    func take(&var self, block: Data, search: &var Search, streams: &var Streams) -> Result<Void, OutputError> {
+        var at = 0
+        while at < block.len() && not search.is_over {
+            let (start, end) = try self.next_match(&block[..], at) catch {
+                self.fail("{search.name.shown()}: {error}", &var streams)
+                search.is_over = true
+                return
+            }
+            if start > at { try self.pass(block.slice(at, start)!, self.request.is_inverted, &var search, &var streams) }
+            if end > start && not search.is_over { try self.pass(block.slice(start, end)!, not self.request.is_inverted, &var search, &var streams) }
+            at = end
+        }
+        return
+    }
+
+    // The next line from `at` on that matches, with its ending, or an empty one at
+    // the end.
+    func next_match(&self, block: &[UInt8], at: Int) -> Result<(Int, Int), String> {
+        guard let regex = self.request.regex else { return .Ok(value: (block.len(), block.len())) }
+        let ending = self.request.ending
+        var from = at
+        while from < block.len() {
+            let found = try regex.find(&block, from: from) catch { return "{error}" }
+            guard let place = found else { break }
+            var start = place.start
+            while start > from && block[start - 1] != ending { start -= 1 }
+            var end = place.start
+            while end < block.len() && block[end] != ending { end += 1 }
+            let next = (end + 1).min(block.len())
+            // `\\s` matches a newline too, but no match goes over the end of a line.
+            if place.end <= end { return .Ok(value: (start, next)) }
+            let is_alone = try regex.matches(&block[start..end]) catch { return "{error}" }
+            if is_alone { return .Ok(value: (start, next)) }
+            from = next
+        }
+        .Ok(value: (block.len(), block.len()))
+    }
+
+    // Takes in lines that are all selected, or all not.
+    func pass(&var self, lines: Data, is_selected: Bool, search: &var Search, streams: &var Streams) -> Result<Void, OutputError> {
+        let shows = self.request.report == Report.Lines && not search.is_binary
+        if not is_selected && not (shows && (search.owed > 0 || self.request.before > 0)) && search.count < self.request.most {
+            if self.request.shows_line || self.request.parts_groups { search.number += count_byte(&lines[..], self.request.ending) }
+            search.offset += lines.len()
+            return
+        }
+        var at = 0
+        while at < lines.len() {
+            var end = at
+            while end < lines.len() && lines[end] != self.request.ending { end += 1 }
+            let line = lines.slice(at, end)!
+            search.number += 1
+            // After as many as there may be, a line is only one that comes behind.
+            if is_selected && search.count < self.request.most {
+                search.count += 1
+                let is_enough = match self.request.report { case Lines -> search.is_binary, case Count -> false, case _ -> true }
+                if is_enough {
+                    search.is_over = true
+                    return
+                }
+                if shows {
+                    try self.write_kept(&var search, &var streams)
+                    try self.write_line(line, search.number, search.offset, true, &var search, &var streams)
+                    search.owed = self.request.after
+                }
+            } else if shows {
+                if search.owed > 0 {
+                    search.owed -= 1
+                    try self.write_line(line, search.number, search.offset, false, &var search, &var streams)
+                } else if self.request.before > 0 {
+                    if search.kept.len() == self.request.before { let _ = search.kept.remove(0) }
+                    try! search.kept.push(Kept(text: line, number: search.number, offset: search.offset))
+                }
+            }
+            if search.count == self.request.most && search.owed == 0 {
+                search.is_over = true
+                return
+            }
+            let next = (end + 1).min(lines.len())
+            search.offset += next - at
+            at = next
+        }
+        return
+    }
+
+    func write_kept(&var self, search: &var Search, streams: &var Streams) -> Result<Void, OutputError> {
+        for i in 0..search.kept.len() {
+            let line = search.kept[i]
+            try self.write_line(line.text, line.number, line.offset, false, &var search, &var streams)
+        }
+        search.kept.clear()
+        return
+    }
+
+    // Writes one line, with what is asked for before it, and `--` where some between
+    // it and the last one are left out.
+    func write_line(&var self, line: Data, number: Int, offset: Int, is_selected: Bool, search: &var Search, streams: &var Streams) -> Result<Void, OutputError> {
+        if self.request.parts_groups {
+            // Files are parted from each other too.
+            if self.has_written && number > search.last + 1 { try streams.out.write("--\n") }
+            self.has_written = true
+            search.last = number
+        }
+        let mark = if is_selected { 0x3Au8 } else { 0x2D }
+        if not self.request.only_matches && not (self.request.colors && is_selected && not self.request.is_inverted) {
+            try self.write_front(number, offset, mark, &search, &var streams)
+            try streams.out.write_bytes(line)
+            return streams.out.write_byte(self.request.ending)
+        }
+        // What doesn't match has no matches to be written.
+        if self.request.only_matches && (not is_selected || self.request.is_inverted) { return }
+        guard let regex = self.request.regex else { return }
+        if not self.request.only_matches { try self.write_front(number, offset, mark, &search, &var streams) }
+        var at = 0
+        var written = 0
+        while at <= line.len() {
+            guard let found = try? regex.find(&line[..], from: at) else { break }
+            guard let place = found else { break }
+            if place.end == place.start {
+                // An empty match is nothing to be seen.
+                at = next_character(&line[..], place.end)
+                continue
+            }
+            let part = line.slice(place.start, place.end)!
+            if self.request.only_matches {
+                try self.write_front(number, offset + place.start, mark, &search, &var streams)
+            } else {
+                try streams.out.write_bytes(line.slice(written, place.start)!)
+            }
+            if self.request.colors { try streams.out.write("\u{1B}[01;31m") }
+            try streams.out.write_bytes(part)
+            if self.request.colors { try streams.out.write("\u{1B}[m") }
+            if self.request.only_matches { try streams.out.write_byte(self.request.ending) }
+            written = place.end
+            at = place.end
+        }
+        if self.request.only_matches { return }
+        try streams.out.write_bytes(line.slice(written, line.len())!)
+        streams.out.write_byte(self.request.ending)
+    }
+
+    func write_front(&self, number: Int, offset: Int, mark: UInt8, search: &Search, streams: &var Streams) -> Result<Void, OutputError> {
+        if self.request.shows_name { try self.write_name(search.name, mark, &var streams) }
+        if self.request.shows_line {
+            try streams.out.write(number.to_string())
+            try streams.out.write_byte(mark)
+        }
+        if self.request.shows_offset {
+            try streams.out.write(offset.to_string())
+            try streams.out.write_byte(mark)
+        }
+        return
+    }
+}
+
+func has_byte(bytes: &[UInt8], byte: UInt8) -> Bool {
+    for i in 0..bytes.len() { if bytes[i] == byte { return true } }
+    false
+}
+
+func count_byte(bytes: &[UInt8], byte: UInt8) -> Int {
+    var count = 0
+    for i in 0..bytes.len() { if bytes[i] == byte { count += 1 } }
+    count
+}
+
+// Where `byte` comes last, from `from` on, or `None`.
+func last_ending(bytes: &[UInt8], from: Int, byte: UInt8) -> Int? {
+    var at = bytes.len()
+    while at > from {
+        at -= 1
+        if bytes[at] == byte { return at }
+    }
+    None
+}
+
+// Where the character after the one at `at` begins.
+func next_character(bytes: &[UInt8], at: Int) -> Int {
+    var next = at + 1
+    while next < bytes.len() && (bytes[next] & 0xC0) == 0x80 { next += 1 }
+    next
+}

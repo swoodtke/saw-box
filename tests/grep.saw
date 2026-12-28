@@ -1,0 +1,269 @@
+//! `grep`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.names.{as_name}
+import sawbox.streams.{Output, Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.path.{Path, SystemText}
+import std.process.{Command}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+// Runs `grep` with `args`, and holds what it writes, on both streams, and its
+// status to what is wanted.
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("grep", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "grep {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func main() {
+    shell("rm -rf .build/test-grep && mkdir -p .build/test-grep")
+    try! Directory.set_current(Path(".build/test-grep"))
+    shell("printf 'one\\ntwo\\nthree\\n' >f; printf 'two\\ntoo\\n' >g; : >empty; mkdir d; ln -s f link")
+    patterns()
+    lines()
+    reports()
+    fronts()
+    only()
+    context()
+    files()
+    trees()
+    binary()
+    large()
+    mistakes()
+}
+
+func patterns() {
+    check(["t.o"], "one\ntwo\ntoo\n", "two\ntoo\n")
+    check(["o*"], "a\n", "a\n")
+    check(["x"], "a\n", "", status: 1)
+    check([""], "a\n\nb", "a\n\nb\n")
+    check(["a|b"], "a\na|b\n", "a|b\n")
+    check(["-E", "a|b"], "a\nb\nc\n", "a\nb\n")
+    check(["-E", "-G", "a|b"], "a\na|b\n", "a|b\n")
+    check(["-F", "a.*"], "abc\na.*b\n", "a.*b\n")
+    check(["-F", "-e", "a", "-e", "b"], "a\nb\nc\n", "a\nb\n")
+    // Each line of an argument is a pattern.
+    check(["a\nc"], "a\nb\nc\n", "a\nc\n")
+    check(["a\n"], "a\nb\n", "a\nb\n")
+    check(["-i", "é1a"], "É1A\né1A\n", "é1A\n")
+    check(["-v", "a"], "a\nb\n\n", "b\n\n")
+    check(["-v", ""], "a\n", "", status: 1)
+    check(["-x", "a*"], "aa\nab\n\n", "aa\n\n")
+    check(["-w", "ab"], "ab\nab1\nx ab.\ncab\n_ab\n", "ab\nx ab.\n")
+    check(["-w", "-x", "ab"], "ab\nx ab\n", "ab\n")
+    check(["-xw", "ab"], "ab\nx ab\n", "ab\n")
+    // From a file, where the last line has its end.
+    shell("printf 'a\\nb\\n' >p; printf 'a\\nb' >q; printf '\\n' >r")
+    check(["-f", "p"], "a\nb\nc\n", "a\nb\n")
+    check(["-f", "q", "-e", "c"], "a\nb\nc\nd\n", "a\nb\nc\n")
+    check(["-f", "r"], "x\n", "x\n")
+    check(["-f", "empty"], "x\n", "", status: 1)
+    check(["-vf", "empty"], "x\n", "x\n")
+    check(["-f", "-", "f"], "tw\n", "two\n")
+    // One that takes blanks finds none beyond its line.
+    check(["-c", "a[[:space:]]b"], "a\nb\na b\n", "1\n")
+    check(["b[[:space:]]*b"], "a b\nb\nbb\nx\n", "bb\n")
+    check(["[[:space:]]*b"], "a \nb\n", "b\n")
+    check(["a[[:space:]]*"], "a\n\nb\n", "a\n")
+    // A character may have several bytes.
+    check(["^.$"], "é\nab\n世\n", "é\n世\n")
+}
+
+func lines() {
+    // No line begins after the last newline, and one without its end is one.
+    check(["-c", "^$"], "a\n", "0\n", status: 1)
+    check(["-c", "$"], "a\nb\n", "2\n")
+    check(["-c", "$"], "a\nb", "2\n")
+    check(["-c", "^$"], "\n\n", "2\n")
+    check(["-c", ""], "", "0\n", status: 1)
+    check(["b$"], "ab\nba\nb", "ab\nb\n")
+    check(["-z", "b"], "a\nb\0c\0b", "a\nb\0b\0")
+    check(["-z", "^b"], "a\nb\0b\0", "b\0")
+}
+
+func reports() {
+    check(["-c", "o", "f", "g", "empty"], "", "f:2\ng:2\nempty:0\n")
+    check(["-l", "o", "f", "g", "empty"], "", "f\ng\n")
+    check(["-L", "tw", "f", "g", "empty"], "", "empty\n")
+    check(["-L", "x", "f"], "", "f\n", status: 1)
+    check(["-cl", "o", "f"], "", "f\n")
+    check(["-lc", "o", "f"], "", "f\n")
+    check(["-l", "a", "-"], "a\n", "(standard input)\n")
+    check(["-lZ", "o", "f", "g"], "", "f\0g\0")
+    check(["-q", "o", "f", "none"], "", "")
+    check(["-q", "x", "f"], "", "", status: 1)
+    check(["-ql", "o", "f"], "", "")
+    check(["-m", "1", "o", "f", "g"], "", "f:one\ng:two\n")
+    check(["-cm1", "o", "f"], "", "1\n")
+    check(["-m0", "o", "f"], "", "", status: 1)
+    check(["-vm1", "o", "f"], "", "three\n")
+}
+
+func fronts() {
+    check(["-n", "t"], "one\ntwo\nthree\n", "2:two\n3:three\n")
+    check(["-nv", "t"], "one\ntwo\nfour\n", "1:one\n3:four\n")
+    check(["-b", "t"], "one\ntwo\n\nté\nt", "4:two\n9:té\n13:t\n")
+    check(["-Hnb", "tw", "f"], "", "f:2:4:two\n")
+    check(["-h", "tw", "f", "g"], "", "two\ntwo\n")
+    check(["-H", "a"], "a\n", "(standard input):a\n")
+    check(["-hH", "tw", "f"], "", "f:two\n")
+    check(["-HZ", "tw", "f"], "", "f\0two\n")
+    check(["-c", "-Z", "tw", "f", "g"], "", "f\u{0}1\ng\u{0}1\n")
+}
+
+func only() {
+    check(["-o", "a*"], "xaabaaa\nb\n", "aa\naaa\n")
+    check(["-on", "a"], "aa\nb\na\n", "1:a\n1:a\n3:a\n")
+    check(["-ob", "é"], "aébé\né\n", "1:é\n4:é\n7:é\n")
+    check(["-ov", "a"], "a\nb\n", "")
+    check(["-o", "[^é]*"], "éa\n", "a\n")
+    check(["-oE", "a|ab|bc"], "abc\n", "ab\n")
+    check(["-ow", "a"], "a ba a\n", "a\na\n")
+    check(["-co", "a"], "aaa\n", "1\n")
+    // What it finds in the middle of a line is not at its beginning.
+    check(["-o", "^a"], "aaa\n", "a\n")
+    let red = "\u{1B}[01;31m"
+    let plain = "\u{1B}[m"
+    check(["--color=always", "b"], "abcb\n", "a{red}b{plain}c{red}b{plain}\n")
+    check(["--color=always", "-n", "b*"], "abc\n", "1:a{red}b{plain}c\n")
+    check(["--color=always", "-o", "b"], "ab\n", "{red}b{plain}\n")
+    check(["--color=always", "-v", "b"], "a\n", "a\n")
+    check(["--color", "b"], "ab\n", "ab\n")
+    check(["--color=auto", "b"], "ab\n", "ab\n")
+}
+
+func context() {
+    let ten = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+    check(["-A1", "2"], ten, "2\n3\n")
+    check(["-A1", "[27]"], ten, "2\n3\n--\n7\n8\n")
+    check(["-A1", "[25]"], ten, "2\n3\n--\n5\n6\n")
+    check(["-B1", "[23]"], ten, "1\n2\n3\n")
+    check(["-B2", "2"], ten, "0\n1\n2\n")
+    check(["-B5", "2"], ten, "0\n1\n2\n")
+    check(["-C1", "[28]"], ten, "1\n2\n3\n--\n7\n8\n9\n")
+    check(["-1", "[25]"], ten, "1\n2\n3\n4\n5\n6\n")
+    check(["-12", "2"], ten, ten)
+    check(["-nA1", "[23]"], ten, "3:2\n4:3\n5-4\n")
+    check(["-nbB1", "3"], ten, "3-4-2\n4:6:3\n")
+    // `-A` and `-B` are the ones that count, wherever `-C` stands.
+    check(["-C1", "-B0", "5"], ten, "5\n6\n")
+    check(["-A0", "-C2", "5"], ten, "3\n4\n5\n")
+    check(["-B1", "-A2", "-9", "5"], ten, "4\n5\n6\n7\n")
+    check(["-A1", "-m1", "[25]"], ten, "2\n3\n")
+    // What comes behind the last one is shown whether it matches or not.
+    check(["-nA1", "-m1", "[23]"], ten, "3:2\n4-3\n")
+    check(["-vC1", "[0-46-9]"], ten, "4\n5\n6\n")
+    check(["-A1", "one", "f", "f"], "", "f:one\nf-two\n--\nf:one\nf-two\n")
+    check(["-cA1", "2"], ten, "1\n")
+    check(["-oA1", "2"], ten, "2\n")
+}
+
+func files() {
+    check(["o", "none", "f"], "", "f:one\nf:two\n", complaint: "grep: none: No such file or directory\n", status: 2)
+    check(["-s", "x", "none", "f"], "", "", status: 2)
+    // An answer is an answer, whatever went wrong before it.
+    check(["-q", "o", "none", "f"], "", "", complaint: "grep: none: No such file or directory\n")
+    check(["-q", "x", "none", "f"], "", "", complaint: "grep: none: No such file or directory\n", status: 2)
+    check(["o", "d"], "", "", complaint: "grep: d: Is a directory\n", status: 2)
+    check(["tw", "f", "-"], "twin\n", "f:two\n(standard input):twin\n")
+    check(["tw", "link"], "", "two\n")
+}
+
+func trees() {
+    shell("mkdir -p t/a/b t/c; echo hit >t/x.c; echo hit >t/a/y.h; echo hit >t/a/b/z.c; echo hit >t/c/w.c; ln -s ../x.c t/a/link; ln -s ../../f t/a/far; mkfifo t/pipe")
+    check(["-r", "hit", "t"], "", "t/a/b/z.c:hit\nt/a/y.h:hit\nt/c/w.c:hit\nt/x.c:hit\n")
+    check(["-r", "hit", "t/"], "", "t/a/b/z.c:hit\nt/a/y.h:hit\nt/c/w.c:hit\nt/x.c:hit\n")
+    check(["-R", "hit", "t/a"], "", "t/a/b/z.c:hit\nt/a/link:hit\nt/a/y.h:hit\n")
+    check(["-rh", "hit", "t/a"], "", "hit\nhit\n")
+    check(["-r", "hit", "t/x.c"], "", "hit\n")
+    check(["-rl", "hit", "t/x.c", "t/c"], "", "t/x.c\nt/c/w.c\n")
+    check(["-rl", "--include=*.c", "hit", "t"], "", "t/a/b/z.c\nt/c/w.c\nt/x.c\n")
+    check(["-rl", "--include", "*.h", "--include", "x*", "hit", "t"], "", "t/a/y.h\nt/x.c\n")
+    check(["-rl", "--exclude=*.c", "hit", "t"], "", "t/a/y.h\n")
+    check(["-rl", "--exclude-dir=a", "hit", "t"], "", "t/c/w.c\nt/x.c\n")
+    check(["-rl", "--exclude-dir=t", "hit", "t"], "", "", status: 1)
+    check(["-l", "--exclude=x*", "hit", "t/x.c", "t/a/y.h"], "", "t/a/y.h\n")
+    // Without a file it is all that is here, and no name has a front of its own.
+    try! Directory.set_current(Path("t"))
+    check(["-rl", "hit"], "", "a/b/z.c\na/y.h\nc/w.c\nx.c\n")
+    try! Directory.set_current(Path(".."))
+    shell("chmod 0 t/c")
+    check(["-rl", "hit", "t"], "", "t/a/b/z.c\nt/a/y.h\nt/x.c\n", complaint: "grep: t/c: Permission denied\n", status: 2)
+    check(["-rsl", "z", "t/c"], "", "", status: 2)
+    shell("chmod 700 t/c")
+}
+
+func binary() {
+    let data = "a\0b\nab\n"
+    check(["a"], data, "binary file (standard input) matches\n")
+    check(["x"], data, "", status: 1)
+    check(["-a", "ab"], data, "ab\n")
+    check(["-c", "a"], data, "2\n")
+    check(["-I", "a"], data, "", status: 1)
+    check(["-z", "b"], data, "b\nab\n\0")
+    // Bytes that are not text are only not characters.
+    var streams = Streams.memory("grep", input: bytes_of([0x61, 0xFF, 0x62, 0x0A]))
+    let args: Vector<SystemText> = [as_name("a.b")]
+    assert(run_command(&args[..], &var streams) == 0 && streams.out.bytes().len() == 4, "grep with a stray byte")
+    var others = Streams.memory("grep", input: bytes_of([0x61, 0xFF, 0x0A, 0x62, 0x0A]))
+    let stray: Vector<SystemText> = [try! SystemText(bytes_of([0xFF]))]
+    assert(run_command(&stray[..], &var others) == 0 && others.out.bytes().len() == 3, "grep for a stray byte")
+}
+
+func bytes_of(list: Vector<UInt8>) -> Data {
+    var bytes = Data()
+    for byte in list.iter() { try! bytes.push(byte) }
+    bytes
+}
+
+// More than is read at once, and a line longer than that.
+func large() {
+    var text = StringBuilder()
+    for i in 0..30_000 { try! text.append("{i}\n") }
+    let all = text.build()
+    check(["-c", "7"], all, "{count_sevens()}\n")
+    check(["-n", "^29999$"], all, "30000:29999\n")
+    check(["-nb", "^20000$"], all, "20001:108890:20000\n")
+    check(["-A1", "-B1", "^13000$"], all, "12999\n13000\n13001\n")
+    check(["-A1", "-E", "^(1|29998)$"], all, "1\n2\n--\n29998\n29999\n")
+    check(["-vc", "7"], all, "{30_000 - count_sevens()}\n")
+    check(["-v", "x"], all, all)
+    let long = try! "x".repeat(count: 200_000)
+    check(["-c", "y$"], "{long}y\nx\n", "1\n")
+    check(["-ob", "y"], "a\n{long}y\ny", "200002:y\n200004:y\n")
+}
+
+func count_sevens() -> Int {
+    var count = 0
+    for i in 0..30_000 { if i.to_string().contains("7") { count += 1 } }
+    count
+}
+
+func mistakes() {
+    let usage = "usage: grep [-EFGHILRZabchilnoqrsvwxz] [-A N] [-B N] [-C N] [-m N] [-e PATTERN]... [-f FILE]... [PATTERN] [FILE...]\n"
+    check([], "", "", complaint: usage, status: 2)
+    check(["-P", "a"], "", "", complaint: "grep: unknown option -P\n{usage}", status: 2)
+    check(["a\\(b"], "", "", complaint: "grep: a\\(b: a group is not closed at byte 1\n", status: 2)
+    check(["-E", "-e", "a", "-e", "b["], "", "", complaint: "grep: b[: a bracket expression is not closed at byte 1 of pattern 2\n", status: 2)
+    check(["\\(a\\)\\1"], "", "", complaint: "grep: \\(a\\)\\1: a back-reference is not supported yet at byte 5\n", status: 2)
+    check(["-A", "x", "a"], "", "", complaint: "grep: x: not a number of lines\n", status: 2)
+    check(["-m", "-1", "a"], "", "", complaint: "grep: -1: not a number of lines\n", status: 2)
+    check(["--color=red", "a"], "", "", complaint: "grep: --color=red: must be always, auto or never\n", status: 2)
+    check(["-f", "none", "f"], "", "", complaint: "grep: none: No such file or directory\n", status: 2)
+    // 1 would say that nothing matches.
+    var streams = Streams(name: "grep", out: Output.limited(1), err: Output.memory(), given: None)
+    let args: Vector<String> = ["o", "f"]
+    let status = run_command(&args[..], &var streams)
+    assert(status == 2, "grep on a full disk: status {status}")
+}

@@ -8,6 +8,10 @@ find -printf	`-printf` is refused.
 find -printf .N	`-printf` is refused.
 find -printf escapes	`-printf` is refused.
 find -printf \c escape	`-printf` is refused.
+grep -w \1	The library has no back-references yet.
+grep backref	The library has no back-references yet.
+grep NUL in -B	A file with a NUL in it is binary without `-a`, as on Linux and on a Mac.
+grep speed	The Mac's `base64` makes one line of it all, which is longer than a pattern may be.
 head file	It gives an option after an operand, which POSIX makes an operand.
 cp --parents b/c/d/file a/	`--parents` is refused.
 cut -d newline	A line holds no newline, so none has this delimiter and each goes out as it is.

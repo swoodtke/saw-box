@@ -109,6 +109,8 @@ func long_output() {
     // The first piece comes before the end, which `yes` doesn't have. The limit
     // is on processor time, for a `yes` that only gathers.
     check("ulimit -t 2; $b/yes | head -n 1", "y\n")
+    // And whoever has enough of an input doesn't wait for its end.
+    check("ulimit -t 5; $b/yes | $b/grep -m 2 y; echo $?; $b/yes | $b/grep -q y; echo $?; $b/yes | $b/grep -l y", "y\ny\n0\n0\n(standard input)\n")
 }
 
 func standard_input() {
