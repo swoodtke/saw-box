@@ -101,7 +101,7 @@ func finish(failure: String?, operand: SystemText, streams: &var Streams) -> Int
 
 func write_file(lines: &var Lines, request: &Request, output: &var Output) -> Result<String?, OutputError> {
     let failure = try write_runs(&var lines, &request, &var output)
-    try output.flush()
+    try output.finish()
     return failure
 }
 

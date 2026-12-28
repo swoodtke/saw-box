@@ -2,8 +2,11 @@
 
 import sawbox.characters.{whole_characters}
 import sawbox.commands.table.{run_command}
+import sawbox.names.{as_name}
 import sawbox.streams.{Output, Streams}
 import std.data.{Data}
+import std.file.{File}
+import std.path.{Path}
 
 func main() {
     // A character that is cut in two waits for the rest of it.
@@ -26,6 +29,16 @@ func main() {
     }
 
     assert(full.text() == "abc", "a full output holds <{full.text()}>")
+
+    // What is gathered is in the file once it is closed, and how that went is asked
+    // of the system: it has no good word for one that is closed already.
+    let path = as_name(".build/test-streams")
+    var written = try! Output.create(path)
+    try! written.write("abc")
+    try! written.finish()
+    assert((try! File.metadata(Path(path))).size == 3, "a finished output is not in its file")
+    assert(written.finish().is_err(), "nobody asks how a file closed")
+    try! File.remove(Path(path))
 
     // What a test keeps has an end too, for a command that never stops.
     var kept = Output.memory()

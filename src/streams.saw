@@ -126,6 +126,14 @@ extension Output {
         return
     }
 
+    /// Writes everything gathered, and closes the file it goes to. Fails when any of
+    /// that did: a disk behind a network may only say then that it has no room.
+    public func finish(&var self) -> Result<Void, OutputError> {
+        try self.flush()
+        if &var file = self.file { try file.close() catch { return OutputError(reason: reason(error)) } }
+        return
+    }
+
     func send(&var self) -> Result<Void, OutputError> {
         if self.pending.is_empty() { return }
         if let file = self.file {

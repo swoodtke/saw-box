@@ -92,5 +92,13 @@ public func run_tee(args: &[SystemText], streams: &var Streams) -> Result<Int, O
             try streams.out.flush() catch { shown = false }
         }
     }
+    for i in 0..copies.len() {
+        var problem: OutputError? = None
+        if &var output = copies[i].output { try output.finish() catch { problem = error } }
+        if let error = problem {
+            streams.complain("{copies[i].path.shown()}: {error}")
+            status = 1
+        }
+    }
     status
 }

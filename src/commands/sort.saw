@@ -363,7 +363,7 @@ func check(sorter: &Sorter, all: Data, lines: &Vector<Line>, operand: SystemText
 
 func write_file(sorter: &Sorter, all: Data, lines: &Vector<Line>, output: &var Output) -> Result<Void, OutputError> {
     try write_lines(&sorter, all, &lines, &var output)
-    output.flush()
+    output.finish()
 }
 
 // Writes the lines, or with `-u` the first of each that compare equal.

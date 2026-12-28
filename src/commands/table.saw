@@ -61,7 +61,7 @@ public func run_command(args: &[SystemText], streams: &var Streams) -> Int {
         streams.complain("standard output: {error}")
         return output_failed(streams.name)
     }
-    try streams.out.flush() catch {
+    try streams.out.finish() catch {
         streams.complain("standard output: {error}")
         return output_failed(streams.name)
     }
