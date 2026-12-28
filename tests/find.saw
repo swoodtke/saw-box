@@ -1,0 +1,266 @@
+//! `find`. What it runs writes for itself, so that is tested on the built program.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.directory.{Directory}
+
+import std.file.{File}
+import std.path.{Path}
+import std.process.{Command}
+
+func shell(line: String) -> String {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg("PATH=$PWD/../test-find-links:$PATH; {line}")
+    let output = try! command.output()
+    assert(output.success(), "{line} failed")
+    output.stdout
+}
+
+// Runs `find` with `args`, parted by blanks, and holds the names it writes, with a
+// blank for each newline, its complaints and its status to what is wanted.
+func check(args: String, want: String, complaint: String = "", status: Int = 0) {
+    var words: Vector<String> = []
+    for part in (try! args.split(" ")).iter() { if not part.is_empty() { try! words.push(part) } }
+    var streams = Streams.memory("find")
+    let got = run_command(&words[..], &var streams)
+    let wrote = streams.out.text().replace("\n", " ").trim()
+    assert(wrote == want, "find {args}: wrote <{wrote}>, not <{want}>")
+    assert(streams.err.text() == complaint, "find {args}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "find {args}: status {got}, not {status}")
+}
+
+func holds(line: String, want: String) {
+    let got = shell(line)
+    assert(got == want, "{line}: <{got}>, not <{want}>")
+}
+
+func main() {
+    let here = (try! Directory.current()).shown()
+    let _ = Directory.create_all(Path(".build/test-find"))
+    try! Directory.set_current(Path(".build/test-find"))
+    let _ = shell("chmod -R u+rwx . ; rm -rf ./* ../test-find-links; cd {here} && tools/links.sh .build/test-find-links")
+    let _ = shell("umask 022; mkdir -p t/d/e t/none; echo 123 >t/a.c; : >t/B.h; head -c 1025 /dev/zero >t/d/big; echo 1 >t/d/e/x.c; ln -s a.c t/link; ln -s nowhere t/gone; mkfifo t/pipe; ln t/a.c t/d/twin; chmod 600 t/B.h; chmod 755 t/d/big")
+    names()
+    trees()
+    kinds()
+    numbers()
+    times()
+    joins()
+    links()
+    running()
+    removing()
+    mistakes()
+}
+
+func names() {
+    check("t -name *.c", "t/a.c t/d/e/x.c")
+    check("t -iname b.H", "t/B.h")
+    check("t -name d", "t/d")
+    check("t -name t", "t")
+    check("t/ -name t", "t/")
+    check("t -path t/d/*", "t/d/big t/d/e t/d/e/x.c t/d/twin")
+    check("t -path */e/x.c -print", "t/d/e/x.c")
+    check("t -ipath T/A*", "t/a.c")
+    check("t -wholename t/a.c", "t/a.c")
+    check("t -lname *where", "t/gone")
+    check("t -ilname A.C", "t/link")
+}
+
+func trees() {
+    let all = "t t/B.h t/a.c t/d t/d/big t/d/e t/d/e/x.c t/d/twin t/gone t/link t/none t/pipe"
+    check("t", all)
+    check("t -print", all)
+    check("t -true", all)
+    check("t/d/e/", "t/d/e/ t/d/e/x.c")
+    check("t/a.c t/none", "t/a.c t/none")
+    check("t/d -depth", "t/d/big t/d/e/x.c t/d/e t/d/twin t/d")
+    check("t -maxdepth 0", "t")
+    check("t -maxdepth 1 -type d", "t t/d t/none")
+    check("t -mindepth 3", "t/d/e/x.c")
+    check("t -mindepth 1 -maxdepth 1 -name d", "t/d")
+    check("t/d -depth -mindepth 1 -maxdepth 1", "t/d/big t/d/e t/d/twin")
+    // What is pruned is left out with all that is in it, but not with `-depth`.
+    check("t -name d -prune -o -name *.c -print", "t/a.c")
+    check("t -name d -prune", "t/d")
+    check("t t/d -name e -prune -o -name big -print", "t/d/big t/d/big")
+    check("t/d -depth -name e -prune -o -print", "t/d/big t/d/e/x.c t/d/twin t/d")
+    check("t -print -quit", "t")
+    check("t t/d -name big -print -quit -o -name nothing", "t/d/big")
+    check("t -xdev -name x.c", "t/d/e/x.c")
+    check("t -mount -name x.c", "t/d/e/x.c")
+    try! Directory.set_current(Path("t/d/e"))
+    check("", ". ./x.c")
+    check("-name x*", "./x.c")
+    try! Directory.set_current(Path("../../.."))
+    // Bytes that part names for a program.
+    var streams = Streams.memory("find")
+    let args: Vector<String> = ["t/d/e", "-print0"]
+    assert(run_command(&args[..], &var streams) == 0 && streams.out.text() == "t/d/e\0t/d/e/x.c\0", "find -print0: <{streams.out.text()}>")
+    // A directory that can't be read is an error, and the rest goes on.
+    let _ = shell("mkdir shut; chmod 0 shut")
+    check("shut t/none", "shut t/none", complaint: "find: shut: Permission denied\n", status: 1)
+    let _ = shell("chmod 700 shut; rmdir shut")
+    // Deeper than a stack would bear.
+    let _ = shell("p=deep; i=0; while [ $i -lt 400 ]; do p=$p/d; i=$((i + 1)); done; mkdir -p $p/end")
+    var many = Streams.memory("find")
+    let deep: Vector<String> = ["deep", "-name", "end"]
+    assert(run_command(&deep[..], &var many) == 0 && many.out.text().ends_with("/d/end\n"), "find in a deep tree: {many.err.text()}")
+    let _ = shell("rm -r deep")
+}
+
+func kinds() {
+    check("t -type d", "t t/d t/d/e t/none")
+    check("t -type l", "t/gone t/link")
+    check("t -type p,l", "t/gone t/link t/pipe")
+    check("/dev/null -type c", "/dev/null")
+    check("t -empty", "t/B.h t/none")
+    check("t -perm 600", "t/B.h")
+    check("t -type f -perm -100", "t/d/big")
+    check("t -type f -perm -u=x", "t/d/big")
+    check("t -type f -perm -711", "t/d/big")
+    check("t -type f -perm /011", "t/d/big")
+    check("t -type f -perm u=rw,go=", "t/B.h")
+    check("t -type f -perm -644 -name a*", "t/a.c")
+    check("t -type f ! -perm /0", "")
+    check("t -type f -executable", "t/d/big")
+    check("t/a.c -readable -writable", "t/a.c")
+    check("t -samefile t/a.c", "t/a.c t/d/twin")
+}
+
+func numbers() {
+    check("t -type f -links 2", "t/a.c t/d/twin")
+    check("t -type f -links -2", "t/B.h t/d/big t/d/e/x.c")
+    check("t -type f -links +1", "t/a.c t/d/twin")
+    check("t -type f -size 4c", "t/a.c t/d/twin")
+    check("t -type f -size +4c", "t/d/big")
+    check("t -type f -size 0", "t/B.h")
+    // It is rounded up to whole units.
+    check("t -type f -size 1", "t/a.c t/d/e/x.c t/d/twin")
+    check("t -type f -size 3", "t/d/big")
+    check("t -type f -size 3b", "t/d/big")
+    check("t -type f -size 2k", "t/d/big")
+    check("t -type f -size 513w", "t/d/big")
+    check("t -type f -size -1M", "t/B.h")
+    check("t -type f -size +0G -name big", "t/d/big")
+    let data = try! File.metadata(Path("t/a.c"))
+    check("t -inum {data.inode}", "t/a.c t/d/twin")
+    check("t/a.c -user {data.owner} -group {data.group}", "t/a.c")
+    check("t/a.c -uid +{data.owner}", "")
+    check("t/a.c -gid {data.group}", "t/a.c")
+}
+
+func times() {
+    // Ages are in whole days or minutes, whatever is left over.
+    let _ = shell("mkdir w; cd w; now=$(date +%s); t() \{ touch -d @$((now - $2)) $1; }; t new 0; t hour 3600; t day 90000; t two 180000; t later -5000")
+    check("w -type f -mtime 0", "w/hour w/new")
+    check("w -type f -mtime 1", "w/day")
+    check("w -type f -mtime +0", "w/day w/two")
+    check("w -type f -mtime -1", "w/hour w/later w/new")
+    check("w -type f -atime 2", "w/two")
+    check("w -type f -mmin +59", "w/day w/hour w/two")
+    check("w -type f -mmin -30", "w/later w/new")
+    check("w -type f -ctime 0", "w/day w/hour w/later w/new w/two")
+    check("w -type f -newer w/hour", "w/later w/new")
+    let _ = shell("cd w; touch -a -d @5 new; touch -m -d @6.5 hour")
+    check("w -type f -newermt @6", "w/day w/hour w/later w/new w/two")
+    check("w -type f -newermt @6.5", "w/day w/later w/new w/two")
+    check("w -type f ! -newerat @5", "w/new")
+    check("w -type f -newerma w/two -newerca w/two -name h*", "")
+    check("w -type f -newercm w/two -name h*", "w/hour")
+    let _ = shell("rm -r w")
+}
+
+func joins() {
+    check("t -type f -name a* -o -type d -name e", "t/a.c t/d/e")
+    check("t -type f -a -name a.c", "t/a.c")
+    check("t -type f -and ( -name a.c -or -name B.h )", "t/B.h t/a.c")
+    check("t -type f ! -name *.c", "t/B.h t/d/big t/d/twin")
+    check("t -not -type f -not -type d", "t/gone t/link t/pipe")
+    check("t ! ! -name e", "t/d/e")
+    // The second is not looked at once the first has said it.
+    check("t/a.c -false -print", "")
+    check("t/a.c -true -o -print", "")
+    check("t/a.c ( -print -o -print ) -print", "t/a.c t/a.c")
+    check("t/a.c -name a* -print -name b* -print", "t/a.c")
+    check("t/a.c -print , -print", "", complaint: "find: ,: no such primary, or not supported\n", status: 1)
+}
+
+func links() {
+    let _ = shell("ln -s t to; ln -s . t/d/me")
+    check("to", "to")
+    check("to/ -maxdepth 1 -name a*", "to/a.c")
+    check("-H to -maxdepth 1 -name l*", "to/link")
+    check("-H to -maxdepth 1 -type l", "to/gone to/link")
+    check("-L to -maxdepth 1 -type l", "to/gone")
+    check("-L -P to", "to")
+    check("-L t -name twin", "t/d/twin", complaint: "find: t/d/me: a directory that it is in itself; not searched again\n", status: 1)
+    check("-L t -samefile t/link -maxdepth 1", "t/a.c t/link", complaint: "")
+    let _ = shell("rm t/d/me; ln -s round round")
+    check("-L round t/none", "t/none", complaint: "find: round: Too many levels of symbolic links\n", status: 1)
+    check("round", "round")
+    let _ = shell("rm to round")
+}
+
+func running() {
+    holds("find t/d -type f -exec echo '<\{}>' x \\;", "<t/d/big> x\n<t/d/e/x.c> x\n<t/d/twin> x\n")
+    holds("find t/d -type f -exec echo \{} +", "t/d/big t/d/e/x.c t/d/twin\n")
+    // What the command says decides, and what was written before comes before.
+    holds("find t/d -print -name '*[!c]' -exec test -f \{} \\; -exec echo yes \\;", "t/d\nt/d/big\nyes\nt/d/e\nt/d/e/x.c\nt/d/twin\nyes\n")
+    holds("find t/a.c -exec false \\; -print; echo $?", "0\n")
+    holds("find t/a.c -exec false \{} + -print; echo $?", "t/a.c\n1\n")
+    holds("find t/a.c -exec no-such-command \\; 2>&1; echo $?", "find: no-such-command: No such file or directory\n1\n")
+    // A `+` that no `\{}` comes before is only an argument.
+    holds("find t/a.c -exec echo + \{} . \\;", "+ t/a.c .\n")
+    // More names than one command gets are parted, and none is lost.
+    holds("mkdir many; cd many; seq -f name-%05g 1 9000 | xargs touch; cd ..; find many -type f -exec sh -c 'echo $#' x \{} + | wc -l | tr -d ' '; find many -type f -exec printf '%s\\n' \{} + | sort -u | wc -l | tr -d ' '; rm -r many", "3\n9000\n")
+    holds("printf 'y\\nn\\nyes\\n' | find t/d -type f -ok echo ran \{} \\; 2>&1", "find: < echo ran t/d/big > ? ran t/d/big\nfind: < echo ran t/d/e/x.c > ? find: < echo ran t/d/twin > ? ran t/d/twin\n")
+    holds("echo input | find t/a.c -exec cat \\;", "input\n")
+    holds("find t -name d -prune -exec echo pruned \\; -o -name x.c -print", "pruned\n")
+}
+
+func removing() {
+    let _ = shell("mkdir -p r/a/b; touch r/a/x r/a/b/y r/z; ln -s ../../t r/a/link")
+    check("r -name x -delete -print", "r/a/x")
+    holds("find r | tr '\\n' ' '", "r r/a r/a/b r/a/b/y r/a/link r/z ")
+    // Nothing goes where more would go than it seems.
+    let kept = "r r/a r/a/b r/a/b/y r/a/link r/z "
+    let pruned = "find: -delete: it means -depth, with which -prune keeps nothing; write -depth too if that is wanted\n"
+    check("r -name b -prune -o -type f -delete", "", complaint: pruned, status: 1)
+    check("r -type f -delete -o -name b -prune", "", complaint: pruned, status: 1)
+    check("-L r -type f -delete", "", complaint: "find: -delete: not with -L, which leads out of the tree\n", status: 1)
+    check("-H -L r -name nothing -delete", "", complaint: "find: -delete: not with -L, which leads out of the tree\n", status: 1)
+    holds("find r | tr '\\n' ' '", kept)
+    check("-L -P r -name nothing -delete", "")
+    check("-H r -name nothing -delete", "")
+    check("r -depth -name nothing -prune -o -name nothing -delete", "")
+    holds("find r | tr '\\n' ' '", kept)
+    check("r/a -delete", "")
+    holds("ls r; ls t | wc -l | tr -d ' '", "z\n7\n")
+    let _ = shell("mkdir r/full; touch r/full/x")
+    check("r -name full -delete", "", complaint: "find: r/full: Directory not empty\n", status: 1)
+    try! Directory.set_current(Path("r"))
+    check(". -delete", "")
+    try! Directory.set_current(Path(".."))
+    holds("ls -A r | wc -l | tr -d ' '; rmdir r", "0\n")
+}
+
+func mistakes() {
+    check("none t/none", "t/none", complaint: "find: none: No such file or directory\n", status: 1)
+    let wrong: Vector<(String, String)> = [
+        ("-nme x", "-nme: no such primary, or not supported"), ("-name", "-name: a value is missing"), ("-type x", "-type x: must be of b, c, d, f, l, p and s"),
+        ("-type fd", "-type fd: must be of b, c, d, f, l, p and s"), ("-type f,", "-type f,: must be of b, c, d, f, l, p and s"), ("-perm 9", "-perm 9: not a mode"), ("-size x", "-size x: not a number"),
+        ("-size 1x", "-size 1x: not a number"), ("-size c", "-size : not a number"), ("-mtime +", "-mtime +: not a number"), ("-links 1.5", "-links 1.5: not a number"), ("-maxdepth -1", "-maxdepth -1: not a number"),
+        ("-newer none", "-newer none: No such file or directory"), ("-newermt never", "-newermt never: not a date"), ("-newerxy t", "-newerxy: no such primary, or not supported"),
+        ("-user root", "-user root: only a number is supported"), ("-exec echo", "-exec: a ; is missing at its end"), ("-exec echo x +", "-exec: a ; is missing at its end"), ("-exec ;", "-exec: a command is missing"),
+        ("( -name x", ") is missing"), ("-name x )", "): not expected here"), ("-name x -o", "an expression is missing at the end"), ("!", "an expression is missing at the end"),
+        ("-o -name x", "-o: no such primary, or not supported"), ("-name x y", "y: no such primary, or not supported"), ("-ok echo \{} +", "-ok: a ; is missing at its end")
+    ]
+    for (args, complaint) in wrong.iter() { check("t {args}", "", complaint: "find: {complaint}\n", status: 1) }
+    var deep = Vector<String>()
+    try! deep.push("t")
+    for _ in 0..100_000 { try! deep.push("!") }
+    try! deep.push("-true")
+    var streams = Streams.memory("find")
+    assert(run_command(&deep[..], &var streams) == 1 && streams.err.text() == "find: too many parentheses\n", "find with many !: <{streams.err.text()}>")
+}

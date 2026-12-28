@@ -1,0 +1,45 @@
+//! Starting other programs, for `xargs` and `find`.
+
+import std.env.{Env}
+import std.path.{SystemText}
+import std.process.{Child, Command}
+import std.systemerror.{SystemError, SystemErrorKind}
+import names.{as_name, joined}
+
+/// Starts a command, or the shell with it when it is a script that doesn't say
+/// what is to run it. Without `lends_input` it has nothing to read.
+public func launch(command: &Vector<SystemText>, lends_input: Bool) -> Result<Child, SystemError> {
+    let name = command[0]
+    let started = spawn(name, None, &command, lends_input)
+    match move started {
+        case Ok(child) -> { return move child },
+        case Err(error) -> {
+            if error.kind() != SystemErrorKind.NotExecutable { return error }
+            if name.index_of("/").is_some() { return spawn(as_name("/bin/sh"), name, &command, lends_input) }
+            // The shell needs the path of it, which is the first on `PATH` that the
+            // system says the same of: it could start none before that.
+            let path = (try? Env.get("PATH")) ?? ""
+            let places = try! path.split(":")
+            for place in places.iter() {
+                let candidate = joined(as_name(if place.is_empty() { "./" } else { "{place}/" }), name)
+                let again = spawn(candidate, None, &command, lends_input)
+                match move again {
+                    case Ok(child) -> { return move child },
+                    case Err(other) -> {
+                        if other.kind() == SystemErrorKind.NotExecutable { return spawn(as_name("/bin/sh"), candidate, &command, lends_input) }
+                    }
+                }
+            }
+            return error
+        }
+    }
+}
+
+// Starts `program` with `script`, if there is one, and the command's arguments.
+func spawn(program: SystemText, script: SystemText?, command: &Vector<SystemText>, lends_input: Bool) -> Result<Child, SystemError> {
+    var process = Command(program: program)
+    if let path = script { try! process.arg(path) }
+    for i in 1..command.len() { try! process.arg(command[i]) }
+    if not lends_input { process.discard_stdin() }
+    process.spawn()
+}

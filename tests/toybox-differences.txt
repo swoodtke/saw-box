@@ -3,6 +3,11 @@
 # A `?` before the name says that it may pass too, depending on the system.
 ?test -u	A sandbox on a Mac may take the bit from a file without a word.
 ?test -g	A sandbox on a Mac may take the bit from a file without a word.
+find -type f -user -exec	It names a user, and `std` can't tell the number of one.
+find -printf	`-printf` is refused.
+find -printf .N	`-printf` is refused.
+find -printf escapes	`-printf` is refused.
+find -printf \c escape	`-printf` is refused.
 head file	It gives an option after an operand, which POSIX makes an operand.
 cp --parents b/c/d/file a/	`--parents` is refused.
 cut -d newline	A line holds no newline, so none has this delimiter and each goes out as it is.

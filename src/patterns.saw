@@ -1,0 +1,175 @@
+//! Patterns as the shell has them for names: `*`, `?` and `[a-z]`.
+
+import characters.{decode}
+
+// What one part of a pattern stands for.
+enum Part {
+    // `*`: any characters, or none.
+    case Any,
+    // `?`: one character.
+    case One,
+    case Exact(character: Int),
+    // `[...]`: one of those between the brackets at `from` up to `end`, or with
+    // `!` one that is not.
+    case Among(from: Int, end: Int, is_other: Bool)
+}
+
+/// Whether `text` matches all of `pattern`. A backslash takes the meaning from
+/// what follows it. With `folds`, capitals and small letters are the same, those of
+/// ASCII, as in POSIX's own locale. A byte that belongs to no character counts as
+/// one.
+public func matches(pattern: &[UInt8], text: &[UInt8], folds: Bool = false) -> Bool {
+    var at = 0
+    var place = 0
+    // Where to go on when a match fails: after the last `*`, which then stands for
+    // one character more. An earlier `*` never has to.
+    var star = -1
+    var tried = 0
+    while place < text.len() {
+        let (character, length) = decode(&text, place, text.len())
+        if at < pattern.len() {
+            let (part, next) = read_part(&pattern, at)
+            var is_match = false
+            match part {
+                case Any -> {
+                    star = next
+                    tried = place
+                    at = next
+                    continue
+                },
+                case One -> { is_match = true },
+                case Exact(wanted) -> { is_match = folded(wanted, folds) == folded(character, folds) },
+                case Among(from, end, is_other) -> { is_match = is_among(&pattern, from, end, character, folds) != is_other }
+            }
+            if is_match {
+                at = next
+                place += length
+                continue
+            }
+        }
+        if star < 0 { return false }
+        let (_, passed) = decode(&text, tried, text.len())
+        tried += passed
+        place = tried
+        at = star
+    }
+    while at < pattern.len() {
+        let (part, next) = read_part(&pattern, at)
+        match part { case Any -> { at = next }, case _ -> { return false } }
+    }
+    true
+}
+
+func folded(character: Int, folds: Bool) -> Int { if folds && character >= 0x41 && character <= 0x5A { character + 0x20 } else { character } }
+
+// The part of a pattern at `at`, and where the next one begins.
+func read_part(pattern: &[UInt8], at: Int) -> (Part, Int) {
+    let (character, length) = decode(&pattern, at, pattern.len())
+    let next = at + length
+    if character == 0x2A { return (Part.Any, next) }
+    if character == 0x3F { return (Part.One, next) }
+    if character == 0x5C && next < pattern.len() {
+        let (kept, more) = decode(&pattern, next, pattern.len())
+        return (Part.Exact(character: kept), next + more)
+    }
+    if character == 0x5B && let end = end_of_brackets(&pattern, next) {
+        let is_other = pattern[next] == 0x21 || pattern[next] == 0x5E
+        return (Part.Among(from: if is_other { next + 1 } else { next }, end: end, is_other: is_other), end + 1)
+    }
+    (Part.Exact(character: character), next)
+}
+
+// Where the `]` is that ends what begins at `from`, or `None` when there is none
+// and the `[` stands for itself.
+func end_of_brackets(pattern: &[UInt8], from: Int) -> Int? {
+    var at = from
+    if at < pattern.len() && (pattern[at] == 0x21 || pattern[at] == 0x5E) { at += 1 }
+    // One that comes first is one of the characters.
+    if at < pattern.len() && pattern[at] == 0x5D { at += 1 }
+    while at < pattern.len() {
+        if pattern[at] == 0x5D { return at }
+        if pattern[at] == 0x5C {
+            at += 2
+            continue
+        }
+        if let end = end_of_class(&pattern, at) { at = end } else { at += 1 }
+    }
+    None
+}
+
+// Where `[:name:]`, `[=x=]` or `[.x.]` ends that begins at `at`, or `None`.
+func end_of_class(pattern: &[UInt8], at: Int) -> Int? {
+    if at + 1 >= pattern.len() || pattern[at] != 0x5B { return None }
+    let mark = pattern[at + 1]
+    if mark != 0x3A && mark != 0x3D && mark != 0x2E { return None }
+    for i in at + 2..pattern.len() - 1 { if pattern[i] == mark && pattern[i + 1] == 0x5D { return i + 2 } }
+    None
+}
+
+func is_among(pattern: &[UInt8], from: Int, end: Int, character: Int, folds: Bool) -> Bool {
+    var at = from
+    while at < end {
+        if let next = end_of_class(&pattern, at) && next <= end {
+            if pattern[at + 1] == 0x3A {
+                if is_of_class(&pattern[at + 2..next - 2], character, folds) { return true }
+                at = next
+                continue
+            }
+        }
+        let (first, after) = read_member(&pattern, at, end)
+        at = after
+        // A `-` at the end stands for itself.
+        if at + 1 < end && pattern[at] == 0x2D {
+            let (last, beyond) = read_member(&pattern, at + 1, end)
+            at = beyond
+            if is_between(character, first, last) { return true }
+            if folds && (is_between(folded(character, true), first, last) || is_between(raised(character), first, last)) { return true }
+        } else if folded(first, folds) == folded(character, folds) {
+            return true
+        }
+    }
+    false
+}
+
+func is_between(character: Int, first: Int, last: Int) -> Bool { character >= first && character <= last }
+
+func raised(character: Int) -> Int { if character >= 0x61 && character <= 0x7A { character - 0x20 } else { character } }
+
+// A character between brackets, as it is, after a backslash, or as `[=x=]` or
+// `[.x.]`, and where the next one is.
+func read_member(pattern: &[UInt8], at: Int, end: Int) -> (Int, Int) {
+    if let next = end_of_class(&pattern, at) && next <= end {
+        let (character, length) = decode(&pattern, at + 2, next - 2)
+        if at + 2 + length == next - 2 { return (character, next) }
+    }
+    let start = if pattern[at] == 0x5C && at + 1 < end { at + 1 } else { at }
+    let (character, length) = decode(&pattern, start, end)
+    (character, start + length)
+}
+
+func is_of_class(name: &[UInt8], character: Int, folds: Bool) -> Bool {
+    if character >= 0x80 { return false }
+    let is_upper = character >= 0x41 && character <= 0x5A
+    let is_lower = character >= 0x61 && character <= 0x7A
+    let is_digit = character >= 0x30 && character <= 0x39
+    let is_shown = character > 0x20 && character < 0x7F
+    if is_name(&name, "alpha") { return is_upper || is_lower }
+    if is_name(&name, "digit") { return is_digit }
+    if is_name(&name, "alnum") { return is_upper || is_lower || is_digit }
+    if is_name(&name, "upper") { return is_upper || (folds && is_lower) }
+    if is_name(&name, "lower") { return is_lower || (folds && is_upper) }
+    if is_name(&name, "space") { return character == 0x20 || (character >= 0x09 && character <= 0x0D) }
+    if is_name(&name, "blank") { return character == 0x20 || character == 0x09 }
+    if is_name(&name, "punct") { return is_shown && not is_upper && not is_lower && not is_digit }
+    if is_name(&name, "print") { return is_shown || character == 0x20 }
+    if is_name(&name, "graph") { return is_shown }
+    if is_name(&name, "cntrl") { return character < 0x20 || character == 0x7F }
+    if is_name(&name, "xdigit") { return is_digit || (character | 0x20) >= 0x61 && (character | 0x20) <= 0x66 }
+    false
+}
+
+func is_name(name: &[UInt8], wanted: String) -> Bool {
+    if name.len() != wanted.len() { return false }
+    for i in 0..name.len() { if name[i] != wanted.byte_at(i) as UInt8 { return false } }
+    true
+}

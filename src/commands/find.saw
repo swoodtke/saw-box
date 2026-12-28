@@ -1,0 +1,787 @@
+//! `find`.
+
+import std.directory.{Directory}
+import std.file.{File, FileAccess, FileKind, FileMetadata}
+import std.path.{Path, SystemText}
+import std.systemerror.{SystemError}
+import std.time.{Timestamp}
+import arguments.{read_count}
+import input.{is_loop, reason}
+import launching.{launch}
+import modes.{ModeChange}
+import moments.{read_moment}
+import names.{as_name, joined, with_each}
+import paths.{base_name}
+import patterns.{matches}
+import prompts.{Prompter}
+import showing.{Quoting, quoted}
+import streams.{OutputError, Streams}
+import zones.{Zone}
+
+// How deep parentheses and `!` may go. Each level is a level of recursion.
+static DEEPEST: Int = 100
+// The most bytes of names that one command of `-exec ... +` gets.
+static LONGEST: Int = 1 << 16
+static DAY: Int = 86_400
+
+// What one part of an expression asks or does.
+enum Kind {
+    case True, case False,
+    case Name, case WholePath, case Link,
+    case Type, case Mode, case Permits,
+    case Links, case Inode, case User, case Group, case Size,
+    case Accessed, case Changed, case Modified, case Newer, case Same, case Empty,
+    case Print, case Delete, case Run, case RunMany, case Ask, case Prune, case Quit
+}
+
+// Which of a file's times counts.
+enum Moment { case Modified, case Changed, case Accessed }
+
+// Whether a number is to be more, less or the same.
+enum Relation { case More, case Less, case Same }
+
+struct Primary: NoCopy {
+    kind: Kind
+    // A pattern, or the letters of the kinds that `-type` takes.
+    text: SystemText
+    folds: Bool
+    relation: Relation
+    number: Int
+    // What the number counts: bytes for a size, seconds for an age.
+    unit: Int
+    moment: Moment
+    time: Timestamp
+    file: FileMetadata?
+    access: FileAccess
+    // `-perm`: 0 for just this mode, `-` for all of its bits and `/` for any.
+    how: UInt8
+    // What comes after a name that is written.
+    ending: UInt8
+    command: Vector<SystemText>
+    // The names that `+` has gathered, and how long they are.
+    gathered: Vector<SystemText>
+    size: Int
+}
+
+// A part of an expression, by its place in `Expression.nodes`.
+enum Node: NoCopy {
+    case Leaf(primary: Int),
+    case Not(node: Int),
+    case All(nodes: Vector<Int>),
+    case Any(nodes: Vector<Int>)
+}
+
+struct Expression: NoCopy {
+    primaries: Vector<Primary>
+    nodes: Vector<Node>
+    root: Int
+    // What holds for all of it, wherever it stands.
+    is_depth_first: Bool
+    // What was written of `-depth`, `-prune` and `-delete`, for they don't all agree.
+    says_depth: Bool
+    has_prune: Bool
+    has_delete: Bool
+    stays: Bool
+    skips_other: Bool
+    least: Int
+    most: Int
+    // Whether something in it writes or runs something.
+    acts: Bool
+    // While it is read: the argument that comes next, how deep in parentheses that
+    // is, and whether a link that it names is followed.
+    at: Int
+    depth: Int
+    follows: Bool
+}
+
+// A directory whose files come next, and the ones it is in before it.
+struct Level: NoCopy {
+    name: SystemText
+    data: FileMetadata
+    entries: Vector<SystemText>
+    next: Int
+}
+
+struct Finder: NoCopy {
+    expression: Expression
+    follows_named: Bool
+    follows_all: Bool
+    now: Timestamp
+    prompter: Prompter
+    to_terminal: Bool
+    // What the part in hand has said: not to go into this one, and to end.
+    prunes: Bool
+    is_over: Bool
+    status: Int
+}
+
+/// `find [-H | -L] [PATH...] [EXPRESSION]`: goes through trees and evaluates an
+/// expression for each file, and writes its name when that is true and has done
+/// nothing by itself.
+///
+/// It has POSIX's primaries, but for the names of users and groups, and of the
+/// rest `-delete`, `-empty`, `-executable`, `-false`, `-inum`, `-lname`,
+/// `-maxdepth`, `-mindepth`, `-mmin` and its like, `-newerXY`, `-not`, `-quit`,
+/// `-readable`, `-samefile`, `-true`, `-writable`, and those of them with an `i`.
+///
+/// `-delete` is refused where it would take more than it seems to: with `-prune`,
+/// unless `-depth` is written too, and with `-L`.
+public func run_find(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var follows_named = false
+    var follows_all = false
+    var first = 0
+    while first < args.len() {
+        if args[first].is("-H") {
+            follows_named = true
+            follows_all = false
+        } else if args[first].is("-L") {
+            follows_named = true
+            follows_all = true
+        } else if args[first].is("-P") {
+            follows_named = false
+            follows_all = false
+        } else {
+            break
+        }
+        first += 1
+    }
+    if first < args.len() && args[first].is("--") { first += 1 }
+    var end = first
+    while end < args.len() && not begins_expression(args[end]) { end += 1 }
+    let expression = try read_expression(&args, end, follows_named) catch {
+        streams.complain(error)
+        return 1
+    }
+    if let problem = expression.danger(follows_all) {
+        streams.complain(problem)
+        return 1
+    }
+    let to_terminal = streams.out.is_terminal()
+    var finder = Finder(expression: move expression, follows_named: follows_named, follows_all: follows_all, now: Timestamp.now(), prompter: Prompter(),
+                        to_terminal: to_terminal, prunes: false, is_over: false, status: 0)
+    if end == first { try finder.search(as_name("."), &var streams) }
+    for i in first..end { if not finder.is_over { try finder.search(args[i], &var streams) } }
+    try finder.run_gathered(&var streams)
+    finder.status
+}
+
+func begins_expression(word: SystemText) -> Bool { word.starts_with("-") || word.is("!") || word.is("(") || word.is(")") }
+
+func read_expression(args: &[SystemText], at: Int, follows: Bool) -> Result<Expression, String> {
+    var expression = Expression(primaries: [], nodes: [], root: 0, is_depth_first: false, says_depth: false, has_prune: false, has_delete: false, stays: false, skips_other: false, least: 0, most: Int.max,
+                                acts: false, at: at, depth: 0, follows: follows)
+    try expression.read(&args)
+    .Ok(value: move expression)
+}
+
+// Reads an expression. `-a` binds tighter than `-o`, and `!` tighter still.
+extension Expression {
+    func read(&var self, args: &[SystemText]) -> Result<Void, String> {
+        if self.at < args.len() {
+            self.root = try self.any_of(&args)
+            if self.at < args.len() { return "{args[self.at].shown()}: not expected here" }
+        } else {
+            self.root = self.add(Node.Leaf(primary: self.keep(plain(Kind.True))))
+        }
+        if self.acts { return }
+        var written = plain(Kind.Print)
+        written.ending = 0x0A
+        let last = self.add(Node.Leaf(primary: self.keep(move written)))
+        self.root = self.add(Node.All(nodes: [self.root, last]))
+        return
+    }
+
+    // Why `-delete` may not run, or `None`. It takes what is in a directory before
+    // the directory, and by then `-prune` keeps nothing out. Through a link that is
+    // followed it would take files that are outside the tree.
+    func danger(&self, follows_all: Bool) -> String? {
+        if not self.has_delete { return None }
+        if follows_all { return "-delete: not with -L, which leads out of the tree" }
+        if self.has_prune && not self.says_depth { return "-delete: it means -depth, with which -prune keeps nothing; write -depth too if that is wanted" }
+        None
+    }
+
+    func add(&var self, node: Node) -> Int {
+        try! self.nodes.push(move node)
+        self.nodes.len() - 1
+    }
+
+    func keep(&var self, primary: Primary) -> Int {
+        try! self.primaries.push(move primary)
+        self.primaries.len() - 1
+    }
+
+    func is_next(&self, args: &[SystemText], word: String, other: String) -> Bool {
+        self.at < args.len() && (args[self.at].is(word) || args[self.at].is(other))
+    }
+
+    func any_of(&var self, args: &[SystemText]) -> Result<Int, String> {
+        var nodes: Vector<Int> = [try self.all_of(&args)]
+        while self.is_next(&args, "-o", "-or") {
+            self.at += 1
+            try! nodes.push(try self.all_of(&args))
+        }
+        if nodes.len() == 1 { return nodes[0] }
+        self.add(Node.Any(nodes: move nodes))
+    }
+
+    func all_of(&var self, args: &[SystemText]) -> Result<Int, String> {
+        var nodes: Vector<Int> = [try self.one(&args)]
+        while self.at < args.len() && not args[self.at].is(")") && not self.is_next(&args, "-o", "-or") {
+            if self.is_next(&args, "-a", "-and") { self.at += 1 }
+            try! nodes.push(try self.one(&args))
+        }
+        if nodes.len() == 1 { return nodes[0] }
+        self.add(Node.All(nodes: move nodes))
+    }
+
+    func one(&var self, args: &[SystemText]) -> Result<Int, String> {
+        if self.at >= args.len() { return "an expression is missing at the end" }
+        let word = args[self.at]
+        self.at += 1
+        if word.is("!") || word.is("-not") || word.is("(") {
+            if self.depth == DEEPEST { return "too many parentheses" }
+            self.depth += 1
+            var node = 0
+            if word.is("(") {
+                node = try self.any_of(&args)
+                if not self.is_next(&args, ")", ")") { return ") is missing" }
+                self.at += 1
+            } else {
+                let inner = try self.one(&args)
+                node = self.add(Node.Not(node: inner))
+            }
+            self.depth -= 1
+            return node
+        }
+        let primary = try self.primary(word.shown(), &args)
+        let place = self.keep(move primary)
+        self.add(Node.Leaf(primary: place))
+    }
+
+    // The argument that a primary needs.
+    func value(&var self, name: String, args: &[SystemText]) -> Result<SystemText, String> {
+        if self.at >= args.len() { return "{name}: a value is missing" }
+        self.at += 1
+        .Ok(value: args[self.at - 1])
+    }
+
+    func primary(&var self, name: String, args: &[SystemText]) -> Result<Primary, String> {
+        var found = plain(Kind.True)
+        match name {
+            case "-true" -> {},
+            case "-false" -> { found.kind = Kind.False },
+            case "-name" -> { found = asks(Kind.Name, try self.value(name, &args), false) },
+            case "-iname" -> { found = asks(Kind.Name, try self.value(name, &args), true) },
+            case "-path" -> { found = asks(Kind.WholePath, try self.value(name, &args), false) },
+            case "-wholename" -> { found = asks(Kind.WholePath, try self.value(name, &args), false) },
+            case "-ipath" -> { found = asks(Kind.WholePath, try self.value(name, &args), true) },
+            case "-iwholename" -> { found = asks(Kind.WholePath, try self.value(name, &args), true) },
+            case "-lname" -> { found = asks(Kind.Link, try self.value(name, &args), false) },
+            case "-ilname" -> { found = asks(Kind.Link, try self.value(name, &args), true) },
+            case "-type" -> {
+                let given = try self.value(name, &args)
+                for i in 0..given.len() {
+                    let is_comma = i % 2 == 1
+                    let byte = given.byte_at(i) as UInt8
+                    if (byte == 0x2C) != is_comma || (not is_comma && "bcdflps".index_of(byte) == None) { return "-type {given.shown()}: must be of b, c, d, f, l, p and s" }
+                }
+                if given.len() % 2 == 0 { return "-type {given.shown()}: must be of b, c, d, f, l, p and s" }
+                found = asks(Kind.Type, given, false)
+            },
+            case "-perm" -> { found = try read_mode(try self.value(name, &args)) },
+            case "-readable" -> { found = permits(FileAccess.Read) },
+            case "-writable" -> { found = permits(FileAccess.Write) },
+            case "-executable" -> { found = permits(FileAccess.Execute) },
+            case "-links" -> { found = try counts(Kind.Links, name, try self.value(name, &args)) },
+            case "-inum" -> { found = try counts(Kind.Inode, name, try self.value(name, &args)) },
+            case "-uid" -> { found = try counts(Kind.User, name, try self.value(name, &args)) },
+            case "-gid" -> { found = try counts(Kind.Group, name, try self.value(name, &args)) },
+            case "-user" -> { found = try owned(Kind.User, name, try self.value(name, &args)) },
+            case "-group" -> { found = try owned(Kind.Group, name, try self.value(name, &args)) },
+            case "-size" -> { found = try read_size(try self.value(name, &args)) },
+            case "-atime" -> { found = try aged(Moment.Accessed, DAY, name, try self.value(name, &args)) },
+            case "-ctime" -> { found = try aged(Moment.Changed, DAY, name, try self.value(name, &args)) },
+            case "-mtime" -> { found = try aged(Moment.Modified, DAY, name, try self.value(name, &args)) },
+            case "-amin" -> { found = try aged(Moment.Accessed, 60, name, try self.value(name, &args)) },
+            case "-cmin" -> { found = try aged(Moment.Changed, 60, name, try self.value(name, &args)) },
+            case "-mmin" -> { found = try aged(Moment.Modified, 60, name, try self.value(name, &args)) },
+            case "-newer" -> { found = try self.newer(name, "mm", &args) },
+            case "-samefile" -> {
+                let given = try self.value(name, &args)
+                found.kind = Kind.Same
+                found.file = try self.look_at(name, given)
+            },
+            case "-empty" -> { found.kind = Kind.Empty },
+            case "-print" -> {
+                self.acts = true
+                found.kind = Kind.Print
+                found.ending = 0x0A
+            },
+            case "-print0" -> {
+                self.acts = true
+                found.kind = Kind.Print
+            },
+            case "-delete" -> {
+                self.acts = true
+                self.is_depth_first = true
+                self.has_delete = true
+                found.kind = Kind.Delete
+            },
+            case "-exec" -> { found = try self.command(name, &args) },
+            case "-ok" -> {
+                found = try self.command(name, &args)
+                found.kind = Kind.Ask
+            },
+            case "-prune" -> {
+                self.has_prune = true
+                found.kind = Kind.Prune
+            },
+            case "-quit" -> { found.kind = Kind.Quit },
+            case "-depth" -> {
+                self.is_depth_first = true
+                self.says_depth = true
+            },
+            case "-xdev" -> { self.stays = true },
+            case "-mount" -> {
+                self.stays = true
+                self.skips_other = true
+            },
+            case "-maxdepth" -> { self.most = try depth_of(name, try self.value(name, &args)) },
+            case "-mindepth" -> { self.least = try depth_of(name, try self.value(name, &args)) },
+            case _ -> {
+                if name.starts_with("-newer") && name.len() == 8 { return try self.newer(name, name.substring(6, 8), &args) }
+                return "{name}: no such primary, or not supported"
+            }
+        }
+        .Ok(value: move found)
+    }
+
+    // What is known of a file that an expression names.
+    func look_at(&self, name: String, file: SystemText) -> Result<FileMetadata, String> {
+        if self.follows && let data = try? File.metadata(Path(file), follow_links: true) { return .Ok(value: data) }
+        let own = try File.metadata(Path(file)) catch { return "{name} {file.shown()}: {reason(error)}" }
+        .Ok(value: own)
+    }
+
+    // `-newerXY`: X says which time of a file counts, and Y which of the other's, or
+    // that a date is given.
+    func newer(&var self, name: String, letters: String, args: &[SystemText]) -> Result<Primary, String> {
+        guard let own = moment_of(letters.byte_at(0) as UInt8) else { return "{name}: no such primary, or not supported" }
+        let given = try self.value(name, &args)
+        var found = plain(Kind.Newer)
+        found.moment = own
+        if letters.byte_at(1) == 0x74 {
+            let zone = try Zone.local()
+            let now = Timestamp.now()
+            guard let told = read_moment(given.shown(), now.seconds as Int, &zone) else { return "{name} {given.shown()}: not a date" }
+            found.time = Timestamp(seconds: told.seconds as Int64, nanoseconds: (told.nanoseconds ?? now.nanoseconds as Int) as Int32)
+            return .Ok(value: move found)
+        }
+        guard let other = moment_of(letters.byte_at(1) as UInt8) else { return "{name}: no such primary, or not supported" }
+        let data = try self.look_at(name, given)
+        found.time = time_of(&data, other)
+        .Ok(value: move found)
+    }
+
+    // The command of `-exec`, up to its `;`, or to a `+` right after a `{}`.
+    func command(&var self, name: String, args: &[SystemText]) -> Result<Primary, String> {
+        self.acts = true
+        var found = plain(Kind.Run)
+        while self.at < args.len() {
+            let word = args[self.at]
+            self.at += 1
+            let is_many = word.is("+") && name == "-exec" && found.command.len() > 1 && found.command[found.command.len() - 1].is("\{}")
+            if word.is(";") || is_many {
+                if found.command.is_empty() { return "{name}: a command is missing" }
+                if is_many {
+                    let _ = found.command.pop()
+                    found.kind = Kind.RunMany
+                }
+                return .Ok(value: move found)
+            }
+            try! found.command.push(word)
+        }
+        "{name}: a ; is missing at its end"
+    }
+}
+
+func plain(kind: Kind) -> Primary {
+    Primary(kind: kind, text: as_name(""), folds: false, relation: Relation.Same, number: 0, unit: 1, moment: Moment.Modified,
+            time: Timestamp(seconds: 0, nanoseconds: 0), file: None, access: FileAccess.Read, how: 0, ending: 0, command: [], gathered: [], size: 0)
+}
+
+func asks(kind: Kind, text: SystemText, folds: Bool) -> Primary {
+    var found = plain(kind)
+    found.text = text
+    found.folds = folds
+    move found
+}
+
+func permits(access: FileAccess) -> Primary {
+    var found = plain(Kind.Permits)
+    found.access = access
+    move found
+}
+
+func moment_of(letter: UInt8) -> Moment? {
+    match letter { case 0x61 -> Moment.Accessed, case 0x63 -> Moment.Changed, case 0x6D -> Moment.Modified, case _ -> None }
+}
+
+func time_of(data: &FileMetadata, moment: Moment) -> Timestamp {
+    match moment { case Modified -> data.modified, case Changed -> data.changed, case Accessed -> data.accessed }
+}
+
+func depth_of(name: String, value: SystemText) -> Result<Int, String> {
+    guard let depth = read_count(value.shown()) else { return "{name} {value.shown()}: not a number" }
+    .Ok(value: depth)
+}
+
+// A number with a `+` for more or a `-` for less before it.
+func counts(kind: Kind, name: String, value: SystemText) -> Result<Primary, String> {
+    let text = value.shown()
+    var found = plain(kind)
+    if text.starts_with("+") { found.relation = Relation.More }
+    if text.starts_with("-") { found.relation = Relation.Less }
+    let digits = match found.relation { case Same -> text, case _ -> text.substring(1, text.len()) }
+    guard let number = read_count(digits) else { return "{name} {text}: not a number" }
+    found.number = number
+    .Ok(value: move found)
+}
+
+func owned(kind: Kind, name: String, value: SystemText) -> Result<Primary, String> {
+    if read_count(value.shown()).is_none() { return "{name} {value.shown()}: only a number is supported" }
+    counts(kind, name, value)
+}
+
+func aged(moment: Moment, unit: Int, name: String, value: SystemText) -> Result<Primary, String> {
+    var found = try counts(match moment { case Accessed -> Kind.Accessed, case Changed -> Kind.Changed, case Modified -> Kind.Modified }, name, value)
+    found.moment = moment
+    found.unit = unit
+    .Ok(value: move found)
+}
+
+// `[+-]N[bcwkMG]`: how many blocks of 512 bytes, or of another size.
+func read_size(value: SystemText) -> Result<Primary, String> {
+    let text = value.shown()
+    var end = text.len()
+    var unit = 512
+    if end > 0 {
+        match text.byte_at(end - 1) as UInt8 {
+            case 0x62 -> { end -= 1 },
+            case 0x63 -> { unit = 1; end -= 1 },
+            case 0x77 -> { unit = 2; end -= 1 },
+            case 0x6B -> { unit = 1 << 10; end -= 1 },
+            case 0x4D -> { unit = 1 << 20; end -= 1 },
+            case 0x47 -> { unit = 1 << 30; end -= 1 },
+            case _ -> {}
+        }
+    }
+    var found = try counts(Kind.Size, "-size", value.substring(0, end))
+    found.unit = unit
+    .Ok(value: move found)
+}
+
+// `[-/]MODE`, where the mode is one that `chmod` takes, made from none at all.
+func read_mode(value: SystemText) -> Result<Primary, String> {
+    var found = plain(Kind.Mode)
+    if value.starts_with("-") || value.starts_with("/") { found.how = value.byte_at(0) as UInt8 }
+    let read = try ModeChange.parse(if found.how != 0 { value.substring(1, value.len()) } else { value }) catch { return "the mask for new files: {reason(error)}" }
+    guard let change = move read else { return "-perm {value.shown()}: not a mode" }
+    found.number = change.apply(0, false)
+    .Ok(value: move found)
+}
+
+// Each file that is in hand, with what is known of it.
+struct Subject: NoCopy {
+    path: SystemText
+    data: FileMetadata
+    // How many directories it is in from the operand on.
+    depth: Int
+}
+
+extension Finder {
+    func fail(&var self, problem: String, streams: &var Streams) {
+        streams.complain(problem)
+        self.status = 1
+    }
+
+    // What is known of a file, or of what it leads to if it leads anywhere.
+    func look_at(&self, path: SystemText, follows: Bool) -> Result<FileMetadata, SystemError> {
+        if follows {
+            match File.metadata(Path(path), follow_links: true) {
+                case Ok(data) -> { return data },
+                // One that leads round to itself is a mistake, and not only nowhere.
+                case Err(error) -> { if is_loop(error) { return error } }
+            }
+        }
+        File.metadata(Path(path))
+    }
+
+    // Goes through the tree that begins with an operand.
+    func search(&var self, start: SystemText, streams: &var Streams) -> Result<Void, OutputError> {
+        let data = try self.look_at(start, self.follows_named) catch {
+            self.fail("{start.shown()}: {reason(error)}", &var streams)
+            return
+        }
+        let disk = data.device
+        // The way back is held in a vector, so that no tree is too deep for the stack.
+        var levels: Vector<Level> = []
+        try self.visit(Subject(path: start, data: data, depth: 0), disk, &var levels, &var streams)
+        while not levels.is_empty() && not self.is_over {
+            let top = levels.len() - 1
+            if levels[top].next == levels[top].entries.len() {
+                let level = levels.pop()!
+                if self.expression.is_depth_first { try self.evaluate(&Subject(path: level.name, data: level.data, depth: top), &var streams) }
+                continue
+            }
+            let name = levels[top].entries[levels[top].next]
+            levels[top].next += 1
+            let path = joined(if levels[top].name.ends_with("/") { levels[top].name } else { joined(levels[top].name, as_name("/")) }, name)
+            let known = try self.look_at(path, self.follows_all) catch {
+                self.fail("{path.shown()}: {reason(error)}", &var streams)
+                continue
+            }
+            if self.expression.skips_other && known.device != disk { continue }
+            try self.visit(Subject(path: path, data: known, depth: top + 1), disk, &var levels, &var streams)
+        }
+        return
+    }
+
+    // Evaluates the expression for a file, and begins with what is in it when it is
+    // a directory. With `-depth` that comes first.
+    func visit(&var self, subject: Subject, disk: UInt64, levels: &var Vector<Level>, streams: &var Streams) -> Result<Void, OutputError> {
+        var is_entered = subject.data.kind == FileKind.Directory && subject.depth < self.expression.most && (not self.expression.stays || subject.data.device == disk)
+        if is_entered && self.follows_all {
+            // Only a followed link leads back to where it is.
+            for i in 0..levels.len() {
+                if levels[i].data.is_same_file(&subject.data) {
+                    self.fail("{subject.path.shown()}: a directory that it is in itself; not searched again", &var streams)
+                    return
+                }
+            }
+        }
+        if not is_entered || not self.expression.is_depth_first {
+            self.prunes = false
+            try self.evaluate(&subject, &var streams)
+            if self.prunes { is_entered = false }
+        }
+        if not is_entered || self.is_over { return }
+        var names: Vector<SystemText> = []
+        match Directory.list(Path(subject.path)) {
+            case Ok(found) -> { for i in 0..found.len() { if let name = found[i].file_name() { try! names.push(name) } } },
+            case Err(error) -> { self.fail("{subject.path.shown()}: {reason(error)}", &var streams) }
+        }
+        names.sort()
+        try! levels.push(Level(name: subject.path, data: subject.data, entries: move names, next: 0))
+        return
+    }
+
+    func evaluate(&var self, subject: &Subject, streams: &var Streams) -> Result<Void, OutputError> {
+        if subject.depth < self.expression.least { return }
+        let _ = try self.holds(self.expression.root, &subject, &var streams)
+        return
+    }
+
+    func holds(&var self, node: Int, subject: &Subject, streams: &var Streams) -> Result<Bool, OutputError> {
+        // What a list has is looked up anew each time, since evaluating may change
+        // what a command has gathered.
+        var i = 0
+        while {
+            let step = self.step(node, i)
+            match step {
+                case Primary(place) -> { return try self.holds_one(place, &subject, &var streams) },
+                case Not(inner) -> { return not (try self.holds(inner, &subject, &var streams)) },
+                case Next(inner, ends_with) -> {
+                    let value = try self.holds(inner, &subject, &var streams)
+                    if value == ends_with || self.is_over { return value }
+                },
+                case Done(value) -> { return value }
+            }
+            i += 1
+        }
+    }
+
+    // What is to be done about a node: the `i`th of a list, whose value ends the
+    // list when it is `ends_with`.
+    func step(&self, node: Int, i: Int) -> Step {
+        match self.expression.nodes[node] {
+            case Leaf(place) -> Step.Primary(place: place),
+            case Not(inner) -> Step.Not(node: inner),
+            case All(nodes) -> if i < nodes.len() { Step.Next(node: nodes[i], ends_with: false) } else { Step.Done(value: true) },
+            case Any(nodes) -> if i < nodes.len() { Step.Next(node: nodes[i], ends_with: true) } else { Step.Done(value: false) }
+        }
+    }
+
+    func holds_one(&var self, place: Int, subject: &Subject, streams: &var Streams) -> Result<Bool, OutputError> {
+        let data = subject.data
+        match self.expression.primaries[place].kind {
+            case True -> true,
+            case False -> false,
+            case Name -> self.is_like(place, base_name(subject.path, as_name(""))),
+            case WholePath -> self.is_like(place, subject.path),
+            case Link -> {
+                if data.kind != FileKind.SymbolicLink { return false }
+                guard let held = try? File.read_symbolic_link(Path(subject.path)) else { return false }
+                guard let text = try? held.to_system_text() else { return false }
+                self.is_like(place, text)
+            },
+            case Type -> self.expression.primaries[place].text.index_of(letter_for(data.kind)).is_some(),
+            case Mode -> {
+                let wanted = self.expression.primaries[place].number
+                match self.expression.primaries[place].how {
+                    case 0x2D -> (data.mode & wanted) == wanted,
+                    case 0x2F -> wanted == 0 || (data.mode & wanted) != 0,
+                    case _ -> data.mode == wanted
+                }
+            },
+            case Permits -> (try? File.permits(Path(subject.path), self.expression.primaries[place].access)) ?? false,
+            case Links -> self.is_so_many(place, data.links),
+            case Inode -> data.inode <= Int.max as UInt64 && self.is_so_many(place, data.inode as Int),
+            case User -> self.is_so_many(place, data.owner),
+            case Group -> self.is_so_many(place, data.group),
+            case Size -> {
+                let unit = self.expression.primaries[place].unit
+                self.is_so_many(place, data.size / unit + (if data.size % unit > 0 { 1 } else { 0 }))
+            },
+            case Accessed -> self.is_so_old(place, data.accessed),
+            case Changed -> self.is_so_old(place, data.changed),
+            case Modified -> self.is_so_old(place, data.modified),
+            case Newer -> time_of(&data, self.expression.primaries[place].moment) > self.expression.primaries[place].time,
+            case Same -> if let file = self.expression.primaries[place].file { file.is_same_file(&data) } else { false },
+            case Empty -> {
+                if data.kind == FileKind.File { return data.size == 0 }
+                if data.kind != FileKind.Directory { return false }
+                match Directory.list(Path(subject.path)) {
+                    case Ok(found) -> found.is_empty(),
+                    case Err(error) -> {
+                        self.fail("{subject.path.shown()}: {reason(error)}", &var streams)
+                        false
+                    }
+                }
+            },
+            case Print -> {
+                try streams.out.write_bytes(if self.to_terminal && self.expression.primaries[place].ending != 0 { quoted(subject.path, Quoting.Marked) } else { subject.path.bytes() })
+                try streams.out.write_byte(self.expression.primaries[place].ending)
+                true
+            },
+            case Delete -> self.delete(&subject, &var streams),
+            case Run -> {
+                let command = self.filled(place, subject.path)
+                return self.succeeds(&command, true, &var streams)
+            },
+            case Ask -> {
+                let command = self.filled(place, subject.path)
+                var line = command[0].shown()
+                for i in 1..command.len() { line = "{line} {command[i].shown()}" }
+                if not self.prompter.agrees("< {line} > ?", &var streams) { return false }
+                // The answers are on standard input, so it has none.
+                return self.succeeds(&command, false, &var streams)
+            },
+            case RunMany -> {
+                let size = subject.path.len() + 1
+                if self.expression.primaries[place].size + size > LONGEST { self.run_many(place, &var streams) }
+                try! self.expression.primaries[place].gathered.push(subject.path)
+                self.expression.primaries[place].size += size
+                true
+            },
+            case Prune -> {
+                self.prunes = true
+                true
+            },
+            case Quit -> {
+                self.is_over = true
+                true
+            }
+        }
+    }
+
+    func is_like(&self, place: Int, text: SystemText) -> Bool {
+        matches(&self.expression.primaries[place].text.bytes()[..], &text.bytes()[..], folds: self.expression.primaries[place].folds)
+    }
+
+    func is_so_many(&self, place: Int, number: Int) -> Bool {
+        let wanted = self.expression.primaries[place].number
+        match self.expression.primaries[place].relation { case More -> number > wanted, case Less -> number < wanted, case Same -> number == wanted }
+    }
+
+    // Whole days or minutes, whatever is left over.
+    func is_so_old(&self, place: Int, time: Timestamp) -> Bool {
+        var age = (self.now.seconds - time.seconds) as Int
+        if self.now.nanoseconds < time.nanoseconds { age -= 1 }
+        let unit = self.expression.primaries[place].unit
+        self.is_so_many(place, if age < 0 { (age + 1) / unit - 1 } else { age / unit })
+    }
+
+    func delete(&var self, subject: &Subject, streams: &var Streams) -> Bool {
+        // Where it began can't go, and what was in it has.
+        if subject.path.is(".") { return true }
+        // A link that was followed goes itself.
+        let is_link = if let own = try? File.metadata(Path(subject.path)) { own.kind == FileKind.SymbolicLink } else { false }
+        let path = Path(subject.path)
+        try (if subject.data.kind == FileKind.Directory && not is_link { Directory.remove(path) } else { File.remove(path) }) catch {
+            self.fail("{subject.path.shown()}: {reason(error)}", &var streams)
+            return false
+        }
+        true
+    }
+
+    // A command with a name for every `{}` in it.
+    func filled(&self, place: Int, path: SystemText) -> Vector<SystemText> {
+        var command: Vector<SystemText> = []
+        for part in self.expression.primaries[place].command.iter() { try! command.push(with_each(part, as_name("\{}"), path)) }
+        move command
+    }
+
+    // Runs a command to its end. Whatever was written before comes first.
+    func succeeds(&var self, command: &Vector<SystemText>, lends_input: Bool, streams: &var Streams) -> Bool {
+        let _ = streams.out.flush()
+        let started = launch(&command, lends_input)
+        match move started {
+            case Ok(child) -> {
+                let running = move child
+                let ended = try running.wait() catch {
+                    self.fail("{command[0].shown()}: {reason(error)}", &var streams)
+                    return false
+                }
+                match ended { case Exited(code) -> code == 0, case _ -> false }
+            },
+            case Err(error) -> {
+                self.fail("{command[0].shown()}: {reason(error)}", &var streams)
+                false
+            }
+        }
+    }
+
+    func run_many(&var self, place: Int, streams: &var Streams) {
+        var command: Vector<SystemText> = []
+        for part in self.expression.primaries[place].command.iter() { try! command.push(part) }
+        for name in self.expression.primaries[place].gathered.iter() { try! command.push(name) }
+        self.expression.primaries[place].gathered.clear()
+        self.expression.primaries[place].size = 0
+        if not self.succeeds(&command, true, &var streams) { self.status = 1 }
+    }
+
+    // Runs what `+` has gathered and not run yet.
+    func run_gathered(&var self, streams: &var Streams) -> Result<Void, OutputError> {
+        try streams.out.flush()
+        for place in 0..self.expression.primaries.len() {
+            if not self.expression.primaries[place].gathered.is_empty() { self.run_many(place, &var streams) }
+        }
+        return
+    }
+}
+
+enum Step {
+    case Primary(place: Int),
+    case Not(node: Int),
+    case Next(node: Int, ends_with: Bool),
+    case Done(value: Bool)
+}
+
+func letter_for(kind: FileKind) -> UInt8 {
+    match kind {
+        case BlockDevice -> 0x62, case CharacterDevice -> 0x63, case Directory -> 0x64, case File -> 0x66,
+        case SymbolicLink -> 0x6C, case Pipe -> 0x70, case Socket -> 0x73, case _ -> 0
+    }
+}

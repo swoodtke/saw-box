@@ -116,6 +116,9 @@ func links() {
     run(["-h", "-t", "197001010003", "link"])
     has("b", (120, 0), (120, 0))
     assert(known("link").modified.seconds == 180, "touch -h: not the link itself")
+    // `-r` takes what a link leads to, and not its own time.
+    run(["-r", "link", "made"])
+    has("made", (120, 0), (120, 0))
     // What a link leads to is made.
     run(["far"])
     assert(is_there("new"), "touch made nothing at the end of a link")

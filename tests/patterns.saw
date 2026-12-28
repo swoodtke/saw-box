@@ -1,0 +1,82 @@
+//! The patterns of the shell.
+
+import sawbox.patterns.{matches}
+import std.data.{Data}
+
+func holds(pattern: String, texts: Vector<String>, others: Vector<String>, folds: Bool = false) {
+    for text in texts.iter() { assert(matches(&pattern.as_bytes(), &text.as_bytes(), folds: folds), "<{pattern}> does not match <{text}>") }
+    for text in others.iter() { assert(not matches(&pattern.as_bytes(), &text.as_bytes(), folds: folds), "<{pattern}> matches <{text}>") }
+}
+
+func main() {
+    holds("abc", ["abc"], ["", "ab", "abcd", "Abc", "xabc"])
+    holds("", [""], ["a"])
+    holds("*", ["", "a", "a/b", ".a", "a\nb"], [])
+    holds("?", ["a", "é", "世", "/"], ["", "ab"])
+    holds("a*", ["a", "ab", "a*"], ["", "ba"])
+    holds("*.c", [".c", "a.c", "a.c.c", "*.c"], ["a.c.", "a.h", "c"])
+    holds("a*b*c", ["abc", "aXbYc", "abbcc", "abcbc"], ["ab", "acb", "abcd"])
+    holds("*ab?", ["abc", "ababc", "aabé"], ["ab", "abcd"])
+    holds("**a**", ["a", "bab"], ["", "b"])
+    // One that is tried again and again is done all the same.
+    let long = try! "a".repeat(count: 5000)
+    holds("*a*a*a*a*a*a*a*a*b", ["{long}b"], [long])
+
+    holds("[abc]", ["a", "b", "c"], ["", "d", "ab", "[abc]"])
+    holds("[!abc]", ["d", "é", "!"], ["a", "", "de"])
+    holds("[^a]", ["b", "^"], ["a"])
+    holds("[a^!]", ["^", "!", "a"], ["b"])
+    holds("[a-c]x", ["ax", "bx", "cx"], ["dx", "-x", "Bx"])
+    holds("[a-]", ["a", "-"], ["b"])
+    holds("[-a]", ["a", "-"], ["b"])
+    holds("[]a]", ["]", "a"], ["[", "b"])
+    holds("[!]a]", ["b"], ["]", "a"])
+    holds("[à-ü]", ["é", "ö"], ["e", "a"])
+    holds("[c-a]", [], ["a", "b", "c"])
+    // One without an end stands for itself.
+    holds("[", ["["], ["a"])
+    holds("[ab", ["[ab"], ["a"])
+    holds("a[", ["a["], ["a"])
+    holds("[!", ["[!"], ["a"])
+    holds("[]", ["[]"], ["]", "["])
+
+    holds("[[:digit:]x]", ["0", "9", "x"], ["a", ":", "["])
+    holds("[![:space:]]", ["a"], [" ", "\t", "\n"])
+    holds("[[:upper:]]", ["A", "Z"], ["a", "É", "1"])
+    holds("[[:lower:]]", ["a", "z"], ["A", "é"])
+    holds("[[:alpha:]]", ["a", "Z"], ["1", "_"])
+    holds("[[:alnum:]]", ["a", "Z", "5"], ["_", " "])
+    holds("[[:punct:]]", ["_", "!", "~"], ["a", " ", "1"])
+    holds("[[:blank:]]", [" ", "\t"], ["\n", "a"])
+    holds("[[:cntrl:]]", ["\n", "\u{7F}"], [" ", "a"])
+    holds("[[:graph:]]", ["a", "!"], [" ", "\n"])
+    holds("[[:print:]]", ["a", " "], ["\n", "é"])
+    holds("[[:xdigit:]]", ["a", "F", "9"], ["g", "G"])
+    holds("[[:nothing:]]", [], ["n", ":"])
+    holds("[[=a=]b]", ["a", "b"], ["=", "c"])
+    holds("[[.-.]]", ["-"], ["."])
+    holds("[[.a.]-c]", ["a", "b", "c"], ["-", "d"])
+    // Without its end the first `[` stands for itself, and what follows it is a list.
+    holds("[[:digit:]", ["[d", "[:"], ["1", "[1", "["])
+
+    holds("\\*", ["*"], ["a", "\\*"])
+    holds("a\\?b", ["a?b"], ["axb"])
+    holds("\\a", ["a"], ["\\a"])
+    holds("[\\]]", ["]"], ["\\"])
+    holds("[a\\-c]", ["a", "-", "c"], ["b", "\\"])
+    holds("\\", ["\\"], [""])
+    holds("\\[a]", ["[a]"], ["a"])
+
+    holds("aB*", ["ab", "AB", "Abc"], ["b"], folds: true)
+    holds("[a-c]", ["A", "b"], ["d"], folds: true)
+    holds("[A-C]", ["a", "B"], ["D"], folds: true)
+    holds("[[:upper:]]", ["a", "A"], ["1"], folds: true)
+    holds("é", ["é"], ["É"], folds: true)
+
+    // A byte that is no character's is one of its own.
+    var stray = Data()
+    try! stray.push(0xFF)
+    try! stray.push(0x61)
+    assert(matches(&"?a".as_bytes(), &stray[..]) && matches(&"*a".as_bytes(), &stray[..]), "a stray byte is not one character")
+    assert(matches(&stray[..], &stray[..]), "a stray byte is not itself")
+}
