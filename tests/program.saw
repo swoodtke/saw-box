@@ -6,6 +6,8 @@
 
 import sawbox.commands.table.{command_names}
 import std.duration.{Timed}
+import std.file.{File}
+import std.path.{Path}
 import std.process.{Command, CommandOutput, ExitStatus}
 import std.signal.{Signal}
 
@@ -306,8 +308,11 @@ func asking() {
 
 // `/dev` is a file system of its own, and takes no file.
 func moving_away() {
-    check("cd $b; echo 1 >f1; ./mv f1 /dev/sawbox-none 2>&1; echo $?; cat f1",
-          "mv: f1 to /dev/sawbox-none: to another file system: not supported\n1\n1\n")
+    check("cd $b; echo 1 >f1; ./mv f1 /dev/sawbox-none 2>&1 | tail -n 1; cat f1", "mv: f1 to /dev/sawbox-none: not moved\n1\n")
+    // Linux has one in memory for everybody. Elsewhere `tests/mv.saw` has to do.
+    let tree = "mkdir -p t/d; echo 1 >t/a; ln t/a t/b; ln -s ../a t/d/l; chmod 604 t/a; touch -t 200001020304 t/a; chmod 711 t/d"
+    check("s=/dev/shm; [ -d $s ] && [ -w $s ] || exit 0; w=$(mktemp -d $s/sawbox.XXXXXX) || exit 1; cd $b; {tree}; echo old >$w/f1; ./mv -v f1 t $w 2>&1 | sed s,$w,W,; cat $w/f1; ls -d f1 t 2>/dev/null; cd $w/t; [ a -ef b ] && readlink d/l; ls -l a | grep -c 2000; ls -ld a d | cut -c1-10; ls -A $w | wc -l; rm -r $w",
+          if File.exists(Path("/dev/shm")) { "renamed 'f1' -> 'W/f1'\nrenamed 't' -> 'W/t'\n1\n../a\n1\n-rw----r--\ndrwx--x--x\n2\n" } else { "" })
 }
 
 func empty_names() {

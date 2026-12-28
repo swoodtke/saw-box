@@ -1,14 +1,17 @@
 //! `mv`.
 
 import std.directory.{Directory}
-import std.file.{File, FileKind}
+import std.file.{File, FileKind, FileMetadata}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemErrorKind}
+import cp.{copy_whole}
 import input.{reason}
+import ln.{passing_name}
 import names.{as_name, joined}
 import options.{OptionReader}
 import paths.{base_name}
 import prompts.{Prompter}
+import rm.{refusal, remove_own, remove_whole, without_slashes}
 import showing.{tame}
 import streams.{OutputError, Streams}
 
@@ -74,9 +77,15 @@ public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
             if spares || not prompter.agrees("replace '{place.shown()}'?", &var streams) { continue }
         }
         try File.rename(Path(source), Path(place)) catch {
-            let problem = if error.kind() == SystemErrorKind.DifferentFileSystem {
-                "to another file system: not supported"
-            } else if error.kind() == SystemErrorKind.InvalidArgument {
+            if error.kind() == SystemErrorKind.DifferentFileSystem {
+                if try move_by_copy(source, place, &var streams) {
+                    if tells { try streams.out.write("renamed '{tame(source.shown())}' -> '{tame(place.shown())}'\n") }
+                } else {
+                    status = 1
+                }
+                continue
+            }
+            let problem = if error.kind() == SystemErrorKind.InvalidArgument {
                 "it can't be moved into itself"
             } else {
                 reason(error)
@@ -88,6 +97,65 @@ public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
         if tells { try streams.out.write("renamed '{tame(source.shown())}' -> '{tame(place.shown())}'\n") }
     }
     status
+}
+
+/// Moves a file or a tree to another file system: copies it beside where it is to
+/// be, gives the copy its name, and removes the source. Until the copy is whole and
+/// has its name nothing is lost of either.
+///
+/// A copy has all that `cp -a` keeps, and no more: what else a system hangs on a
+/// file, such as extended attributes, goes with the source.
+public func move_by_copy(named: SystemText, place: SystemText, streams: &var Streams) -> Result<Bool, OutputError> {
+    // It will be removed, so what `rm` refuses is refused before anything is done.
+    if let problem = refusal(named) {
+        streams.complain("{named.shown()}: {problem}")
+        return false
+    }
+    // Without a slash at its end a link is itself, and what it leads to is safe.
+    let source = without_slashes(named)
+    let goal = Path(without_slashes(place))
+    let data = try File.metadata(Path(source)) catch {
+        streams.complain("{source.shown()}: {reason(error)}")
+        return false
+    }
+    if let problem = obstacle(&data, goal) {
+        streams.complain("{source.shown()} to {place.shown()}: {problem}")
+        return false
+    }
+    let passing = Path(passing_name(without_slashes(place), ".mv", 0))
+    if not (try copy_whole(Path(source), passing, &var streams)) {
+        streams.complain("{source.shown()} to {place.shown()}: not moved")
+        if (try? File.metadata(passing)).is_some() { let _ = try remove_own(passing, &var streams) }
+        return false
+    }
+    try File.rename(passing, goal) catch {
+        streams.complain("{source.shown()} to {place.shown()}: {reason(error)}")
+        let _ = try remove_own(passing, &var streams)
+        return false
+    }
+    // Whatever the name of the source leads to by now, only what was copied may go.
+    guard let now = try? File.metadata(Path(source)) else { return true }
+    if not now.is_same_file(&data) {
+        streams.complain("{source.shown()}: another file now, and not removed")
+        return false
+    }
+    remove_whole(Path(source), &var streams)
+}
+
+// Why a file can't take the place of what is there, as far as that is known before
+// it is copied, or `None`.
+//
+// One file system may be seen in two places, and a move between them is refused as
+// one to another file system is. What is there may then be the source itself, and
+// would be removed as that once it is replaced.
+func obstacle(source: &FileMetadata, goal: Path) -> String? {
+    guard let there = try? File.metadata(goal) else { return None }
+    if there.is_same_file(&source) { return "they are the same file" }
+    let is_directory = source.kind == FileKind.Directory
+    if there.kind != FileKind.Directory { return if is_directory { "Not a directory" } else { None } }
+    if not is_directory { return "Is a directory" }
+    guard let names = try? Directory.list(goal) else { return None }
+    if names.is_empty() { None } else { "Directory not empty" }
 }
 
 func mv_usage(streams: &var Streams) -> Int {

@@ -1,6 +1,8 @@
 //! `mv`.
 
+import sawbox.commands.mv.{move_by_copy}
 import sawbox.commands.table.{run_command}
+import sawbox.names.{as_name}
 import sawbox.streams.{Streams}
 import std.data.{Data}
 import std.directory.{Directory}
@@ -47,6 +49,7 @@ func main() {
     into_directories()
     what_is_there()
     mistakes()
+    elsewhere()
 }
 
 func names() {
@@ -103,4 +106,65 @@ func mistakes() {
     check("echo 1 >a", "-x a b", left: "./a=1", complaint: "mv: unknown option -x\n{usage}", status: 1)
     check("echo 1 >a", "a a b", left: "./a=1", complaint: "mv: b: Not a directory\n", status: 1)
     check("echo 1 >a", "x b", left: "./a=1", complaint: "mv: x: No such file or directory\n", status: 1)
+}
+
+// A complaint with `PASSING` for the name that a copy has meanwhile, which is by the
+// clock.
+func without_clock(text: String) -> String {
+    var told = StringBuilder()
+    var at = 0
+    while at < text.len() {
+        if at + 3 <= text.len() && text.substring(at, at + 3) == ".mv" {
+            try! told.append("PASSING")
+            at += 3
+            while at < text.len() && (text.byte_at(at) == 0x2D || (text.byte_at(at) >= 0x30 && text.byte_at(at) <= 0x39)) { at += 1 }
+            continue
+        }
+        try! told.append(text.byte_at(at))
+        at += 1
+    }
+    told.build()
+}
+
+// What a move to another file system does, to a place on this one.
+func moves(prepare: String, source: String, place: String, left: String, complaint: String = "", want: Bool = true) {
+    let _ = shell("chmod -R u+rwx ../test-mv; rm -rf ../test-mv/* && {prepare}")
+    var streams = Streams.memory("mv")
+    let got = try! move_by_copy(as_name(source), as_name(place), &var streams)
+    let told = without_clock(streams.err.text()).trim()
+    assert(told == complaint.trim(), "{source} to {place}: complained <{told}>, not <{complaint}>")
+    assert(got == want, "{source} to {place}: said {got}")
+    let found = shell("find . | sort | while read -r f; do if [ -L $f ]; then echo $f@; elif [ -f $f ]; then echo $f=$(cat $f 2>/dev/null); else echo $f; fi; done | tr '\\n' ' '").trim()
+    assert(found == ". {left}", "{source} to {place}: left <{found}>, not <. {left}>")
+}
+
+func elsewhere() {
+    moves("echo 1 >a", "a", "b", left: "./b=1")
+    moves("echo 1 >a; echo 2 >b; chmod 400 b", "a", "b", left: "./b=1")
+    moves("mkdir -p a/d; echo 1 >a/x; echo 2 >a/d/y; ln -s x a/l", "a/", "b/", left: "./b ./b/d ./b/d/y=2 ./b/l@ ./b/x=1")
+    moves("mkdir a b; echo 1 >a/x", "a", "b", left: "./b ./b/x=1")
+    // What can't be replaced stays, and so does the source.
+    moves("mkdir a b; echo 1 >a/x; echo 2 >b/y", "a", "b", left: "./a ./a/x=1 ./b ./b/y=2", complaint: "mv: a to b: Directory not empty", want: false)
+    moves("echo 1 >a; mkdir b", "a", "b", left: "./a=1 ./b", complaint: "mv: a to b: Is a directory", want: false)
+    moves("mkdir a; echo 2 >b", "a", "b", left: "./a ./b=2", complaint: "mv: a to b: Not a directory", want: false)
+    // One file under two spellings of its name, and under two names: it may not
+    // vanish as its own source.
+    moves("echo 1 >a", "a", "./a", left: "./a=1", complaint: "mv: a to ./a: they are the same file", want: false)
+    moves("mkdir -p a/d; echo 1 >a/x", "a", "a/d/../../a/", left: "./a ./a/d ./a/x=1", complaint: "mv: a to a/d/../../a/: they are the same file", want: false)
+    moves("echo 1 >a; ln a b", "a", "b", left: "./a=1 ./b=1", complaint: "mv: a to b: they are the same file", want: false)
+    moves("mkdir -p a/d; echo 1 >a/x", "a", "a/d/new", left: "./a ./a/d ./a/x=1", complaint: "mv: a/d/PASSING: a directory can't be copied into itself\nmv: a to a/d/new: not moved", want: false)
+    // A copy that comes to nothing goes, though its directories are shut.
+    moves("mkdir -p a/d/e; echo 1 >a/d/e/x; echo 2 >a/d/e/y; chmod 0 a/d/e/y; chmod 555 a/d/e a/d", "a", "b", left: "./a ./a/d ./a/d/e ./a/d/e/x=1 ./a/d/e/y=",
+          complaint: "mv: a/d/e/y: Permission denied\nmv: a to b: not moved", want: false)
+    moves("mkdir a; ln -s a b", "a", "b", left: "./a ./b@", complaint: "mv: a to b: Not a directory", want: false)
+    moves("echo 1 >a; echo 2 >c; ln -s c b", "a", "b", left: "./b=1 ./c=2")
+    // Nothing is lost when only some of it can be copied.
+    moves("mkdir -p a/d; echo 1 >a/x; echo 2 >a/y; chmod 0 a/x; mkdir b", "a", "b", left: "./a ./a/d ./a/x= ./a/y=2 ./b",
+          complaint: "mv: a/x: Permission denied\nmv: a to b: not moved", want: false)
+    moves("echo 1 >a", "a", "no/b", left: "./a=1", complaint: "mv: a to no/PASSING: No such file or directory\nmv: a to no/b: not moved", want: false)
+    // A link goes itself, whatever stands behind its name.
+    moves("mkdir d; echo 1 >d/x; ln -s d l", "l/", "b", left: "./b@ ./d ./d/x=1")
+    // What may never be removed is not even copied.
+    moves("mkdir a; echo 1 >a/x", "a/.", "b", left: "./a ./a/x=1", complaint: "mv: a/.: refusing to remove `.` or `..`", want: false)
+    moves("mkdir a; echo 1 >a/x", "a/..", "a/b", left: "./a ./a/x=1", complaint: "mv: a/..: refusing to remove `.` or `..`", want: false)
 }

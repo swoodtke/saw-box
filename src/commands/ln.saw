@@ -150,11 +150,9 @@ func make(source: SystemText, place: Path, request: &Request) -> Result<Void, Sy
 // no two of them share for long, and it is only taken away where it is surely the
 // one that was made here.
 func replace(source: SystemText, place: SystemText, request: &Request) -> Result<Void, SystemError> {
-    let directory = dir_name(place)
     var tries = 0
     while {
-        let now = Timestamp.now()
-        let passing = Path(within(directory, as_name(".ln{now.seconds}-{now.nanoseconds}-{tries}")))
+        let passing = Path(passing_name(place, ".ln", tries))
         tries += 1
         try make(source, passing, &request) catch {
             if error.kind() == SystemErrorKind.AlreadyExists && tries < TRIES { continue }
@@ -168,6 +166,13 @@ func replace(source: SystemText, place: SystemText, request: &Request) -> Result
         if not request.is_symbolic && are_one(passing, Path(place)) { let _ = File.remove(passing) }
         return
     }
+}
+
+/// A name beside `place` for what is to take its place. It is by the clock, so no
+/// two that are made at once share one for long.
+public func passing_name(place: SystemText, front: String, tries: Int) -> SystemText {
+    let now = Timestamp.now()
+    within(dir_name(place), as_name("{front}{now.seconds}-{now.nanoseconds}-{tries}"))
 }
 
 /// Puts a link that holds `held` in the place of what is there, which is only gone

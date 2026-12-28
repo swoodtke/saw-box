@@ -155,9 +155,24 @@ public func run_cp(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
     }
     var copier = Copier(request: request, prompter: Prompter(), levels: [], is_target: not into, goal: None, copied: Map(), status: 0)
     for i in first..(if given.is_some() { args.len() } else { args.len() - 1 }) {
-        try copier.copy_named(args[i], if into { place_in(target, args[i]) } else { target }, &var streams)
+        try copier.copy_all(Path(args[i]), Path(if into { place_in(target, args[i]) } else { target }), &var streams)
     }
     copier.status
+}
+
+/// Copies a file or a tree with all that `-a` keeps, under whichever name the
+/// command in `streams` complains. Returns whether all of it was copied.
+public func copy_whole(source: Path, place: Path, streams: &var Streams) -> Result<Bool, OutputError> {
+    var request = Request(is_deep: true, follows_named: false, follows_all: false, replaces_links: true, forces: false, asks: false, spares: false,
+                          is_update: false, tells: false, keeps_mode: false, keeps_owner: false, keeps_times: false, keeps_links: false, mask: 0)
+    request.keep_all()
+    request.mask = try Process.creation_mask() catch {
+        streams.complain("the mask for new files: {reason(error)}")
+        return false
+    }
+    var copier = Copier(request: request, prompter: Prompter(), levels: [], is_target: true, goal: None, copied: Map(), status: 0)
+    try copier.copy_all(source, place, &var streams)
+    copier.status == 0
 }
 
 func cp_usage(streams: &var Streams) -> Int {
@@ -211,9 +226,9 @@ extension Copier {
     }
 
     // Copies what an operand names, with all that is in it.
-    func copy_named(&var self, source: SystemText, place: SystemText, streams: &var Streams) -> Result<Void, OutputError> {
+    func copy_all(&var self, source: Path, place: Path, streams: &var Streams) -> Result<Void, OutputError> {
         self.goal = None
-        try self.copy_one(Path(source), Path(place), true, &var streams)
+        try self.copy_one(source, place, true, &var streams)
         // The way back is held in a vector, so that no tree is too deep for the stack.
         while not self.levels.is_empty() {
             let top = self.levels.len() - 1

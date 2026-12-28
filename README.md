@@ -35,11 +35,13 @@ Each of these waits for something in Saw's standard library:
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.
 - `ls -l` shows the numbers of a file's owner and group, since nothing gives their
   names. A terminal's width is what `COLUMNS` says, or else 80.
-- `cp -R` copies no pipe and no device, since `std` can't make one.
+- `cp -R` copies no pipe and no device, nor does `mv` take one to another file
+  system, since `std` can't make one.
+- `cp -a` and `cp -p` leave out extended attributes and access lists, such as a
+  Finder tag or a capability, and `mv` to another file system loses them.
 - `date` can't set the clock, and takes no format that is not UTF-8 text.
 - `rm` and `mv` don't ask before they remove or replace a file that is
-  write-protected, as they should at a terminal: neither can be told. `mv` can't
-  go from one file system to another.
+  write-protected, as they should at a terminal.
 - `rm -r` and `chmod -R` in a directory where others may write are not safe from
   them: a directory can't be held while its files are changed, so a link put in
   the place of one at the right moment is followed. Nor can `rm -r` remove a tree

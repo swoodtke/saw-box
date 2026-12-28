@@ -22,6 +22,8 @@ struct Request {
     force: Bool
     asks: Bool
     tells: Bool
+    // Whether directories get all their owner's rights before they are emptied.
+    opens: Bool
 }
 
 // A directory that is being emptied, and the ones it is in before it.
@@ -40,7 +42,7 @@ struct Level: NoCopy {
 ///
 /// `.`, `..` and the root are refused.
 public func run_rm(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
-    var request = Request(trees: false, empty: false, force: false, asks: false, tells: false)
+    var request = Request(trees: false, empty: false, force: false, asks: false, tells: false, opens: false)
     var reader = OptionReader("dfiRrv", names: "dir=d force=f interactive=i recursive=r verbose=v")
     while {
         let found = try reader.next(&args) catch {
@@ -98,7 +100,8 @@ public func refusal(path: SystemText) -> String? {
     None
 }
 
-func without_slashes(path: SystemText) -> SystemText {
+/// `path` without the slashes at its end. With one the system follows a link.
+public func without_slashes(path: SystemText) -> SystemText {
     var end = path.len()
     while end > 0 && path.byte_at(end - 1) == 0x2F { end -= 1 }
     path.substring(0, end)
@@ -132,6 +135,26 @@ func remove(operand: SystemText, request: &Request, prompter: &var Prompter, str
     }
     if not request.trees { return remove_entry(Path(path), true, &request, &var prompter, &var streams, &var kept) }
     remove_tree(Path(path), &request, &var prompter, &var streams)
+}
+
+/// Removes a file or a whole tree without a question. Returns whether all of it
+/// went, and complains of what didn't.
+public func remove_whole(path: Path, streams: &var Streams) -> Result<Bool, OutputError> { remove_all(path, false, &var streams) }
+
+/// The same with a tree that was made here, whose directories may be shut like the
+/// ones they are copies of: each is opened first.
+public func remove_own(path: Path, streams: &var Streams) -> Result<Bool, OutputError> { remove_all(path, true, &var streams) }
+
+func remove_all(path: Path, opens: Bool, streams: &var Streams) -> Result<Bool, OutputError> {
+    let request = Request(trees: true, empty: false, force: true, asks: false, tells: false, opens: opens)
+    var prompter = Prompter()
+    let kind = try kind_of(path) catch {
+        streams.complain("{path.shown()}: {reason(error)}")
+        return false
+    }
+    var kept = false
+    if kind != FileKind.Directory { return remove_entry(path, false, &request, &var prompter, &var streams, &var kept) }
+    remove_tree(path, &request, &var prompter, &var streams)
 }
 
 func kind_of(path: Path) -> Result<FileKind, SystemError> { (try File.metadata(path)).kind }
@@ -181,6 +204,7 @@ func remove_tree(root: Path, request: &Request, prompter: &var Prompter, streams
 // Begins with what is in a directory. False when it is to stay as it is.
 func enter(path: Path, request: &Request, levels: &var Vector<Level>, prompter: &var Prompter,
            streams: &var Streams) -> Bool {
+    if request.opens { let _ = File.set_mode(path, 0o700) }
     var entries: Vector<Path> = []
     var problem: String? = None
     match Directory.list(path) {
