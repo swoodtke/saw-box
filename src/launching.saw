@@ -18,7 +18,7 @@ public func launch(command: &Vector<SystemText>, lends_input: Bool) -> Result<Ch
             if name.index_of("/").is_some() { return spawn(as_name("/bin/sh"), name, &command, lends_input) }
             // The shell needs the path of it, which is the first on `PATH` that the
             // system says the same of: it could start none before that.
-            let path = (try? Env.get("PATH")) ?? ""
+            guard let path = try? Env.get("PATH") else { return error }
             let places = try! path.split(":")
             for place in places.iter() {
                 let candidate = joined(as_name(if place.is_empty() { "./" } else { "{place}/" }), name)

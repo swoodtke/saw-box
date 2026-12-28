@@ -1,0 +1,81 @@
+//! `which`.
+
+import std.env.{Env}
+import std.file.{File, FileAccess, FileKind}
+import std.path.{Path, SystemText}
+import std.systemerror.{SystemErrorKind}
+import input.{reason}
+import names.{as_name, joined}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+/// `which [-as] NAME...`: writes the path of the program that each name starts, by
+/// what `PATH` says, and with `-a` of all that come after it too. `-s` writes
+/// nothing, and only the status says whether all are there.
+public func run_which(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var shows_all = false
+    var is_silent = false
+    var reader = OptionReader("as", names: "all=a silent=s")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return which_usage(&var streams)
+        }
+        guard let option = found else { break }
+        if option.letter == 0x61 { shows_all = true } else { is_silent = true }
+    }
+    let first = reader.operands()
+    if first == args.len() { return which_usage(&var streams) }
+    // Without a `PATH` nothing is found by its name alone. One that is empty is
+    // something else, and has one part, which is empty.
+    var places: Vector<String> = []
+    var problem: String? = None
+    match Env.get("PATH") {
+        case Ok(path) -> { places = try! path.split(":") },
+        case Err(error) -> { if error.kind() != SystemErrorKind.NotFound { problem = reason(error) } }
+    }
+    var status = 0
+    for i in first..args.len() {
+        let name = args[i]
+        var is_found = false
+        // A path is itself, wherever `PATH` leads.
+        if name.index_of(0x2F).is_some() {
+            if is_program(name) {
+                is_found = true
+                if not is_silent { try write_line(name, &var streams) }
+            }
+        } else {
+            // Once is enough for all the names.
+            if let what = problem {
+                streams.complain("PATH: {what}")
+                problem = None
+            }
+            for place in places.iter() {
+                // An empty part is the current directory.
+                let candidate = joined(as_name(if place.is_empty() { "./" } else if place.ends_with("/") { place } else { "{place}/" }), name)
+                if not is_program(candidate) { continue }
+                is_found = true
+                if not is_silent { try write_line(candidate, &var streams) }
+                if not shows_all { break }
+            }
+        }
+        if not is_found { status = 1 }
+    }
+    status
+}
+
+func which_usage(streams: &var Streams) -> Int {
+    streams.show_usage("which [-as] NAME...")
+    1
+}
+
+func write_line(path: SystemText, streams: &var Streams) -> Result<Void, OutputError> {
+    try streams.out.write(path)
+    streams.out.write("\n")
+}
+
+// Whether a path leads to a file that may be run.
+func is_program(path: SystemText) -> Bool {
+    guard let data = try? File.metadata(Path(path), follow_links: true) else { return false }
+    data.kind == FileKind.File && ((try? File.permits(Path(path), FileAccess.Execute)) ?? false)
+}

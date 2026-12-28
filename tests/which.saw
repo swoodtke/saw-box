@@ -1,0 +1,57 @@
+//! `which`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.path.{Path}
+import std.process.{Command}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+func check(args: Vector<String>, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("which")
+    let got = run_command(&args[..], &var streams)
+    let line = "which {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func main() {
+    shell("rm -rf .build/test-which && mkdir -p .build/test-which/a/dir .build/test-which/b .build/test-which/c && cd .build/test-which && touch a/one b/one b/two c/one a/plain b/plain here && chmod 755 a/one b/one b/two c/one b/plain here && chmod 644 a/plain && ln -s ../b/two a/link && ln -s none a/gone")
+    try! Directory.set_current(Path(".build/test-which"))
+    try! Env.set("PATH", "a:none:b:c/")
+    check(["one"], "a/one\n")
+    check(["two", "one"], "b/two\na/one\n")
+    check(["-a", "one"], "a/one\nb/one\nc/one\n")
+    // A file that may not be run is none, nor is a directory or a link to nothing.
+    check(["plain"], "b/plain\n")
+    check(["dir", "gone", "two"], "b/two\n", status: 1)
+    check(["link"], "a/link\n")
+    check(["none", "one"], "a/one\n", status: 1)
+    check([""], "", status: 1)
+    // A path is itself.
+    check(["b/two", "./here"], "b/two\n./here\n")
+    check(["a/plain"], "", status: 1)
+    check(["-a", "b/one"], "b/one\n")
+    // An empty part of `PATH` is the current directory, and nothing else is.
+    check(["here"], "", status: 1)
+    try! Env.set("PATH", "a::b")
+    check(["here"], "./here\n")
+    check(["-s", "one", "two", "b/two"], "")
+    check(["-as", "one", "none"], "", status: 1)
+    // An empty `PATH` is the current directory, and none is nowhere.
+    try! Env.set("PATH", "")
+    check(["here", "one"], "./here\n", status: 1)
+    try! Env.unset("PATH")
+    check(["one"], "", status: 1)
+    check(["here", "./here"], "./here\n", status: 1)
+    check([], "", complaint: "usage: which [-as] NAME...\n", status: 1)
+    check(["-x"], "", complaint: "which: unknown option -x\nusage: which [-as] NAME...\n", status: 1)
+}

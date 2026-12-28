@@ -46,6 +46,7 @@ func main() {
     terminals()
     moving_away()
     empty_names()
+    odd_path()
     following()
     let _ = shell("rm -r $b")
 }
@@ -324,6 +325,14 @@ func empty_names() {
 
 // `tee` with an interrupt between two lines. It has shown the first, so that it
 // is reading when the interrupt comes.
+// A `PATH` that is no text finds nothing, and no script but the one it leads to is
+// started for a name.
+func odd_path() {
+    let set = "mkdir -p $b/odd/a; cd $b/odd; printf 'echo right\\n' >a/it; printf 'echo wrong\\n' >it; chmod 755 it a/it; path=$(printf '\\377:a')"
+    check("{set}; PATH=$path ../which it a/it it 2>&1; echo $?; PATH=$path ../which a/it", "which: PATH: not valid UTF-8\na/it\n1\na/it\n")
+    check("{set}; echo x | PATH=a ../xargs it; echo x | PATH=$path ../xargs it 2>&1 | grep -c wrong; cd ..; rm -r odd", "right\n0\n", status: 0)
+}
+
 func interrupted() {
     let kept = interrupt(["-i"])
     assert(kept == ("a\nb\n", ExitStatus.Exited(code: 0)), "tee -i: wrote <{kept.0}>, {kept.1}")

@@ -37,6 +37,7 @@ import touch.{run_touch}
 import tr.{run_tr}
 import uniq.{run_uniq}
 import wc.{run_wc}
+import which.{run_which}
 import xargs.{run_xargs}
 
 /// The status of a command that is not there, as a shell gives it.
@@ -47,7 +48,7 @@ public func command_names() -> Vector<String> {
     ["[", "basename", "cat", "chmod", "clear", "cmp", "cp", "cut", "date", "dirname", "echo",
      "false", "find", "grep", "head", "ln", "ls", "md5sum", "mkdir", "mv", "od", "printf", "pwd", "readlink", "realpath", "rm",
      "rmdir", "seq", "sha1sum", "sha256sum", "sleep", "sort", "stat", "tail", "tee",
-     "test", "touch", "tr", "true", "uniq", "wc", "xargs", "yes"]
+     "test", "touch", "tr", "true", "uniq", "wc", "which", "xargs", "yes"]
 }
 
 /// Whether there is a command called `name`.
@@ -123,6 +124,7 @@ func start(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputErro
         case "true" -> run_true(&args, &var streams),
         case "uniq" -> run_uniq(&args, &var streams),
         case "wc" -> run_wc(&args, &var streams),
+        case "which" -> run_which(&args, &var streams),
         case "xargs" -> run_xargs(&args, &var streams),
         case "yes" -> run_yes(&args, &var streams),
         case _ -> {
