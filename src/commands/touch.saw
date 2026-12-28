@@ -1,0 +1,113 @@
+//! `touch`.
+
+import std.file.{File, TimeChange}
+import std.path.{Path, SystemText}
+import std.systemerror.{SystemError}
+import std.time.{Timestamp}
+import input.{is_missing, reason}
+import moments.{read_moment, read_stamp}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+import zones.{Zone}
+
+struct Request {
+    accessed: TimeChange
+    modified: TimeChange
+    // Whether both are to be the time it is.
+    is_now: Bool
+    makes: Bool
+    follows: Bool
+}
+
+/// `touch [-achm] [-r FILE | -t STAMP | -d WHEN] FILE...`: gives files the time it
+/// is, or another one, as when they were last read and written. `-a` is for the
+/// first alone and `-m` for the second. A file that isn't there is made, unless
+/// `-c` says no. `-h` is for a link itself.
+public func run_touch(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var sets_accessed = false
+    var sets_modified = false
+    var makes = true
+    var follows = true
+    // Where the time comes from: one of `-r`, `-t` and `-d`, and its value.
+    var source: UInt8 = 0
+    var value: SystemText? = None
+    var reader = OptionReader("acd:hmr:t:", names: "date=d no-create=c no-dereference=h reference=r")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return touch_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x61 -> { sets_accessed = true },
+            case 0x63 -> { makes = false },
+            case 0x68 -> { follows = false },
+            case 0x6D -> { sets_modified = true },
+            case letter -> {
+                if source != 0 {
+                    streams.complain("-d, -r and -t exclude each other")
+                    return touch_usage(&var streams)
+                }
+                source = letter
+                value = option.raw
+            }
+        }
+    }
+    let first = reader.operands()
+    if first == args.len() { return touch_usage(&var streams) }
+    var accessed = TimeChange.Now
+    var modified = TimeChange.Now
+    if let given = value {
+        let (read, written) = try times_from(source, given) catch {
+            streams.complain(error)
+            return 1
+        }
+        accessed = TimeChange.To(time: read)
+        modified = TimeChange.To(time: written)
+    }
+    let sets_both = sets_accessed == sets_modified
+    let request = Request(accessed: if sets_both || sets_accessed { accessed } else { TimeChange.Keep },
+                          modified: if sets_both || sets_modified { modified } else { TimeChange.Keep }, is_now: value.is_none(),
+                          // A link that isn't there can't be made.
+                          makes: makes && follows, follows: follows)
+    var status = 0
+    for i in first..args.len() {
+        try touch_one(Path(args[i]), &request) catch {
+            if not makes && is_missing(error) { continue }
+            streams.complain("{args[i].shown()}: {reason(error)}")
+            status = 1
+        }
+    }
+    status
+}
+
+func touch_usage(streams: &var Streams) -> Int {
+    streams.show_usage("touch [-achm] [-r FILE | -t [[CC]YY]MMDDhhmm[.SS] | -d WHEN] FILE...")
+    1
+}
+
+// The two times that `-r`, `-t` or `-d` tells, or what is wrong with it.
+func times_from(source: UInt8, value: SystemText) -> Result<(Timestamp, Timestamp), String> {
+    if source == 0x72 {
+        let data = try File.metadata(Path(value), follow_links: true) catch { return .Err(error: "{value.shown()}: {reason(error)}") }
+        return .Ok(value: (data.accessed, data.modified))
+    }
+    let zone = try Zone.local()
+    let now = Timestamp.now()
+    let text = value.shown()
+    let told = if source == 0x74 { read_stamp(text, now.seconds as Int, &zone) } else { read_moment(text, now.seconds as Int, &zone) }
+    guard let moment = told else { return .Err(error: "{text}: not a date") }
+    let time = Timestamp(seconds: moment.seconds as Int64, nanoseconds: (moment.nanoseconds ?? now.nanoseconds as Int) as Int32)
+    .Ok(value: (time, time))
+}
+
+func touch_one(path: Path, request: &Request) -> Result<Void, SystemError> {
+    try File.set_times(path, accessed: request.accessed, modified: request.modified, follow_links: request.follows) catch {
+        if not request.makes || not is_missing(error) { return error }
+        // One that somebody else made meanwhile keeps what it holds.
+        let _ = try File.open_append(path)
+        if request.is_now { return }
+        return File.set_times(path, accessed: request.accessed, modified: request.modified)
+    }
+    return
+}

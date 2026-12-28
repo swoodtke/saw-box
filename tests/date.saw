@@ -3,15 +3,15 @@
 import sawbox.calendar.{Civil, days_in}
 import sawbox.commands.date.{format_time}
 import sawbox.commands.table.{run_command}
-import sawbox.moments.{read_moment}
+import sawbox.moments.{read_moment, read_stamp}
 import sawbox.streams.{Streams}
 import sawbox.zones.{Zone}
 import std.data.{Data}
 import std.env.{Env}
-import std.file.{File}
+import std.file.{File, TimeChange}
 import std.path.{Path}
 import std.process.{Command}
-import std.time.{unix_timestamp}
+import std.time.{Timestamp, unix_timestamp}
 
 // Saturday the 26th of December 2026, 13:14:50 in UTC.
 static NOW: Int = 1_798_290_890
@@ -26,6 +26,7 @@ func main() {
     conversions()
     shapes()
     dates()
+    parts()
     relative()
     in_zones()
     around_changes()
@@ -284,7 +285,7 @@ func shapes() {
     check("%_6Y|%6Y", -65_000_000_000, "   -90|-00090")
     check("%12s|%_12s", when, "001583042403|  1583042403")
     let wrong: Vector<(String, String)> = [("%Q", "%Q: no such conversion"), ("x%-5Qy", "%-5Q: no such conversion"), ("%é", "%é: no such conversion"),
-        ("%N", "%N: parts of a second are not supported"), ("%3N", "%N: parts of a second are not supported"), ("%:Y", "%:Y: no such conversion"),
+        ("%:N", "%:N: no such conversion"), ("%:Y", "%:Y: no such conversion"),
         ("%:::z", "%:::z: no such conversion"), ("%4097Y", "a field of more than 4096 characters: not supported"),
         ("%99999999999999999999999Y", "a field of more than 4096 characters: not supported")]
     for (format, want) in wrong.iter() {
@@ -299,8 +300,46 @@ func shapes() {
 func tells(text: String, want: String) { tells_at(text, NOW, &berlin(), want) }
 
 func tells_at(text: String, now: Int, zone: &Zone, want: String) {
-    let got = if let moment = read_moment(text, now, &zone) { try! format_time("%F %T %Z", moment, &zone) } else { "not a date" }
+    let got = if let moment = read_moment(text, now, &zone) { try! format_time("%F %T %Z", moment.seconds, &zone) } else { "not a date" }
     assert(got == want, "<{text}> at {now}: <{got}>, not <{want}>")
+}
+
+// Holds the part of a second that `text` tells to what is wanted, or to `None`.
+func tells_part(text: String, seconds: Int, want: Int?) {
+    guard let moment = read_moment(text, NOW, &berlin()) else { panic("<{text}> is not a date") }
+    assert(moment.seconds == seconds, "<{text}>: {moment.seconds} seconds, not {seconds}")
+    assert(moment.nanoseconds == want, "<{text}>: {moment.nanoseconds ?? -1} nanoseconds, not {want ?? -1}")
+}
+
+func parts() {
+    tells_part("@1.5", 1, 500_000_000)
+    tells_part("@1", 1, 0)
+    tells_part("@-1.25", -2, 750_000_000)
+    tells_part("@-1.0", -1, 0)
+    tells_part("@7.0000000019", 7, 1)
+    tells_part("1970-01-01T00:00:01.123456789Z", 1, 123_456_789)
+    tells_part("1970-01-01 00:00:01,5 Z", 1, 500_000_000)
+    tells_part("1970-01-01 01:00", 0, 0)
+    tells_part("1970-01-01 Z", 0, 0)
+    tells_part("010101001970.02", 2, 0)
+    tells_part("now", NOW, None)
+    tells_part("1 hour ago", NOW - 3600, None)
+    let check = "%N|%3N|%1N|%9N|%12N|%s.%2N"
+    let got = try! format_time(check, 5, &berlin(), nanoseconds: 12_345_678)
+    assert(got == "012345678|012|0|012345678|012345678000|5.01", "{check}: {got}")
+    assert(try! format_time("%c %N", 0, &berlin()) == "Thu Jan  1 01:00:00 1970 000000000", "%N without any")
+    // Where they come: a stamp of `touch` has the year in front.
+    let stamps: Vector<(String, String)> = [("202002291234.56", "2020-02-29 12:34:56"), ("202002291234", "2020-02-29 12:34:00"), ("6902281234", "1969-02-28 12:34:00"),
+        ("6802281234", "2068-02-28 12:34:00"), ("202001010000.60", "2020-01-01 00:01:00")]
+    for (text, want) in stamps.iter() {
+        guard let moment = read_stamp(text, NOW, &berlin()) else { panic("{text} is no stamp") }
+        assert(try! format_time("%F %T", moment.seconds, &berlin()) == want, "{text}: not {want}")
+    }
+    let year = try! format_time("%Y", NOW, &berlin())
+    assert(read_stamp("01020304", NOW, &berlin()) == read_stamp("{year}01020304", NOW, &berlin()), "a stamp without a year")
+    let wrong: Vector<String> = ["", "1", "0102030", "010203045", "20200102030405", "202013010000", "202002300000", "202001012400", "202001010060", "202001010000.", "202001010000.5",
+        "202001010000.61", "202001010000.555", "2020-01-01", "now", "x2020101", "202103280230"]
+    for text in wrong.iter() { assert(read_stamp(text, NOW, &berlin()) == None, "<{text}> is a stamp") }
 }
 
 func dates() {
@@ -442,7 +481,7 @@ func around_changes() {
 
 func no_dates() {
     let wrong: Vector<String> = ["foo", "é", "2020-08-01 é", "2021-02-29", "2020-13-01", "2020-00-01", "2020-01-00", "2020-01-32", "2020-01", "2020-01-",
-        "02020-01-01", "2020-001-01", "@", "@x", "@--1", "@1.5", "@1 day", "@0x10", "@99999999999999999999", "@36028797018963969", "24:00", "12:60", "12:00:61", "12:", "12:3:", "12:00.",
+        "02020-01-01", "2020-001-01", "@", "@x", "@--1", "@1.", "@1.x", "@.5", "@1 day", "@0x10", "@99999999999999999999", "@36028797018963969", "24:00", "12:60", "12:00:61", "12:", "12:3:", "12:00.",
         "12:00:00.", "0:30 am", "13:00 pm", "10:00 11:00", "2020-01-01 2020-01-02", "2020-01-01 Aug 1", "Aug", "Aug 32", "Aug 1 Aug 2", "sat sun", "2020", "1438053157",
         "2020-01-01 2021", "02301234", "06022434", "06021260", "0602123", "06021234.6", "06021234.61", "06021234.", "20201301", "-", "+", "5", "5 foo", "+5", "ago", "2020-01-01 ago", "-3 days ago", "last week ago", "3 days ago ago", "yesterday ago", "20201301 12:00", "20200101 20200102", "20200101 2020", "Aug 1 12:34 20", "Aug 1 12:34 202", "next",
         "next foo", "next friday", "2020-01-01 +1", "T12:00", "2020-01-01T", "12:00 T", "12:00 Z Z", "12:00 CET Z", "12:00 Z CET", "12:00 +1 +2", "12:00 +25", "12:00 +0160",
@@ -452,7 +491,7 @@ func no_dates() {
     for _ in 0..1000 { try! many.append("1000000000 years ") }
     assert(read_moment(many.build(), NOW, &berlin()) == None, "a million million years are taken")
     for text in wrong.iter() {
-        if let moment = read_moment(text, NOW, &berlin()) { assert(false, "<{text}> is taken, as {moment}") }
+        if let moment = read_moment(text, NOW, &berlin()) { assert(false, "<{text}> is taken, as {moment.seconds}") }
     }
 }
 
@@ -483,7 +522,9 @@ func command() {
         runs(["-I{spec}", "-d", "@0"], "{want}\n")
         runs(["--iso-8601={spec}", "-d", "@0"], "{want}\n")
     }
-    runs(["-In"], "", complaint: "date: -I n: must be date, hours, minutes or seconds\n", status: 1)
+    runs(["-u", "-In", "-d", "@0.25"], "1970-01-01T00:00:00,250000000+00:00\n")
+    runs(["-u", "--iso-8601=ns", "-d", "@0"], "1970-01-01T00:00:00,000000000+00:00\n")
+    runs(["-Ix"], "", complaint: "date: -I x: must be date, hours, minutes, seconds or ns\n", status: 1)
     shell("TZ=UTC touch -t 202008011234.56 .build/test-date/file")
     runs(["-r", ".build/test-date/file"], "Sat Aug  1 14:34:56 CEST 2020\n")
     // By a link it is the file's own.
@@ -494,6 +535,18 @@ func command() {
     runs(["-r", ".build/test-date/file/"], "", complaint: "date: .build/test-date/file/: Not a directory\n", status: 1)
     runs(["-r", ".build/test-date/none"], "", complaint: "date: .build/test-date/none: No such file or directory\n", status: 1)
     // The time it is.
+    // The part of a second is the file's, or this moment's where nothing says.
+    let timed = Path(".build/test-date-timed")
+    let _ = try! File.create(timed)
+    try! File.set_times(timed, modified: TimeChange.To(time: Timestamp(seconds: 5, nanoseconds: 60)))
+    runs(["-r", ".build/test-date-timed", "+%s.%N"], "5.000000060\n")
+    try! File.remove(timed)
+    var several = Streams.memory("date")
+    var is_whole = true
+    let asked: Vector<String> = ["-d", "now", "+%N"]
+    for _ in 0..3 { let _ = run_command(&asked[..], &var several) }
+    for line in (try! several.out.text().split("\n")).iter() { if not line.is_empty() && line != "000000000" { is_whole = false } }
+    assert(not is_whole, "`now` is a whole second three times: {several.out.text()}")
     let before = unix_timestamp() as Int
     var streams = Streams.memory("date")
     let format: Vector<String> = ["+%s"]

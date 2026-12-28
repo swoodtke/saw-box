@@ -1,0 +1,138 @@
+//! `touch`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.file.{File, FileMetadata}
+import std.path.{Path}
+import std.process.{Command}
+import std.time.{Timestamp}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    assert((try! command.output()).success(), "{line} failed")
+}
+
+func run(args: Vector<String>, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("touch")
+    let got = run_command(&args[..], &var streams)
+    let line = "touch {args.join(" ")}"
+    assert(streams.out.text().is_empty(), "{line}: wrote <{streams.out.text()}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func known(path: String) -> FileMetadata { try! File.metadata(Path(path)) }
+
+func is_there(path: String) -> Bool { (try? File.metadata(Path(path))).is_some() }
+
+// Holds both times of a file to what is wanted, in seconds and nanoseconds.
+func has(path: String, accessed: (Int, Int), modified: (Int, Int)) {
+    let data = known(path)
+    let (a, a_part) = accessed
+    let (m, m_part) = modified
+    let want = Timestamp(seconds: a as Int64, nanoseconds: a_part as Int32)
+    assert(data.accessed == want, "{path}: read at {data.accessed.seconds}.{data.accessed.nanoseconds}, not {a}.{a_part}")
+    let written = Timestamp(seconds: m as Int64, nanoseconds: m_part as Int32)
+    assert(data.modified == written, "{path}: written at {data.modified.seconds}.{data.modified.nanoseconds}, not {m}.{m_part}")
+}
+
+// Whether a time is this moment, or as near to it as a slow machine comes.
+func is_now(time: Timestamp) -> Bool { (Timestamp.now().seconds - time.seconds) as Int < 3600 }
+
+func main() {
+    shell("rm -rf .build/test-touch && mkdir -p .build/test-touch")
+    try! Directory.set_current(Path(".build/test-touch"))
+    try! Env.set("TZ", "UTC0")
+    making()
+    telling()
+    halves()
+    links()
+    mistakes()
+}
+
+func making() {
+    run(["a", "b"])
+    assert(is_there("a") && is_there("b") && known("a").size == 0, "touch made nothing")
+    // One that isn't there isn't always made.
+    run(["-c", "none", "a"])
+    assert(not is_there("none"), "-c made a file")
+    shell("echo text >a")
+    run(["-t", "200001010000", "a"])
+    has("a", (946_684_800, 0), (946_684_800, 0))
+    run(["a"])
+    assert(known("a").size == 5, "touch emptied a file")
+    assert(is_now(known("a").modified) && is_now(known("a").accessed), "touch did not give it this moment")
+    run(["-t", "200001010000", "made"])
+    has("made", (946_684_800, 0), (946_684_800, 0))
+    run(["."])
+    run(["--", "-c"])
+    assert(is_there("-c"), "touch made no -c")
+}
+
+func telling() {
+    run(["-t", "6901020304.05", "a"])
+    has("a", (-31_438_555, 0), (-31_438_555, 0))
+    run(["-d", "2009-02-13T23:31:30.123456789Z", "a"])
+    has("a", (1_234_567_890, 123_456_789), (1_234_567_890, 123_456_789))
+    run(["-d", "2009-02-13 23:31:30,5", "a"])
+    has("a", (1_234_567_890, 500_000_000), (1_234_567_890, 500_000_000))
+    run(["-d", "@7.25", "a"])
+    has("a", (7, 250_000_000), (7, 250_000_000))
+    try! Env.set("TZ", "EST5")
+    run(["-t", "197001010000", "a"])
+    has("a", (18_000, 0), (18_000, 0))
+    run(["-d", "1970-01-01 00:00:01", "a"])
+    has("a", (18_001, 0), (18_001, 0))
+    try! Env.set("TZ", "UTC0")
+}
+
+func halves() {
+    run(["-t", "197001010001", "a"])
+    run(["-a", "-t", "197001010002", "a"])
+    has("a", (120, 0), (60, 0))
+    run(["-m", "-t", "197001010003", "a"])
+    has("a", (120, 0), (180, 0))
+    // Another file gives each its own.
+    run(["-r", "a", "b"])
+    has("b", (120, 0), (180, 0))
+    run(["-t", "197001010000", "b"])
+    run(["-m", "-r", "a", "b"])
+    has("b", (0, 0), (180, 0))
+    run(["-am", "-t", "197001010009", "b"])
+    has("b", (540, 0), (540, 0))
+    run(["-a", "b"])
+    assert(is_now(known("b").accessed) && known("b").modified.seconds == 540, "touch -a: not the first alone")
+}
+
+func links() {
+    shell("ln -s b link; ln -s new far")
+    run(["-t", "197001010001", "b"])
+    run(["-t", "197001010002", "link"])
+    has("b", (120, 0), (120, 0))
+    run(["-h", "-t", "197001010003", "link"])
+    has("b", (120, 0), (120, 0))
+    assert(known("link").modified.seconds == 180, "touch -h: not the link itself")
+    // What a link leads to is made.
+    run(["far"])
+    assert(is_there("new"), "touch made nothing at the end of a link")
+    run(["-h", "none"], complaint: "touch: none: No such file or directory\n", status: 1)
+}
+
+func mistakes() {
+    let usage = "usage: touch [-achm] [-r FILE | -t [[CC]YY]MMDDhhmm[.SS] | -d WHEN] FILE...\n"
+    run([], complaint: usage, status: 1)
+    run(["-x", "a"], complaint: "touch: unknown option -x\n{usage}", status: 1)
+    run(["-t", "197001010000", "-r", "a", "b"], complaint: "touch: -d, -r and -t exclude each other\n{usage}", status: 1)
+    run(["-t", "1", "none"], complaint: "touch: 1: not a date\n", status: 1)
+    run(["-d", "whenever", "none"], complaint: "touch: whenever: not a date\n", status: 1)
+    run(["-r", "none", "none"], complaint: "touch: none: No such file or directory\n", status: 1)
+    assert(not is_there("none"), "touch made a file in spite of a mistake")
+    run(["no/x", "x"], complaint: "touch: no/x: No such file or directory\n", status: 1)
+    assert(is_there("x"), "touch stopped too early")
+    run(["-c", "a/x"])
+    run(["a/x"], complaint: "touch: a/x: Not a directory\n", status: 1)
+}

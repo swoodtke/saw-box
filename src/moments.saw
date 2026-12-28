@@ -10,6 +10,18 @@ static FURTHEST: Int = 1 << 55
 // The most of a unit that can be added, and the most that all of them can make.
 static MOST: Int = 1_000_000_000
 
+/// A moment that was told.
+public struct Moment {
+    /// The seconds since 1970 began.
+    seconds: Int
+    /// What comes after them, or `None` when what was told says nothing of it, as
+    /// `yesterday` doesn't: then it is the part of the second it is now.
+    nanoseconds: Int?
+}
+
+@synthesize
+extension Moment: Equatable {}
+
 enum Token {
     case Number(text: String),
     // In small letters.
@@ -22,6 +34,7 @@ struct Clock {
     hour: Int
     minute: Int
     second: Int
+    nanosecond: Int
 }
 
 struct Day {
@@ -51,10 +64,9 @@ struct MomentReader: NoCopy {
     added: Vector<Added>
 }
 
-/// The moment that `text` tells, in seconds since 1970 began, or `None` when it
-/// tells none. `now` is what a part that is not told comes from, and `zone` where
+/// The moment that `text` tells, or `None` when it tells none. `now` is what a part that is not told comes from, and `zone` where
 /// the clock hangs, unless the text begins with `TZ="..."`.
-public func read_moment(text: String, now: Int, zone: &Zone) -> Int? {
+public func read_moment(text: String, now: Int, zone: &Zone) -> Moment? {
     if text.starts_with("TZ=\"") {
         let rest = text.substring(4, text.len())
         guard let end = rest.index_of("\"") else { return None }
@@ -64,22 +76,57 @@ public func read_moment(text: String, now: Int, zone: &Zone) -> Int? {
     read_in_zone(text, now, &zone)
 }
 
-func read_in_zone(text: String, now: Int, zone: &Zone) -> Int? {
+func read_in_zone(text: String, now: Int, zone: &Zone) -> Moment? {
     let bare = text.trim()
     if bare.starts_with("@") {
         let negative = bare.starts_with("@-")
-        let digits = bare.substring(if negative { 2 } else { 1 }, bare.len())
+        let number = bare.substring(if negative { 2 } else { 1 }, bare.len())
+        let end = number.index_of(".") ?? number.len()
+        let digits = number.substring(0, end)
         if not is_number(digits) { return None }
         guard let value = digits.to_int() else { return None }
         if value > FURTHEST { return None }
-        return if negative { 0 - value } else { value }
+        var part = 0
+        if end < number.len() {
+            let rest = number.substring(end + 1, number.len())
+            if not is_number(rest) { return None }
+            part = nanoseconds_of(rest)
+        }
+        // Before 1970 the part still goes on from a whole second.
+        if negative && part > 0 { return Moment(seconds: -1 - value, nanoseconds: 1_000_000_000 - part) }
+        return Moment(seconds: if negative { 0 - value } else { value }, nanoseconds: part)
     }
-    if let civil = read_posix(bare, Civil.from(now + zone.offset_at(now).seconds).year) { return zone.moment(civil.seconds()) }
+    if let civil = read_posix(bare, Civil.from(now + zone.offset_at(now).seconds).year) { return whole(zone.moment(civil.seconds())) }
     guard let tokens = tokens_of(bare) else { return None }
     var reader = MomentReader(tokens: move tokens, at: 0, date: None, time: None, weekday: None, ahead: None, zone_name: "",
                               added: [])
     while not reader.is_at_end() { if not reader.take_part(&zone) { return None } }
     reader.moment(now, &zone)
+}
+
+func whole(seconds: Int?) -> Moment? {
+    guard let known = seconds else { return None }
+    Moment(seconds: known, nanoseconds: 0)
+}
+
+// What the digits after a point make. Those after the ninth are dropped.
+func nanoseconds_of(digits: String) -> Int {
+    var value = 0
+    for i in 0..9 { value = value * 10 + (if i < digits.len() { digits.byte_at(i) as Int - 0x30 } else { 0 }) }
+    value
+}
+
+/// `[[CC]YY]MMDDhhmm[.SS]`, as POSIX has `touch -t` take it. `now` tells the year
+/// when it doesn't.
+public func read_stamp(text: String, now: Int, zone: &Zone) -> Moment? {
+    let end = text.index_of(".") ?? text.len()
+    let digits = text.substring(0, end)
+    // `date` has the year behind the rest.
+    let front = digits.len() - 8
+    if front < 0 { return None }
+    let turned = "{digits.substring(front, digits.len())}{digits.substring(0, front)}{text.substring(end, text.len())}"
+    guard let civil = read_posix(turned, Civil.from(now + zone.offset_at(now).seconds).year) else { return None }
+    whole(zone.moment(civil.seconds()))
 }
 
 func is_number(text: String) -> Bool {
@@ -293,19 +340,21 @@ extension MomentReader {
         minutes <= 24 * 60 && self.set_zone(sign * minutes * 60)
     }
 
-    // `hh:mm[:ss[.fraction]] [am | pm]`. The fraction is dropped.
+    // `hh:mm[:ss[.fraction]] [am | pm]`.
     func take_time(&var self) -> Bool {
         if self.time.is_some() { return false }
         guard var hour = self.number(2) else { return false }
         self.at += 1
         guard let minute = self.number(2) else { return false }
         var second = 0
+        var nanosecond = 0
         if self.takes(0x3A) {
             guard let value = self.number(2) else { return false }
             second = value
             if self.is_mark(0x2E) || (self.is_mark(0x2C) && not self.digits(ahead: 1).is_empty()) {
                 self.at += 1
                 if self.digits().is_empty() { return false }
+                nanosecond = nanoseconds_of(self.digits())
                 self.at += 1
             }
         }
@@ -316,7 +365,7 @@ extension MomentReader {
             hour = hour % 12 + (if half == "pm" { 12 } else { 0 })
         }
         if hour > 23 || minute > 59 || second > 60 { return false }
-        self.time = Clock(hour: hour, minute: minute, second: second)
+        self.time = Clock(hour: hour, minute: minute, second: second, nanosecond: nanosecond)
         true
     }
 
@@ -381,7 +430,14 @@ extension MomentReader {
     }
 
     // The moment that all the parts make together.
-    func moment(&self, now: Int, zone: &Zone) -> Int? {
+    func moment(&self, now: Int, zone: &Zone) -> Moment? {
+        guard let seconds = self.seconds(now, &zone) else { return None }
+        // A day begins with a whole second.
+        let is_told = self.date.is_some() || self.weekday.is_some() || self.tokens.is_empty()
+        Moment(seconds: seconds, nanoseconds: if let time = self.time { time.nanosecond } else if is_told { 0 } else { None })
+    }
+
+    func seconds(&self, now: Int, zone: &Zone) -> Int? {
         guard let (months, days, seconds) = self.sum() else { return None }
         // The day is the one here, wherever a time that is told counts. Without a
         // time or a weekday it is this very moment, in whichever zone.

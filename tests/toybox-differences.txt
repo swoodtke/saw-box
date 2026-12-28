@@ -5,13 +5,17 @@
 ?test -g	A sandbox on a Mac may take the bit from a file without a word.
 head file	It gives an option after an operand, which POSIX makes an operand.
 cut -d newline	A line holds no newline, so none has this delimiter and each goes out as it is.
+touch -t MMDDhhmm	It gives an option after an operand, which POSIX makes an operand.
+touch -t YYMMDDhhmm	It gives an option after an operand, which POSIX makes an operand.
+touch -t CCMMDDhhmm	It gives an option after an operand, which POSIX makes an operand.
+touch -t -	It has `-` mean standard output, and POSIX a file of that name.
+touch -a	The Mac's `stat` has no `-c`.
+touch -m	The Mac's `stat` has no `-c`.
+touch -am	The Mac's `stat` has no `-c`.
 tr -t one arg	A translation needs two strings, and one alone is a mistake.
 ls -Z	It asks for a security context, which no system here has.
 ls -lZ	It asks for a security context, which no system here has.
 ls -i	The Mac's `stat` has no `-c`.
-ls -r	The Mac's `touch` takes `-d` after a name for a file, and makes it.
-ls -w test 1	The Mac's `touch` takes `-d` after a name for a file, and makes it.
-ls -w test 2	The Mac's `touch` takes `-d` after a name for a file, and makes it.
 ls -w test 4	It fills a line to its end, which `-w test 2` forbids.
 md5sum -c multiple	It gives an option after an operand, which POSIX makes an operand.
 readlink link->link (recursive)	It has `ln -snf` replace a link by one to itself. POSIX wants an error of `ln`, and no change.
@@ -31,11 +35,5 @@ mkdir -p -m 777 (022 umask)	The Mac's `stat` has no `-c`.
 mkdir -p -m 777 (377 umask)	The Mac's `stat` has no `-c`.
 mkdir continue after fail	The Mac's `stat` has no `-c`.
 mv random file to new file	The Mac's `stat` has no `-c`.
-date %N	`std` gives a file's time in whole seconds, so parts of one are refused.
-date %1N	`std` gives a file's time in whole seconds, so parts of one are refused.
-date %2N	`std` gives a file's time in whole seconds, so parts of one are refused.
-date %8N	`std` gives a file's time in whole seconds, so parts of one are refused.
-date %9N	`std` gives a file's time in whole seconds, so parts of one are refused.
-date -In	`std` gives a file's time in whole seconds, so parts of one are refused.
 xargs -t	It writes a blank at the end of the line. POSIX wants the command as it will run.
 xargs --process-slot-var	It is GNU's own, and refused.

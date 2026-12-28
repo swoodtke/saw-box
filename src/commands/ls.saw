@@ -572,21 +572,18 @@ extension Listing {
     }
 
     func time_text(&self, time: Timestamp) -> String {
+        // The formats here have no mistake in them.
         let seconds = time.seconds as Int
         if let zone = self.zone {
             if self.request.full_time {
-                let fraction = (1_000_000_000 + time.nanoseconds as Int).to_string().substring(1, 10)
-                return "{plain_time("%F %T", seconds, &zone)}.{fraction} {plain_time("%z", seconds, &zone)}"
+                return try! format_time("%F %T.%N %z", seconds, &zone, nanoseconds: time.nanoseconds as Int)
             }
             let is_recent = seconds <= self.now && seconds > self.now - RECENT
-            return plain_time(if is_recent { "%b %e %H:%M" } else { "%b %e  %Y" }, seconds, &zone)
+            return try! format_time(if is_recent { "%b %e %H:%M" } else { "%b %e  %Y" }, seconds, &zone)
         }
         ""
     }
 }
-
-// The formats here have no mistake in them.
-func plain_time(format: String, seconds: Int, zone: &Zone) -> String { try! format_time(format, seconds, &zone) }
 
 func letter_of(kind: FileKind) -> String {
     match kind {

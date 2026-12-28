@@ -3,7 +3,7 @@
 import std.file.{File}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
-import std.time.{unix_timestamp}
+import std.time.{Timestamp}
 import calendar.{Civil}
 import characters.{character_at}
 import input.{reason}
@@ -40,7 +40,7 @@ public func run_date(args: &[SystemText], streams: &var Streams) -> Result<Int, 
                     continue
                 }
                 guard let iso = iso_format(option.value) else {
-                    streams.complain("-I {option.value}: must be date, hours, minutes or seconds")
+                    streams.complain("-I {option.value}: must be date, hours, minutes, seconds or ns")
                     return 1
                 }
                 format = iso
@@ -68,21 +68,26 @@ public func run_date(args: &[SystemText], streams: &var Streams) -> Result<Int, 
         streams.complain(error)
         return 1
     }
-    var seconds = unix_timestamp() as Int
+    let now = Timestamp.now()
+    var seconds = now.seconds as Int
+    var nanoseconds = now.nanoseconds as Int
     if let when = told {
         guard let moment = read_moment(when, seconds, &zone) else {
             streams.complain("{when}: not a date")
             return 1
         }
-        seconds = moment
+        seconds = moment.seconds
+        nanoseconds = moment.nanoseconds ?? nanoseconds
     }
     if let path = file {
-        seconds = try written_at(path) catch {
+        let written = try written_at(path) catch {
             streams.complain("{path.shown()}: {reason(error)}")
             return 1
         }
+        seconds = written.seconds as Int
+        nanoseconds = written.nanoseconds as Int
     }
-    let text = try format_time(format ?? "%a %b %e %H:%M:%S %Z %Y", seconds, &zone) catch {
+    let text = try format_time(format ?? "%a %b %e %H:%M:%S %Z %Y", seconds, &zone, nanoseconds: nanoseconds) catch {
         streams.complain(error)
         return 1
     }
@@ -96,8 +101,8 @@ func date_usage(streams: &var Streams) -> Int {
 }
 
 // When a file was last written, or the one that a link leads to.
-func written_at(path: SystemText) -> Result<Int, SystemError> {
-    (try File.metadata(Path(path), follow_links: true)).modified.seconds
+func written_at(path: SystemText) -> Result<Timestamp, SystemError> {
+    (try File.metadata(Path(path), follow_links: true)).modified
 }
 
 func iso_format(spec: String) -> String? {
@@ -111,6 +116,8 @@ func iso_format(spec: String) -> String? {
         case "minutes" -> "%FT%R%:z",
         case "s" -> "%FT%T%:z",
         case "seconds" -> "%FT%T%:z",
+        case "n" -> "%FT%T,%N%:z",
+        case "ns" -> "%FT%T,%N%:z",
         case _ -> None
     }
 }
@@ -124,15 +131,15 @@ struct Shape {
 }
 
 /// A moment, in seconds since 1970 began, written as `strftime` has it in the
-/// POSIX locale. An error is what is wrong with the format.
-public func format_time(format: String, seconds: Int, zone: &Zone) -> Result<String, String> {
+/// POSIX locale, and `%N` for the nanoseconds after them. An error is what is wrong with the format.
+public func format_time(format: String, seconds: Int, zone: &Zone, nanoseconds: Int = 0) -> Result<String, String> {
     let offset = zone.offset_at(seconds)
     var out = StringBuilder()
-    try expand(format, &Civil.from(seconds + offset.seconds), seconds, &offset, &var out)
+    try expand(format, &Civil.from(seconds + offset.seconds), seconds, nanoseconds, &offset, &var out)
     Result<String, String>.Ok(value: out.build())
 }
 
-func expand(format: String, at: &Civil, seconds: Int, offset: &Offset, out: &var StringBuilder) -> Result<Void, String> {
+func expand(format: String, at: &Civil, seconds: Int, nanoseconds: Int, offset: &Offset, out: &var StringBuilder) -> Result<Void, String> {
     var i = 0
     while i < format.len() {
         let start = i
@@ -171,8 +178,7 @@ func expand(format: String, at: &Civil, seconds: Int, offset: &Offset, out: &var
             append_offset(offset.seconds, colons, &shape, &var out)
             continue
         }
-        if letter == "N" { return Result<Void, String>.Err(error: "%N: parts of a second are not supported") }
-        if colons > 0 || not (try convert(letter, &at, seconds, &offset, &shape, &var out)) {
+        if colons > 0 || not (try convert(letter, &at, seconds, nanoseconds, &offset, &shape, &var out)) {
             return Result<Void, String>.Err(error: "{format.substring(start, i)}: no such conversion")
         }
     }
@@ -180,7 +186,7 @@ func expand(format: String, at: &Civil, seconds: Int, offset: &Offset, out: &var
 }
 
 // Writes what a conversion stands for. False when there is no such conversion.
-func convert(letter: String, at: &Civil, seconds: Int, offset: &Offset, given: &Shape, out: &var StringBuilder) -> Result<Bool, String> {
+func convert(letter: String, at: &Civil, seconds: Int, nanoseconds: Int, offset: &Offset, given: &Shape, out: &var StringBuilder) -> Result<Bool, String> {
     // Only a year may get a sign. Elsewhere `+` fills up with zeros, as `0` does.
     let is_signed = given.flag != 0x2B || "CFGY".contains(letter)
     let shape = Shape(flag: if is_signed { given.flag } else { 0x30 }, width: given.width, capitals: given.capitals)
@@ -216,6 +222,7 @@ func convert(letter: String, at: &Civil, seconds: Int, offset: &Offset, given: &
         case "I" -> append_number(half, 2, 0x30, &shape, &var out),
         case "l" -> append_number(half, 2, 0x20, &shape, &var out),
         case "M" -> append_number(at.minute, 2, 0x30, &shape, &var out),
+        case "N" -> append_fraction(nanoseconds, &shape, &var out),
         case "S" -> append_number(at.second, 2, 0x30, &shape, &var out),
         case "s" -> append_number(seconds, 1, 0x30, &shape, &var out),
         case "u" -> append_number(if weekday == 0 { 7 } else { weekday }, 1, 0x30, &shape, &var out),
@@ -226,7 +233,7 @@ func convert(letter: String, at: &Civil, seconds: Int, offset: &Offset, given: &
         case "F" -> {
             // The width is that of the whole, and the year gets what is left.
             append_number(at.year, 4, 0x30, &Shape(flag: shape.flag, width: (shape.width - 6).max(0), capitals: false), &var out)
-            try expand("-%m-%d", &at, seconds, &offset, &var out)
+            try expand("-%m-%d", &at, seconds, nanoseconds, &offset, &var out)
         },
         case "c" -> { inner = "%a %b %e %H:%M:%S %Y" },
         case "D" -> { inner = "%m/%d/%y" },
@@ -239,7 +246,7 @@ func convert(letter: String, at: &Civil, seconds: Int, offset: &Offset, given: &
     }
     if not inner.is_empty() {
         var whole = StringBuilder()
-        try expand(inner, &at, seconds, &offset, &var whole)
+        try expand(inner, &at, seconds, nanoseconds, &offset, &var whole)
         append_text(whole.build(), &shape, &var out)
     }
     Result<Bool, String>.Ok(value: true)
@@ -292,6 +299,14 @@ func append_offset(seconds: Int, colons: Int, shape: &Shape, out: &var StringBui
     try! out.append(if seconds < 0 { "-" } else { "+" })
     append_repeated(0x30, shape.width - digits.len() - 1, &var out)
     try! out.append(digits)
+}
+
+// Writes the part of a second, all nine digits of it or as many as the width says.
+func append_fraction(nanoseconds: Int, shape: &Shape, out: &var StringBuilder) {
+    let digits = (1_000_000_000 + nanoseconds).to_string().substring(1, 10)
+    let width = if shape.width > 0 { shape.width } else { 9 }
+    try! out.append(digits.substring(0, width.min(9)))
+    append_repeated(0x30, width - 9, &var out)
 }
 
 func day_name(weekday: Int) -> String {
