@@ -1,0 +1,281 @@
+//! `cp`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.path.{Path}
+import std.process.{Command, Process}
+
+// Runs a line of shell and returns what it writes.
+func shell(line: String) -> String {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    let output = try! command.output()
+    assert(output.success(), "{line} failed")
+    output.stdout
+}
+
+func run(args: String, want: String = "", complaint: String = "", status: Int = 0, answers: String = "") {
+    var words: Vector<String> = []
+    for part in (try! args.split(" ")).iter() { if not part.is_empty() { try! words.push(part) } }
+    var streams = Streams.memory("cp", input: try! answers.to_data())
+    let got = run_command(&words[..], &var streams)
+    assert(streams.out.text() == want, "cp {args}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "cp {args}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "cp {args}: status {got}, not {status}")
+}
+
+func holds(line: String, want: String) {
+    let got = shell(line)
+    assert(got == want, "{line}: <{got}>, not <{want}>")
+}
+
+// Empties the scratch directory, which is the current one, and fills it.
+func fresh(line: String) {
+    let here = (try! Directory.current()).shown()
+    assert(here.ends_with("/.build/test-cp"), "the scratch directory is {here}")
+    let _ = shell("chmod -R u+rwx ../test-cp && rm -rf ../test-cp/* && umask 022 && {line}")
+}
+
+func main() {
+    let _ = shell("rm -rf .build/test-cp && mkdir -p .build/test-cp")
+    try! Directory.set_current(Path(".build/test-cp"))
+    let before = try! Process.set_creation_mask(0o022)
+    files()
+    modes()
+    trees()
+    itself()
+    links()
+    names()
+    kept()
+    masked()
+    questions()
+    mistakes()
+    let _ = try! Process.set_creation_mask(before)
+}
+
+func files() {
+    fresh("echo one >a; echo two >b; mkdir d; : >empty")
+    run("a c")
+    holds("cat c", "one\n")
+    run("a empty d")
+    holds("cat d/a; ls d", "one\na\nempty\n")
+    run("b d/")
+    run("-t d c")
+    holds("cat d/b d/c", "two\none\n")
+    // What was longer is cut.
+    let _ = shell("printf 'a long line\\n' >long")
+    run("a long")
+    holds("cat long", "one\n")
+    // More than is read at a time, and bytes of any kind.
+    let _ = shell("head -c 300000 /dev/urandom >big")
+    run("big d")
+    holds("cmp big d/big && echo same", "same\n")
+    run("-v a b d", "'a' -> 'd/a'\n'b' -> 'd/b'\n")
+    // A device is read as a file is.
+    run("/dev/null long")
+    holds("wc -c <long | tr -d ' '", "0\n")
+    run("-T a d/b")
+    holds("cat d/b", "one\n")
+}
+
+func modes() {
+    fresh("echo one >a; chmod 777 a; echo two >s; chmod 640 s; echo old >old; chmod 604 old")
+    // A new file has its source's mode less the mask, and an old one its own.
+    run("a new")
+    run("s other")
+    run("a old")
+    holds("for i in new other old; do ls -l $i | cut -c1-10; done; cat old", "-rwxr-xr-x\n-rw-r-----\n-rw----r--\none\n")
+    // One that can't be written stays, unless `-f` says that it may go.
+    let _ = shell("chmod 400 old")
+    run("s old", complaint: "cp: s to old: Permission denied\n", status: 1)
+    holds("cat old", "one\n")
+    run("-f s old")
+    holds("cat old; ls -l old | cut -c1-10", "two\n-rw-r-----\n")
+    // What can't be read costs nothing.
+    let _ = shell("chmod 0 a")
+    run("-f a old", complaint: "cp: a: Permission denied\n", status: 1)
+    holds("cat old", "two\n")
+}
+
+func trees() {
+    fresh("mkdir -p t/in/deep t/none; echo 1 >t/x; echo 2 >t/in/y; echo 3 >t/in/deep/z; chmod 555 t/in; chmod 700 t/none")
+    run("t new", complaint: "cp: t: Is a directory\n", status: 1)
+    run("-R t new")
+    holds("cd new && find . | sort && cat x in/y in/deep/z", ".\n./in\n./in/deep\n./in/deep/z\n./in/y\n./none\n./x\n1\n2\n3\n")
+    holds("ls -ld new/in new/none | cut -c1-10", "dr-xr-xr-x\ndrwx------\n")
+    // Once it is there it goes into it, and what is in `t/.` beside what is there.
+    run("-r t/none new")
+    run("-R t new")
+    holds("ls new new/t", "new:\nin\nnone\nt\nx\n\nnew/t:\nin\nnone\nx\n")
+    let _ = shell("mkdir more; echo 4 >more/x; echo 5 >more/w")
+    run("-R t/. more")
+    holds("ls more; cat more/x more/w", "in\nnone\nw\nx\n1\n5\n")
+    run("-Rv t/in/deep v", "'t/in/deep' -> 'v'\n't/in/deep/z' -> 'v/z'\n")
+    run("-RT t/none more")
+    run("-R t/in/deep/.. up")
+    holds("ls up", "deep\ny\n")
+    let _ = shell("mkdir there")
+    run("-R t/in/deep/.. there")
+    holds("ls . there", ".:\nmore\nnew\nt\nthere\nup\nv\n\nthere:\ndeep\ny\n")
+    // One that fails stops neither the rest of its tree nor the others.
+    let _ = shell("chmod 0 t/x; rm -rf out")
+    run("-R t t/none out", complaint: "cp: out: Not a directory\n", status: 1)
+    run("-R t out", complaint: "cp: t/x: Permission denied\n", status: 1)
+    holds("ls out", "in\nnone\n")
+    // Deeper than a stack would bear.
+    fresh("p=a; i=0; while [ $i -lt 300 ]; do p=$p/d; i=$((i + 1)); done; mkdir -p $p; echo end >$p/f")
+    run("-R a b")
+    holds("find b -name f | tr -cd / | wc -c | tr -d ' '", "301\n")
+}
+
+func itself() {
+    fresh("mkdir -p a/b; echo 1 >a/x; ln a/x twin; ln -s a/x link")
+    run("a/x a/x", complaint: "cp: a/x and a/x are the same file\n", status: 1)
+    run("a/x twin", complaint: "cp: a/x and twin are the same file\n", status: 1)
+    run("a/x link", complaint: "cp: a/x and link are the same file\n", status: 1)
+    run("-f link a/x", complaint: "cp: link and a/x are the same file\n", status: 1)
+    holds("cat a/x", "1\n")
+    // A tree that is copied into itself has no end by itself.
+    run("-R a a/b", complaint: "cp: a/b/a: a directory can't be copied into itself\n", status: 1)
+    holds("find a | sort", "a\na/b\na/b/a\na/b/a/b\na/b/a/x\na/x\n")
+    let _ = shell("rm -r a/b/a")
+    run("-R a a/new", complaint: "cp: a/new: a directory can't be copied into itself\n", status: 1)
+    run("-R a/. a", complaint: "cp: a/. and a/. are the same file\n", status: 1)
+    let _ = shell("rm -r a/new; mkdir l; ln -s . l/me; ln -s ../l l/back; echo 1 >l/x")
+    run("-RL l m", complaint: "cp: l/back: a directory that it is in itself; not copied again\ncp: l/me: a directory that it is in itself; not copied again\n", status: 1)
+    holds("ls m", "x\n")
+}
+
+func links() {
+    fresh("mkdir t; echo 1 >f; ln -s ../f t/l; ln -s none t/n; ln -s t to; ln -s f lf")
+    run("lf a")
+    run("-P lf b")
+    holds("[ -L a ] || echo file; readlink b", "file\nf\n")
+    // With `-R` a link is copied, a named one too unless `-H` or `-L` says else.
+    run("-R to c")
+    holds("readlink c", "t\n")
+    run("-RH to d")
+    holds("ls d; readlink d/l", "l\nn\n../f\n")
+    run("-RL to e", complaint: "cp: to/n: No such file or directory\n", status: 1)
+    holds("ls e; [ -L e/l ] || cat e/l", "l\n1\n")
+    run("-RLP to g")
+    holds("readlink g", "t\n")
+    // A link takes the place of what is there, and leaves nothing on the way.
+    let _ = shell("echo old >t2; mkdir u; echo keep >u/l")
+    run("-R t/l t/n u")
+    run("-P lf t2")
+    holds("readlink u/l t2; ls -A u", "../f\nf\nl\nn\n")
+    // What is written to a link goes to where it leads, but not with `-P`.
+    let _ = shell("echo safe >safe; ln -s safe s; echo new >new; mkdir w; ln -s w wl; mkdir wx; echo 1 >wx/i")
+    run("new s")
+    holds("cat safe; readlink s", "new\nsafe\n")
+    let _ = shell("echo safe >safe")
+    run("-a new s")
+    holds("cat safe s; [ -L s ] || echo file", "safe\nnew\nfile\n")
+    let _ = shell("mkdir top; ln -s ../w top/wx")
+    run("-a wx top", complaint: "cp: wx to top/wx: Not a directory\n", status: 1)
+    // Nor does a tree that goes over another leave it by a link that is there.
+    run("-R wx top", complaint: "cp: wx to top/wx: Not a directory\n", status: 1)
+    let _ = shell("mkdir -p src/wx; echo 2 >src/wx/i; echo 3 >src/z")
+    run("-R src/. top", complaint: "cp: src/./wx to top/./wx: Not a directory\n", status: 1)
+    holds("ls w top", "top:\nwx\nz\n\nw:\n")
+    // One that is named is where it goes.
+    run("-R wx wl")
+    run("-RT src wl")
+    holds("cat w/wx/i w/wx/i w/z", "2\n2\n3\n")
+}
+
+func names() {
+    fresh("mkdir t; echo 1 >t/a; ln t/a t/b; ln t/a t/c; echo 2 >t/d")
+    run("-R t plain")
+    holds("[ plain/a -ef plain/b ] || echo two", "two\n")
+    run("-a t kept")
+    holds("[ kept/a -ef kept/b ] && [ kept/a -ef kept/c ] && ! [ kept/a -ef kept/d ] && ! [ kept/a -ef t/a ] && cat kept/c", "1\n")
+    // Again, over the same names.
+    run("-a t/. kept")
+    holds("[ kept/a -ef kept/b ] && [ kept/a -ef kept/c ] && ls -A kept", "a\nb\nc\nd\n")
+    run("-R --preserve=links t only")
+    holds("[ only/a -ef only/b ] && echo one", "one\n")
+    // Names that go together there and not here are parted.
+    fresh("mkdir s d; echo a >s/a; echo b >s/b; echo old >d/a; ln d/a d/b; ln d/a d/c")
+    run("-a s/. d")
+    holds("cat d/a d/b d/c", "a\nb\nold\n")
+}
+
+func kept() {
+    fresh("mkdir t; echo 1 >t/f; chmod 604 t/f; touch -t 200001020304 t/f; chmod 711 t; ln -s f t/l; touch -h -t 200203040506 t/l; touch -t 200102030405 t")
+    let list = "ls -ld $i | sed 's/  */ /g' | cut -d' ' -f1,6- | sed 's/@//'"
+    run("-Rp t c")
+    let same = shell("for i in t t/f; do {list}; done").replace(" t", " c")
+    holds("for i in c c/f; do {list}; done", same)
+    assert(same.contains("2000") && same.contains("2001"), "the times of the source are wrong: {same}")
+    run("-a t e")
+    holds("ls -ld e/l | grep -c 2002", "1\n")
+    // Only some of it.
+    run("--preserve=mode t/f m")
+    holds("ls -l m | cut -c1-10; ls -l m | grep -c 2000; true", "-rw----r--\n0\n")
+    run("--preserve=timestamps t/f s")
+    holds("ls -l s | cut -c1-10; ls -l s | grep -c 2000", "-rw----r--\n1\n")
+    // An old directory gets it too, and without `-p` keeps its own.
+    let _ = shell("mkdir old new; chmod 755 old new")
+    run("-R t/. new")
+    run("-Rp t/. old")
+    holds("ls -ld new old | cut -c1-10", "drwxr-xr-x\ndrwx--x--x\n")
+}
+
+// What the mask takes away of a directory, though it has to be filled first.
+func masked() {
+    fresh("mkdir t; echo 1 >t/f; chmod 755 t; chmod 644 t/f")
+    let _ = try! Process.set_creation_mask(0o027)
+    run("-R t a")
+    let _ = try! Process.set_creation_mask(0o300)
+    run("-R t b")
+    run("-Rp t c")
+    let _ = try! Process.set_creation_mask(0o022)
+    holds("ls -ld a a/f b c | cut -c1-10; chmod 700 b; cat b/f", "drwxr-x---\n-rw-r-----\ndr--r-xr-x\ndrwxr-xr-x\n1\n")
+    // A copy that belongs to somebody else is not run as the source's owner.
+    holds("[ $(id -u) = 0 ] || ! [ -u /usr/bin/su ] || ! [ -r /usr/bin/su ] || echo yes", "yes\n")
+    run("-p /usr/bin/su mine")
+    holds("[ -x mine ] && ! [ -u mine ] && echo plain", "plain\n")
+}
+
+func questions() {
+    fresh("echo 1 >a; echo 2 >b; mkdir d; echo old >d/a; echo old >d/b")
+    run("-i a b d", complaint: "cp: replace 'd/a'? cp: replace 'd/b'? ", answers: "n\ny\n")
+    holds("cat d/a d/b", "old\n2\n")
+    run("-n a b d")
+    holds("cat d/a", "old\n")
+    run("-in a d")
+    run("-ni a d", complaint: "cp: replace 'd/a'? ", answers: "y\n")
+    holds("cat d/a", "1\n")
+    let _ = shell("touch -t 202001010000 a; touch -t 202001010000 d/a; echo same >d/a; touch -t 202001010000 d/a; touch -t 202101010000 b")
+    run("-u a b d")
+    holds("cat d/a d/b", "same\n2\n")
+    let _ = shell("echo newer >a")
+    run("-u a d")
+    run("-u a unseen")
+    holds("cat d/a unseen", "newer\nnewer\n")
+}
+
+func mistakes() {
+    fresh("echo 1 >a; echo 2 >b; mkdir -p d/a t; mkfifo p; mkdir q; mkfifo q/p; echo 3 >q/r")
+    let usage = "usage: cp [-R [-H | -L | -P]] [-adfinpuv] [-T] SOURCE TARGET | cp [...] SOURCE... DIR | cp [...] -t DIR SOURCE...\n"
+    run("", complaint: usage, status: 1)
+    run("a", complaint: usage, status: 1)
+    run("-T a b d", complaint: usage, status: 1)
+    run("-x a b", complaint: "cp: unknown option -x\n{usage}", status: 1)
+    run("a b none", complaint: "cp: none: Not a directory\n", status: 1)
+    run("-t b a", complaint: "cp: b: Not a directory\n", status: 1)
+    run("none a t", complaint: "cp: none: No such file or directory\n", status: 1)
+    holds("cat t/a", "1\n")
+    run("a none/a", complaint: "cp: a to none/a: No such file or directory\n", status: 1)
+    run("a d", complaint: "cp: a to d/a: Is a directory\n", status: 1)
+    run("-n a d")
+    run("-R d a", complaint: "cp: d to a: Not a directory\n", status: 1)
+    run("-R q new", complaint: "cp: q/p: neither a file, a directory nor a link: not supported\n", status: 1)
+    holds("cat new/r", "3\n")
+    run("--preserve=some a b", complaint: "cp: --preserve=some: must be of mode, ownership, timestamps, links and all\n", status: 1)
+}

@@ -39,6 +39,7 @@ func main() {
     interrupted()
     asking()
     linking_at_once()
+    copying_at_once()
     closed_streams()
     terminals()
     moving_away()
@@ -288,6 +289,13 @@ func closed_streams() {
 func linking_at_once() {
     check("mkdir $b/many; for round in 1 2 3 4; do for p in 1 2 3 4; do $b/ln -sf -t $b/many $($b/seq -f \"$p-%g\" 1 300) 2>&1 & done; wait; done; cd $b/many; ls -A >../names; ../readlink * | ../cmp - ../names && ../wc -l <../names; cd ..; rm -r many names",
           "1200\n")
+}
+
+// Several copies of one tree to one place, whose directories each may be first with.
+func copying_at_once() {
+    let tree = "mkdir from; cd from; for i in 1 2 3 4 5 6 7 8; do mkdir -p d$i/e$i/g; echo $i >d$i/e$i/f; ln -s f d$i/e$i/l; done; cd .."
+    check("cd $b; {tree}; for round in 1 2 3 4 5 6; do for p in 1 2 3 4 5 6; do ./cp -R from/. to$round 2>&1 & done; wait; ./cp -R from/. too; diff -r to$round too; done; ls to1 | tr -d '\n'; rm -r from to1 to2 to3 to4 to5 to6 too",
+          "d1d2d3d4d5d6d7d8")
 }
 
 // A question comes after what was done before it.

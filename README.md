@@ -35,6 +35,7 @@ Each of these waits for something in Saw's standard library:
 - `cat FILE >>FILE` never ends: that the two are one file can't be told.
 - `ls -l` shows the numbers of a file's owner and group, since nothing gives their
   names. A terminal's width is what `COLUMNS` says, or else 80.
+- `cp -R` copies no pipe and no device, since `std` can't make one.
 - `date` can't set the clock, and takes no format that is not UTF-8 text.
 - `rm` and `mv` don't ask before they remove or replace a file that is
   write-protected, as they should at a terminal: neither can be told. `mv` can't

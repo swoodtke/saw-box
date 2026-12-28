@@ -4,6 +4,7 @@
 ?test -u	A sandbox on a Mac may take the bit from a file without a word.
 ?test -g	A sandbox on a Mac may take the bit from a file without a word.
 head file	It gives an option after an operand, which POSIX makes an operand.
+cp --parents b/c/d/file a/	`--parents` is refused.
 cut -d newline	A line holds no newline, so none has this delimiter and each goes out as it is.
 stat %unknown = ?	It has a `?` stand for a field that is not known, which is an error here.
 touch -t MMDDhhmm	It gives an option after an operand, which POSIX makes an operand.

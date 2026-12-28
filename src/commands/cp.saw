@@ -1,0 +1,452 @@
+//! `cp`.
+
+import std.directory.{Directory}
+import std.file.{File, FileKind, FileMetadata, TimeChange}
+import std.path.{Path, SystemText}
+import std.process.{Process}
+import std.systemerror.{SystemError, SystemErrorKind}
+import input.{reason}
+import ln.{is_directory, replace_with_link, within}
+import modes.{PERMISSIONS, SET_BITS}
+import names.{as_name}
+import options.{OptionReader}
+import paths.{base_name}
+import prompts.{Prompter}
+import showing.{tame}
+import streams.{OutputError, Streams}
+
+// What `OptionReader` answers for `--preserve`, which has no letter.
+static PRESERVE: UInt8 = 1
+// How much is read at a time.
+static PIECE: Int = 1 << 17
+// What the owner needs to put something into a directory.
+static USABLE: Int = 0o700
+
+struct Request {
+    is_deep: Bool
+    // Which links are followed: those that are named, and those come upon.
+    follows_named: Bool
+    follows_all: Bool
+    // Whether nothing is written to where a link leads that is there already. `-P`
+    // asks for that, and so do `-a` and `-d`.
+    replaces_links: Bool
+    forces: Bool
+    asks: Bool
+    spares: Bool
+    // `-u`: only over what is older.
+    is_update: Bool
+    tells: Bool
+    keeps_mode: Bool
+    keeps_owner: Bool
+    keeps_times: Bool
+    // Files with several names get as many in the copy.
+    keeps_links: Bool
+    // What new files are made without.
+    mask: Int
+}
+
+// What tells a file from every other.
+@synthesize
+struct Identity: Equatable, Hashable {
+    device: UInt64
+    inode: UInt64
+}
+
+// A directory that is being copied, and the ones it is in before it.
+struct Level: NoCopy {
+    source: Path
+    place: Path
+    data: FileMetadata
+    entries: Vector<Path>
+    next: Int
+    // Whether it was made here, and is to get its mode at the end.
+    is_made: Bool
+}
+
+struct Copier: NoCopy {
+    request: Request
+    prompter: Prompter
+    levels: Vector<Level>
+    // Whether what is copied gets the name that was given, and not one in a
+    // directory of that name.
+    is_target: Bool
+    // The directory that the tree in hand is copied to. It may be in the tree.
+    goal: FileMetadata?
+    // Where the first name of a file went that has several.
+    copied: Map<Identity, Path>
+    status: Int
+}
+
+/// `cp [-fiLnpPuv] [-T] SOURCE TARGET`, `cp [-fiLnpPuv] SOURCE... DIR`, the same
+/// with `-t DIR` before SOURCE, and with `-R` and one of `-H`, `-L` and `-P` for
+/// directories and all that is in them: copies files.
+///
+/// `-p` keeps the mode, the owner where that is allowed, and the times, and
+/// `--preserve=LIST` some of them. `-a` is `-RPp`, and keeps several names of a file.
+public func run_cp(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var request = Request(is_deep: false, follows_named: true, follows_all: true, replaces_links: false, forces: false, asks: false, spares: false, is_update: false,
+                          tells: false, keeps_mode: false, keeps_owner: false, keeps_times: false, keeps_links: false, mask: 0)
+    var links: UInt8 = 0
+    var is_file = false
+    var given: SystemText? = None
+    var reader = OptionReader("HLPRTadfinprt:uv\u{1}?", names: "archive=a dereference=L force=f interactive=i no-clobber=n no-dereference=P no-target-directory=T preserve=\u{1} recursive=R target-directory=t update=u verbose=v")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return cp_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x54 -> { is_file = true },
+            case 0x74 -> { given = option.raw },
+            case 0x52 -> { request.is_deep = true },
+            case 0x72 -> { request.is_deep = true },
+            case 0x61 -> {
+                request.is_deep = true
+                request.keep_all()
+                links = 0x50
+            },
+            case 0x64 -> {
+                request.keeps_links = true
+                links = 0x50
+            },
+            case 0x66 -> { request.forces = true },
+            // The last of these two counts.
+            case 0x69 -> {
+                request.asks = true
+                request.spares = false
+            },
+            case 0x6E -> {
+                request.asks = false
+                request.spares = true
+            },
+            case 0x70 -> { request.keep("mode,ownership,timestamps") },
+            case 0x75 -> { request.is_update = true },
+            case 0x76 -> { request.tells = true },
+            case letter -> {
+                if letter == PRESERVE {
+                    if not request.keep(if option.value.is_empty() { "mode,ownership,timestamps" } else { option.value }) {
+                        streams.complain("--preserve={option.value}: must be of mode, ownership, timestamps, links and all")
+                        return 1
+                    }
+                } else {
+                    links = letter
+                }
+            }
+        }
+    }
+    request.replaces_links = links == 0x50
+    // A tree is copied with the links in it, and a file from wherever it is.
+    if links == 0 { links = if request.is_deep { 0x50 } else { 0x4C } }
+    request.follows_all = links == 0x4C
+    request.follows_named = links != 0x50
+    let first = reader.operands()
+    let count = args.len() - first
+    if count < (if given.is_some() { 1 } else { 2 }) || (is_file && (given.is_some() || count != 2)) { return cp_usage(&var streams) }
+    let target = given ?? args[args.len() - 1]
+    let into = given.is_some() || (not is_file && is_directory(target, true))
+    if (given.is_some() || count > 2) && not is_directory(target, true) {
+        streams.complain("{target.shown()}: Not a directory")
+        return 1
+    }
+    request.mask = try Process.creation_mask() catch {
+        streams.complain("the mask for new files: {reason(error)}")
+        return 1
+    }
+    var copier = Copier(request: request, prompter: Prompter(), levels: [], is_target: not into, goal: None, copied: Map(), status: 0)
+    for i in first..(if given.is_some() { args.len() } else { args.len() - 1 }) {
+        try copier.copy_named(args[i], if into { place_in(target, args[i]) } else { target }, &var streams)
+    }
+    copier.status
+}
+
+func cp_usage(streams: &var Streams) -> Int {
+    streams.show_usage("cp [-R [-H | -L | -P]] [-adfinpuv] [-T] SOURCE TARGET | cp [...] SOURCE... DIR | cp [...] -t DIR SOURCE...")
+    1
+}
+
+// Where a source goes in a directory. What is in `..` goes into the directory
+// itself, and not to where the directory is.
+func place_in(directory: SystemText, source: SystemText) -> SystemText {
+    let name = base_name(source, as_name(""))
+    if name.is("..") { directory } else { within(directory, name) }
+}
+
+extension Request {
+    // Takes in what is to be kept. False for a word that is not known.
+    func keep(&var self, list: String) -> Bool {
+        for word in (try! list.split(",")).iter() {
+            match word {
+                case "mode" -> { self.keeps_mode = true },
+                case "ownership" -> { self.keeps_owner = true },
+                case "timestamps" -> { self.keeps_times = true },
+                case "links" -> { self.keeps_links = true },
+                case "all" -> { self.keep_all() },
+                case _ -> { return false }
+            }
+        }
+        true
+    }
+
+    func keep_all(&var self) {
+        self.keeps_mode = true
+        self.keeps_owner = true
+        self.keeps_times = true
+        self.keeps_links = true
+    }
+}
+
+// Makes a link where there was nothing a moment ago.
+func new_link(held: Path, place: Path) -> Result<Void, SystemError> {
+    try File.create_symbolic_link(held, place) catch {
+        return if error.kind() == SystemErrorKind.AlreadyExists { replace_with_link(held, place) } else { error }
+    }
+    return
+}
+
+extension Copier {
+    func fail(&var self, problem: String, streams: &var Streams) {
+        streams.complain(problem)
+        self.status = 1
+    }
+
+    // Copies what an operand names, with all that is in it.
+    func copy_named(&var self, source: SystemText, place: SystemText, streams: &var Streams) -> Result<Void, OutputError> {
+        self.goal = None
+        try self.copy_one(Path(source), Path(place), true, &var streams)
+        // The way back is held in a vector, so that no tree is too deep for the stack.
+        while not self.levels.is_empty() {
+            let top = self.levels.len() - 1
+            if self.levels[top].next == self.levels[top].entries.len() {
+                let level = self.levels.pop()!
+                self.finish(level.place, &level.data, level.is_made, &var streams)
+                continue
+            }
+            let entry = self.levels[top].entries[self.levels[top].next]
+            self.levels[top].next += 1
+            guard let name = entry.file_name() else { continue }
+            let next = self.levels[top].place.join(name)
+            try self.copy_one(entry, next, false, &var streams)
+        }
+        return
+    }
+
+    // Copies one file, or begins with a directory.
+    func copy_one(&var self, source: Path, place: Path, is_named: Bool, streams: &var Streams) -> Result<Void, OutputError> {
+        let follows = if is_named { self.request.follows_named } else { self.request.follows_all }
+        let data = try File.metadata(source, follow_links: follows) catch {
+            self.fail("{source.shown()}: {reason(error)}", &var streams)
+            return
+        }
+        // A link that is named may lead to where a tree goes. One that is found there
+        // would lead out of it.
+        if data.kind == FileKind.Directory { return self.begin(source, place, data, is_named && self.is_target && not self.request.replaces_links, &var streams) }
+        let is_link = data.kind == FileKind.SymbolicLink
+        // A link is put in the place of what is there, and other files are written
+        // to where a link there leads.
+        var there = try? File.metadata(place, follow_links: not is_link)
+        var is_old_link = false
+        if self.request.replaces_links && let old = try? File.metadata(place) && old.kind == FileKind.SymbolicLink {
+            there = old
+            is_old_link = true
+        }
+        if let old = there {
+            if old.is_same_file(&data) {
+                self.fail("{source.shown()} and {place.shown()} are the same file", &var streams)
+                return
+            }
+            if self.request.spares { return }
+            if old.kind == FileKind.Directory {
+                self.fail("{source.shown()} to {place.shown()}: Is a directory", &var streams)
+                return
+            }
+            if self.request.is_update && data.modified <= old.modified { return }
+            if self.request.asks && not self.prompter.agrees("replace '{place.shown()}'?", &var streams) { return }
+        }
+        if self.request.keeps_links && data.links > 1 && self.links_to_copy(place, &data, there.is_some()) { return self.tell(source, place, &var streams) }
+        // Without `-R` it is what can be read from any file that counts.
+        let done = if is_link {
+            self.copy_link(source, place, there.is_some(), &var streams)
+        } else if data.kind == FileKind.File || not self.request.is_deep {
+            self.copy_contents(source, place, &data, is_old_link, &var streams)
+        } else {
+            self.fail("{source.shown()}: neither a file, a directory nor a link: not supported", &var streams)
+            false
+        }
+        if not done { return }
+        if self.request.keeps_links && data.links > 1 { let _ = try! self.copied.insert(Identity(device: data.device, inode: data.inode), place) }
+        self.tell(source, place, &var streams)
+    }
+
+    func tell(&self, source: Path, place: Path, streams: &var Streams) -> Result<Void, OutputError> {
+        if not self.request.tells { return }
+        streams.out.write("'{tame(source.shown())}' -> '{tame(place.shown())}'\n")
+    }
+
+    // Gives the copy of a file one more name. False when there is no copy yet, or
+    // it can't have one here, and then it is copied again.
+    func links_to_copy(&var self, place: Path, data: &FileMetadata, is_there: Bool) -> Bool {
+        guard let first = self.copied.get(&Identity(device: data.device, inode: data.inode)) else { return false }
+        if is_there {
+            guard let old = try? File.metadata(place) else { return false }
+            if let copy = try? File.metadata(first) && copy.is_same_file(&old) { return true }
+            if (try? File.remove(place)).is_none() { return false }
+        }
+        (try? File.create_hard_link(first, place)).is_some()
+    }
+
+    func copy_link(&var self, source: Path, place: Path, is_there: Bool, streams: &var Streams) -> Bool {
+        let held = try File.read_symbolic_link(source) catch {
+            self.fail("{source.shown()}: {reason(error)}", &var streams)
+            return false
+        }
+        try (if is_there { replace_with_link(held, place) } else { new_link(held, place) }) catch {
+            self.fail("{source.shown()} to {place.shown()}: {reason(error)}", &var streams)
+            return false
+        }
+        if self.request.keeps_owner || self.request.keeps_times {
+            guard let data = try? File.metadata(source) else { return true }
+            if self.request.keeps_owner { let _ = File.set_owner(place, owner: data.owner, group: data.group, follow_links: false) }
+            if self.request.keeps_times {
+                let _ = File.set_times(place, accessed: TimeChange.To(time: data.accessed), modified: TimeChange.To(time: data.modified), follow_links: false)
+            }
+        }
+        true
+    }
+
+    // Copies what is in a file. The source is open before anything of the target is
+    // lost.
+    func copy_contents(&var self, source: Path, place: Path, data: &FileMetadata, is_link_there: Bool, streams: &var Streams) -> Bool {
+        var from = try File.open(source) catch {
+            self.fail("{source.shown()}: {reason(error)}", &var streams)
+            return false
+        }
+        // One that is to get its owner's rights is for nobody else before it has.
+        let mode = data.mode & (if self.request.keeps_mode { USABLE } else { PERMISSIONS })
+        // Names that go together there may not here, and what is written to one of
+        // them would be in all.
+        let has_names = if let old = try? File.metadata(place) { old.links > 1 && old.kind == FileKind.File } else { false }
+        if is_link_there || (self.request.keeps_links && has_names) { let _ = File.remove(place) }
+        var to = try self.open_target(place, mode) catch {
+            self.fail("{source.shown()} to {place.shown()}: {reason(error)}", &var streams)
+            return false
+        }
+        while {
+            let piece = try from.read(size: PIECE) catch {
+                self.fail("{source.shown()}: {reason(error)}", &var streams)
+                return false
+            }
+            if piece.is_empty() { break }
+            let _ = try to.write(piece) catch {
+                self.fail("{place.shown()}: {reason(error)}", &var streams)
+                return false
+            }
+        }
+        // A disk behind a network may only say here that a write failed.
+        try to.close() catch {
+            self.fail("{place.shown()}: {reason(error)}", &var streams)
+            return false
+        }
+        self.keep(place, &data, &var streams)
+        true
+    }
+
+    func open_target(&self, place: Path, mode: Int) -> Result<File, SystemError> {
+        let opened = File.create(place, mode: mode)
+        match move opened {
+            case Ok(file) -> { return move file },
+            case Err(error) -> {
+                // What can't be written may go, and a new one come.
+                if not self.request.forces || (try? File.remove(place)).is_none() { return error }
+                return File.create_new(place, mode: mode)
+            }
+        }
+    }
+
+    // Gives a copy what it is to keep of its source.
+    func keep(&var self, place: Path, data: &FileMetadata, streams: &var Streams) {
+        var is_owned = true
+        if self.request.keeps_owner {
+            // Most people may not give a file away, and that is no mistake.
+            is_owned = (try? File.set_owner(place, owner: data.owner, group: data.group)).is_some()
+        }
+        if self.request.keeps_mode {
+            // Nobody is to run it as the one who owned the source.
+            let mode = if is_owned { data.mode } else { data.mode & (0o7777 ^ SET_BITS) }
+            try File.set_mode(place, mode) catch { self.fail("{place.shown()}: its mode: {reason(error)}", &var streams) }
+        }
+        if self.request.keeps_times {
+            try File.set_times(place, accessed: TimeChange.To(time: data.accessed), modified: TimeChange.To(time: data.modified)) catch {
+                self.fail("{place.shown()}: its times: {reason(error)}", &var streams)
+            }
+        }
+    }
+
+    // Begins with a directory: makes it where it is to be, and has what is in it
+    // copied next.
+    func begin(&var self, source: Path, place: Path, data: FileMetadata, follows: Bool, streams: &var Streams) -> Result<Void, OutputError> {
+        if not self.request.is_deep {
+            self.fail("{source.shown()}: Is a directory", &var streams)
+            return
+        }
+        if let goal = self.goal && goal.is_same_file(&data) {
+            self.fail("{source.shown()}: a directory can't be copied into itself", &var streams)
+            return
+        }
+        // Only a followed link leads back to where it is.
+        for i in 0..self.levels.len() {
+            if self.levels[i].data.is_same_file(&data) {
+                self.fail("{source.shown()}: a directory that it is in itself; not copied again", &var streams)
+                return
+            }
+        }
+        var is_made = false
+        if let old = try? File.metadata(place, follow_links: follows) {
+            if old.is_same_file(&data) {
+                self.fail("{source.shown()} and {place.shown()} are the same file", &var streams)
+                return
+            }
+            if old.kind != FileKind.Directory {
+                self.fail("{source.shown()} to {place.shown()}: Not a directory", &var streams)
+                return
+            }
+        } else {
+            is_made = true
+            try self.make_directory(place, data.mode) catch {
+                // Somebody else may have made it meanwhile.
+                if not Directory.exists(place) {
+                    self.fail("{source.shown()} to {place.shown()}: {reason(error)}", &var streams)
+                    return
+                }
+                is_made = false
+            }
+            if is_made { try self.tell(source, place, &var streams) }
+        }
+        if self.goal.is_none() { self.goal = try? File.metadata(place, follow_links: true) }
+        var entries: Vector<Path> = []
+        match Directory.list(source) {
+            case Ok(found) -> { entries = move found },
+            case Err(error) -> { self.fail("{source.shown()}: {reason(error)}", &var streams) }
+        }
+        entries.sort()
+        try! self.levels.push(Level(source: source, place: place, data: data, entries: move entries, next: 0, is_made: is_made))
+        return
+    }
+
+    // The owner can always fill it, and others get no more than they will have.
+    func make_directory(&self, place: Path, mode: Int) -> Result<Void, SystemError> {
+        try Directory.create(place, mode: (mode & PERMISSIONS) | USABLE)
+        if (self.request.mask & USABLE) == 0 { return }
+        File.set_mode(place, (mode & PERMISSIONS & (PERMISSIONS ^ self.request.mask)) | USABLE)
+    }
+
+    // Gives a directory its mode once all is in it.
+    func finish(&var self, place: Path, data: &FileMetadata, is_made: Bool, streams: &var Streams) {
+        let mode = data.mode & PERMISSIONS & (PERMISSIONS ^ self.request.mask)
+        // What it has of the directory that it is in stays.
+        if is_made && not self.request.keeps_mode && let now = try? File.metadata(place) && (now.mode & PERMISSIONS) != mode {
+            try File.set_mode(place, mode | (now.mode & SET_BITS)) catch { self.fail("{place.shown()}: its mode: {reason(error)}", &var streams) }
+        }
+        self.keep(place, &data, &var streams)
+    }
+}

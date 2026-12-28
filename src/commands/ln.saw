@@ -98,11 +98,14 @@ func ln_usage(streams: &var Streams) -> Int {
     1
 }
 
-func is_directory(path: SystemText, follows: Bool) -> Bool {
+/// Whether there is a directory by a name, or by a link of that name when
+/// `follows` says so.
+public func is_directory(path: SystemText, follows: Bool) -> Bool {
     if let data = try? File.metadata(Path(path), follow_links: follows) { data.kind == FileKind.Directory } else { false }
 }
 
-func within(directory: SystemText, name: SystemText) -> SystemText {
+/// The path of `name` in a directory.
+public func within(directory: SystemText, name: SystemText) -> SystemText {
     joined(if directory.ends_with("/") { directory } else { joined(directory, as_name("/")) }, name)
 }
 
@@ -165,6 +168,13 @@ func replace(source: SystemText, place: SystemText, request: &Request) -> Result
         if not request.is_symbolic && are_one(passing, Path(place)) { let _ = File.remove(passing) }
         return
     }
+}
+
+/// Puts a link that holds `held` in the place of what is there, which is only gone
+/// once the link has its name.
+public func replace_with_link(held: Path, place: Path) -> Result<Void, SystemError> {
+    let request = Request(is_symbolic: true, follows: false, is_relative: false, replaces: true, asks: false, tells: false)
+    replace(try held.to_system_text(), try place.to_system_text(), &request)
 }
 
 func are_one(a: Path, b: Path) -> Bool {
