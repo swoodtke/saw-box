@@ -11,7 +11,7 @@ import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
 import input.{is_missing, reason}
 import options.{OptionReader}
-import prompts.{Prompter}
+import prompts.{Prompter, is_protected}
 import showing.{tame}
 import streams.{OutputError, Streams}
 
@@ -21,6 +21,8 @@ struct Request {
     empty: Bool
     force: Bool
     asks: Bool
+    // Whether to ask about what is write-protected, though nothing else is asked.
+    guards: Bool
     tells: Bool
     // Whether directories get all their owner's rights before they are emptied.
     opens: Bool
@@ -38,11 +40,12 @@ struct Level: NoCopy {
 }
 
 /// `rm [-dfiRrv] FILE...`: removes files, with `-d` empty directories too, and
-/// with `-r` directories and all that is in them. `-i` asks before each.
+/// with `-r` directories and all that is in them. `-i` asks before each. Without
+/// `-f` somebody at a terminal is asked about what is write-protected.
 ///
 /// `.`, `..` and the root are refused.
 public func run_rm(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
-    var request = Request(trees: false, empty: false, force: false, asks: false, tells: false, opens: false)
+    var request = Request(trees: false, empty: false, force: false, asks: false, guards: false, tells: false, opens: false)
     var reader = OptionReader("dfiRrv", names: "dir=d force=f interactive=i recursive=r verbose=v")
     while {
         let found = try reader.next(&args) catch {
@@ -67,6 +70,7 @@ public func run_rm(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
     }
     let first = reader.operands()
     if first == args.len() { return if request.force { 0 } else { rm_usage(&var streams) } }
+    request.guards = not request.force && streams.can_answer()
     var prompter = Prompter()
     var status = 0
     for i in first..args.len() {
@@ -146,7 +150,7 @@ public func remove_whole(path: Path, streams: &var Streams) -> Result<Bool, Outp
 public func remove_own(path: Path, streams: &var Streams) -> Result<Bool, OutputError> { remove_all(path, true, &var streams) }
 
 func remove_all(path: Path, opens: Bool, streams: &var Streams) -> Result<Bool, OutputError> {
-    let request = Request(trees: true, empty: false, force: true, asks: false, tells: false, opens: opens)
+    let request = Request(trees: true, empty: false, force: true, asks: false, guards: false, tells: false, opens: opens)
     var prompter = Prompter()
     let kind = try kind_of(path) catch {
         streams.complain("{path.shown()}: {reason(error)}")
@@ -212,7 +216,8 @@ func enter(path: Path, request: &Request, levels: &var Vector<Level>, prompter: 
         case Err(error) -> { problem = reason(error) }
     }
     // An empty one is asked about once, when it goes.
-    if request.asks && not entries.is_empty() && not prompter.agrees("go into directory '{path.shown()}'?", &var streams) {
+    let guarded = request.guards && is_protected(path)
+    if (request.asks || guarded) && not entries.is_empty() && not prompter.agrees("go into {protection(guarded)}directory '{path.shown()}'?", &var streams) {
         return false
     }
     entries.sort()
@@ -220,13 +225,16 @@ func enter(path: Path, request: &Request, levels: &var Vector<Level>, prompter: 
     true
 }
 
+func protection(guarded: Bool) -> String { if guarded { "write-protected " } else { "" } }
+
 // Removes one file, link or empty directory. `kept` says afterwards whether it is
 // still there, for whichever reason. When it can't be removed the complaint is
 // `problem`, if there is one, and else what the system says.
 func remove_entry(path: Path, is_directory: Bool, request: &Request, prompter: &var Prompter, streams: &var Streams,
                   kept: &var Bool, problem: String? = None) -> Result<Bool, OutputError> {
     let what = if is_directory { "directory " } else { "" }
-    if request.asks && not prompter.agrees("remove {what}'{path.shown()}'?", &var streams) {
+    let guarded = request.guards && is_protected(path)
+    if (request.asks || guarded) && not prompter.agrees("remove {protection(guarded)}{what}'{path.shown()}'?", &var streams) {
         kept = true
         return true
     }

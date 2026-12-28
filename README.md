@@ -43,8 +43,6 @@ Each of these waits for something in Saw's standard library:
 - `cp -a` and `cp -p` leave out extended attributes and access lists, such as a
   Finder tag or a capability, and `mv` to another file system loses them.
 - `date` can't set the clock, and takes no format that is not UTF-8 text.
-- `rm` and `mv` don't ask before they remove or replace a file that is
-  write-protected, as they should at a terminal.
 - `rm -r` and `chmod -R` in a directory where others may write are not safe from
   them: a directory can't be held while its files are changed, so a link put in
   the place of one at the right moment is followed. Nor can `rm -r` remove a tree

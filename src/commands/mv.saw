@@ -10,16 +10,18 @@ import ln.{passing_name}
 import names.{as_name, joined}
 import options.{OptionReader}
 import paths.{base_name}
-import prompts.{Prompter}
+import prompts.{Prompter, is_protected}
 import rm.{refusal, remove_own, remove_whole, without_slashes}
 import showing.{tame}
 import streams.{OutputError, Streams}
 
 /// `mv [-finv] SOURCE TARGET` and `mv [-finv] SOURCE... DIR`: gives files another
 /// name, or puts them into a directory. What is there already is replaced, with
-/// `-i` after a question and with `-n` not at all.
+/// `-i` after a question and with `-n` not at all. Without `-f` somebody at a
+/// terminal is asked before what is write-protected goes.
 public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var asks = false
+    var forces = false
     var spares = false
     var tells = false
     var reader = OptionReader("finv", names: "force=f interactive=i no-clobber=n verbose=v")
@@ -33,10 +35,12 @@ public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
             // Of these three the last one counts.
             case 0x66 -> {
                 asks = false
+                forces = true
                 spares = false
             },
             case 0x69 -> {
                 asks = true
+                forces = false
                 spares = false
             },
             case 0x6E -> { spares = true },
@@ -51,6 +55,7 @@ public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
         streams.complain("{target.shown()}: Not a directory")
         return 1
     }
+    let guards = not forces && streams.can_answer()
     var prompter = Prompter()
     var status = 0
     for i in first..args.len() - 1 {
@@ -73,8 +78,9 @@ public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
         } else {
             joined(joined(target, as_name("/")), base_name(source, as_name("")))
         }
-        if (asks || spares) && (try? File.metadata(Path(place))).is_some() {
-            if spares || not prompter.agrees("replace '{place.shown()}'?", &var streams) { continue }
+        let guarded = guards && is_protected(Path(place))
+        if (asks || spares || guarded) && (try? File.metadata(Path(place))).is_some() {
+            if spares || not prompter.agrees("replace {if guarded { "write-protected " } else { "" }}'{place.shown()}'?", &var streams) { continue }
         }
         try File.rename(Path(source), Path(place)) catch {
             if error.kind() == SystemErrorKind.DifferentFileSystem {

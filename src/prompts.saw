@@ -1,11 +1,22 @@
 //! Questions that a command asks before it does something.
 
 import std.data.{Data}
+import std.file.{File, FileAccess, FileKind}
+import std.path.{Path}
 import input.{reason, title}
 import lines.{Lines}
 import names.{as_name}
 import showing.{tame}
 import streams.{Streams}
+
+/// Whether a file may not be written by whoever runs this. A link has no say in
+/// that, and what it leads to is not what is asked about.
+public func is_protected(path: Path) -> Bool {
+    guard let data = try? File.metadata(path) else { return false }
+    if data.kind == FileKind.SymbolicLink { return false }
+    guard let may_write = try? File.permits(path, FileAccess.Write) else { return false }
+    not may_write
+}
 
 /// Asks on standard error, and reads the answers from standard input.
 public struct Prompter: NoCopy {

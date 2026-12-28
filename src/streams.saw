@@ -192,6 +192,9 @@ extension Streams {
         Streams(name: name, out: Output.memory(), err: Output.memory(), given: input)
     }
 
+    /// Whether somebody sits at standard input who could answer a question.
+    public func can_answer(&self) -> Bool { self.given.is_none() && File.stdin().is_terminal() }
+
     /// Opens the file that an operand names, or standard input for `-`. When it
     /// can't be read, complains, unless it is to be `quiet`, and returns `None`.
     ///

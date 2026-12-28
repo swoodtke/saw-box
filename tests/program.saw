@@ -41,6 +41,7 @@ func main() {
     interrupted()
     asking()
     own_output()
+    guarding()
     linking_at_once()
     copying_at_once()
     closed_streams()
@@ -302,6 +303,31 @@ func copying_at_once() {
     let tree = "mkdir from; cd from; for i in 1 2 3 4 5 6 7 8; do mkdir -p d$i/e$i/g; echo $i >d$i/e$i/f; ln -s f d$i/e$i/l; done; cd .."
     check("cd $b; {tree}; for round in 1 2 3 4 5 6; do for p in 1 2 3 4 5 6; do ./cp -R from/. to$round 2>&1 & done; wait; ./cp -R from/. too; diff -r to$round too; done; ls to1 | tr -d '\n'; rm -r from to1 to2 to3 to4 to5 to6 too",
           "d1d2d3d4d5d6d7d8")
+}
+
+// Somebody at a terminal is asked about what may not be written. `typed` is what is
+// typed, a line for each question.
+func guarding() {
+    check("[ $(id -u) = 0 ] || echo no", "no\n")
+    let front = "cd $b; rm -rf shut; mkdir shut; cd shut; echo 1 >a; echo 2 >b; echo 3 >c; chmod 400 a b; ln -s a l; mkdir -p d/e none; echo 4 >d/f; chmod 500 d none"
+    guards("{front}", "y\\nn\\n", "../rm l a b c; ../ls -1", "rm: remove write-protected 'a'? rm: remove write-protected 'b'? b\nd\nnone\n")
+    guards("{front}", "", "../rm -f a b; ../ls -1", "c\nd\nl\nnone\n")
+    guards("{front}", "n\\ny\\n", "../rm -r d none; ../ls -1", "rm: go into write-protected directory 'd'? rm: remove write-protected directory 'none'? a\nb\nc\nd\nl\n")
+    guards("{front}", "n\\n", "../rm -i a; cat a", "rm: remove write-protected 'a'? 1\n")
+    guards("{front}", "n\\ny\\n", "../mv c a; ../mv c b; cat a b", "mv: replace write-protected 'a'? mv: replace write-protected 'b'? 1\n3\n")
+    guards("{front}", "", "../mv -f c a; ../mv b new; ../mv -n new a; cat a new", "3\n2\n")
+    // Nobody is asked where nobody can answer.
+    check("{front}; ../rm a 2>&1; ../mv c b 2>&1; ls | tr '\\n' ' '; chmod 700 d none; cd ..; rm -r shut", "b d l none ")
+}
+
+func guards(front: String, typed: String, line: String, want: String) {
+    // What is typed comes once the terminal is told not to repeat it. The input
+    // stays open until the end, for the Mac's `script` may lose what is typed right
+    // before it closes.
+    let quiet = on_terminal("stty -echo; : >../shut-ready; {line}; : >../shut-done")
+    let typing = "wait_for() \{ i=0; until [ -e $1 ] || [ $i -ge 400 ]; do sleep 0.05; i=$((i + 1)); done; }; wait_for ../shut-ready; printf '{typed}'; wait_for ../shut-done"
+    let got = shell("{front}; ({typing}) | {quiet} | tr -d '\\r\\004\\010' | sed 's/^^D//'; chmod 700 d none 2>/dev/null; cd ..; rm -r shut shut-ready shut-done")
+    assert(got.stdout == want, "{line} with <{typed}>: wrote <{got.stdout}>, not <{want}>")
 }
 
 // A file that gets what is read from it would never end.
