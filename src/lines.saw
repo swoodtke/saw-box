@@ -1,6 +1,7 @@
 //! An input a line at a time.
 
 import std.data.{Data}
+import std.file.{FileMetadata}
 import std.systemerror.{SystemError}
 import input.{Input}
 import streams.{Output}
@@ -21,6 +22,9 @@ extension Lines {
     public init(input: Input, ending: UInt8 = 0x0A) -> Lines {
         Lines(input: move input, ending: ending, held: Data(), at: 0, ended: false)
     }
+
+    /// What is known of the file they are in, or `None` for a test's.
+    public func metadata(&self) -> FileMetadata? { self.input.metadata() }
 
     /// The next line without its ending, or `None` when there is no other.
     ///

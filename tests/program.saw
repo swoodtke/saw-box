@@ -40,6 +40,7 @@ func main() {
     copies()
     interrupted()
     asking()
+    own_output()
     linking_at_once()
     copying_at_once()
     closed_streams()
@@ -236,8 +237,8 @@ func by_name() {
     follow("-F f", "see 1; echo 3 >>f; mv f h; told; echo 45 >f; see '1\n3\n45'",
            "1\n3\n45\n", complaints: "tail: f: gone\n")
     follow("-F f", "see 1; echo 345 >h; mv h f; see '1\n345'", "1\n345\n", complaints: "tail: f: another file now\n")
-    // Another file of the same size is known for one when it grows.
-    follow("-F f", "see 1; echo 3 >h; mv h f; sleep 0.2; echo 4 >>f; see '1\n3\n4'", "1\n3\n4\n",
+    // Another file is one, though it is as long.
+    follow("-F f", "see 1; echo 3 >h; mv h f; see '1\n3'", "1\n3\n",
            complaints: "tail: f: another file now\n")
     // A name that is a link leads to the file.
     follow("-F h", "told; ln -s f h; see 1; echo 3 >>f; see '1\n3'", "1\n3\n", complaints: "tail: h: No such file or directory\n")
@@ -301,6 +302,34 @@ func copying_at_once() {
     let tree = "mkdir from; cd from; for i in 1 2 3 4 5 6 7 8; do mkdir -p d$i/e$i/g; echo $i >d$i/e$i/f; ln -s f d$i/e$i/l; done; cd .."
     check("cd $b; {tree}; for round in 1 2 3 4 5 6; do for p in 1 2 3 4 5 6; do ./cp -R from/. to$round 2>&1 & done; wait; ./cp -R from/. too; diff -r to$round too; done; ls to1 | tr -d '\n'; rm -r from to1 to2 to3 to4 to5 to6 too",
           "d1d2d3d4d5d6d7d8")
+}
+
+// A file that gets what is read from it would never end.
+func own_output() {
+    let own = "the input is the output too"
+    let lines = "ulimit -t 5; ulimit -f 200; cd $b; printf 'a\\nb\\n' >own"
+    check("{lines}; ./cat own 2>&1 >>own; echo $?; ./cat <own 2>&1 >>own; cat own", "cat: own: {own}\n1\ncat: standard input: {own}\na\nb\n")
+    check("{lines}; ./cut -c1 own 2>&1 >>own; ./uniq own 2>&1 >>own; ./tr a b <own 2>&1 >>own; ./grep a own 2>&1 >>own; cat own", "cut: own: {own}\nuniq: own: {own}\ntr: standard input: {own}\ngrep: own: {own}\na\nb\n")
+    check("{lines}; ./od own 2>&1 >>own | head -n 1; cat own | head -n 2", "od: own: {own}\na\nb\n")
+    // `uniq` would have emptied it first.
+    check("{lines}; ln -s own to; ./uniq own own 2>&1; ./uniq to ./own 2>&1; rm to; cat own", "uniq: own: {own}\nuniq: ./own: {own}\na\nb\n")
+    // The other files are read all the same, and one that is empty has no end to come.
+    check("{lines}; echo c >more; ./cat own more 2>/dev/null >>own; cat own; ./cat own more 2>err >own; cat err own; rm more err", "a\nb\nc\nc\n")
+    // What has its answer before it writes, or knows how much there was, may do so.
+    check("{lines}; ./wc -l <own >>own; ./sort own >>own; ./tail -n 1 own >>own; ./tail -n +5 own >>own; ./head -n 1 own >>own; ./grep -c a own >>own; cat own | tr -d ' ' | tr '\\n' ' '", "a b 2 2 a b b a b b a 4 ")
+    // What is gathered when a file is opened is written before it is read: a last
+    // line without an ending, and the word on a file that is binary.
+    let after = "{lines}; printf c >more; printf 'c\\0\\n' >odd"
+    check("{after}; ./grep -h c more own 2>&1 >own; cat own; ./cut -c1- more own 2>&1 >own; cat own", "grep: own: {own}\nc\ncut: own: {own}\nc\n")
+    check("{after}; mkdir in; mv odd own in; cd in; ../grep -r c . 2>&1 >own; cat own; cd ..; rm -r in", "grep: ./own: {own}\nbinary file ./odd matches\n")
+    check("{after}; ./tail -q -n +1 more own >own; cat own; echo; ./tail -q -c +1 more own >own; cat own; echo; ./tail -v -n +1 own >own; cat own", "cc\ncc\n==> own <==\n==> own <==\n")
+    // What would go on with it for ever has it left out, and serves the others.
+    check("{lines}; ./tail -f own 2>&1 >>own; echo $?; ./tail -f own 2>&1 >own; cat own", "tail: own: {own}\n1\ntail: own: {own}\n")
+    check("{lines}; ./tee -a own more <own 2>&1; echo $?; ./tee more <own 2>&1 >>own; cat own more", "tee: own: {own}\na\nb\n1\ntee: standard output: {own}\na\nb\na\nb\n")
+    check("{lines}; ./tee -a own <own >>own 2>&1; ./tee own <own 2>&1; cat own", "")
+    // A terminal is both, and that is nothing to refuse.
+    check("{on_terminal("$b/tail -f -; echo $?")} | tr -d '\\r\\004\\010^D'", "0\n")
+    check("rm $b/own $b/more $b/odd", "")
 }
 
 // A question comes after what was done before it.

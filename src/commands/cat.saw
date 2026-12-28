@@ -69,7 +69,7 @@ public func run_cat(args: &[SystemText], streams: &var Streams) -> Result<Int, O
     var status = 0
     for i in first..args.len().max(first + 1) {
         let operand = if i < args.len() { args[i] } else { as_name("-") }
-        guard var input = streams.open(operand) else {
+        guard var input = streams.open(operand, passes_on: true) else {
             status = 1
             continue
         }

@@ -337,7 +337,7 @@ extension Grep {
 
     // Searches one file, or standard input for `-`.
     func search(&var self, operand: SystemText, streams: &var Streams) -> Result<Void, OutputError> {
-        guard var input = streams.open(operand, quiet: self.request.is_silent) else {
+        guard var input = streams.open(operand, quiet: self.request.is_silent, passes_on: self.request.report == Report.Lines) else {
             self.has_failed = true
             return
         }

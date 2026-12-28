@@ -1,7 +1,7 @@
 //! Where a command reads: a file, or standard input, a piece at a time.
 
 import std.data.{Data}
-import std.file.{File}
+import std.file.{File, FileMetadata}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemError, SystemErrorKind}
 
@@ -66,17 +66,14 @@ extension Input {
         None
     }
 
+    /// What is known of the file it is, or `None` for a test's.
+    public func metadata(&self) -> FileMetadata? { if let file = self.file { try? file.metadata() } else { None } }
+
     /// Goes to the byte that `offset` others come before, in an input that has a
     /// place.
     public func move_to(&self, offset: Int) {
         if let file = self.file { let _ = file.seek_start(offset) }
     }
-}
-
-/// The size of the file that `path` leads to, or `None` when there is none.
-public func size_at(path: SystemText) -> Int? {
-    guard let data = try? File.metadata(Path(path), follow_links: true) else { return None }
-    data.size
 }
 
 /// What a complaint calls the file that `operand` names.

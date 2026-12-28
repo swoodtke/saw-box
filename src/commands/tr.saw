@@ -468,7 +468,7 @@ func tr_usage(streams: &var Streams) -> Int {
 }
 
 func copy(work: &Work, streams: &var Streams) -> Result<Int, OutputError> {
-    guard var input = streams.open(as_name("-")) else { return 1 }
+    guard var input = streams.open(as_name("-"), passes_on: true) else { return 1 }
     var last = DELETED
     // A character that a piece cut waits here for the rest of it.
     var held = Data()

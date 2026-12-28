@@ -6,10 +6,10 @@
 
 import std.data.{Data}
 import std.directory.{Directory}
-import std.file.{File}
+import std.file.{File, FileKind, FileMetadata}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
-import input.{Input, reason}
+import input.{Input, reason, title}
 import showing.{tame}
 
 // How much is gathered before it is written.
@@ -63,6 +63,17 @@ extension Output {
     /// The same, but after what the file holds already.
     public static func append(path: SystemText) -> Result<Output, SystemError> {
         Output.to(try File.open_append(Path(path)))
+    }
+
+    /// What is known of the file it goes to, or `None` for a test's.
+    public func metadata(&self) -> FileMetadata? { if let file = self.file { try? file.metadata() } else { None } }
+
+    /// Whether what is written here goes to the file that `input` reads.
+    public func feeds(&self, input: &Input) -> Bool {
+        guard let source = input.metadata() else { return false }
+        if source.kind != FileKind.File { return false }
+        guard let target = self.metadata() else { return false }
+        target.is_same_file(&source)
     }
 
     /// Whether it goes to a terminal.
@@ -183,7 +194,30 @@ extension Streams {
 
     /// Opens the file that an operand names, or standard input for `-`. When it
     /// can't be read, complains, unless it is to be `quiet`, and returns `None`.
-    public func open(&var self, operand: SystemText, quiet: Bool = false) -> Input? {
+    ///
+    /// `passes_on` says that what is read is written before the rest is read. The
+    /// file that standard output goes to would then never end, and is an error.
+    public func open(&var self, operand: SystemText, quiet: Bool = false, passes_on: Bool = false) -> Input? {
+        let opened = self.open_any(operand, quiet)
+        guard let input = move opened else { return None }
+        if passes_on && self.is_fed_by(&input) {
+            if not quiet { self.complain("{title(operand)}: the input is the output too") }
+            return None
+        }
+        move input
+    }
+
+    // Whether an input holds what was written here, and gets what will be.
+    func is_fed_by(&var self, input: &Input) -> Bool {
+        if not self.out.feeds(&input) { return false }
+        // What is gathered counts too, for the first read would write it. An error
+        // is kept for the next flush.
+        let _ = self.out.flush()
+        // Nothing comes of an empty one.
+        if let source = input.metadata() { source.size > 0 } else { false }
+    }
+
+    func open_any(&var self, operand: SystemText, quiet: Bool) -> Input? {
         if operand.is("-") {
             return if let given = self.given { Input.memory(given) } else { Input.standard() }
         }

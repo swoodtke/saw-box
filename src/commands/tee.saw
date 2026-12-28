@@ -52,6 +52,21 @@ public func run_tee(args: &[SystemText], streams: &var Streams) -> Result<Int, O
     }
     guard var input = streams.open(as_name("-")) else { return 1 }
     var shown = true
+    // A file that gets what is read from it never ends, unless it is empty.
+    if let source = input.metadata() && source.size > 0 {
+        for i in 0..copies.len() {
+            let is_fed = if let output = copies[i].output { output.feeds(&input) } else { false }
+            if not is_fed { continue }
+            streams.complain("{copies[i].path.shown()}: the input is the output too")
+            copies[i].output = None
+            status = 1
+        }
+        if streams.out.feeds(&input) {
+            streams.complain("standard output: the input is the output too")
+            shown = false
+            status = 1
+        }
+    }
     while {
         let piece = try input.read() catch {
             streams.complain("standard input: {reason(error)}")

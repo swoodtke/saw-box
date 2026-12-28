@@ -1,11 +1,12 @@
 //! `tail`.
 
+import std.file.{File}
+import std.path.{Path, SystemText}
 import std.data.{Data}
-import std.path.{SystemText}
 import std.systemerror.{SystemError}
 import arguments.{read_count}
 import head.{first_lines}
-import input.{Input, reason, size_at, title}
+import input.{Input, reason, title}
 import names.{as_name}
 import options.{OptionReader, name_of}
 import sleep.{parse_interval}
@@ -117,8 +118,15 @@ public func run_tail(args: &[SystemText], streams: &var Streams) -> Result<Int, 
         var opened = streams.open(operand)
         if opened.is_none() { status = 1 }
         if &var input = opened {
+            if request.follow && streams.out.feeds(&input) {
+                streams.complain("{title(operand)}: the input is the output too")
+                status = 1
+                continue
+            }
             if titled { try write_title(operand, last >= 0, &var streams) }
             last = files.len()
+            // The file may be the output, and is as long as it is with this.
+            try streams.out.flush()
             try copy_end(&var input, &request, &var streams) catch {
                 match error {
                     case Reading(problem) -> {
@@ -184,26 +192,35 @@ func copy_end(input: &var Input, request: &Request, streams: &var Streams) -> Re
                 try last_lines(&var input, place.at, place.size, request.count) catch { return reading(error) }
             }
             input.move_to(start)
-            return copy_rest(&var input, &var streams)
+            return copy_rest(&var input, place.size - start, &var streams)
         }
     }
     copy_held(&var input, &request, &var streams)
 }
 
-// Copies all that is left of `input`. What there is goes out before each read,
-// which may wait.
-func copy_rest(input: &var Input, streams: &var Streams) -> Result<Void, CopyError> {
+// Copies all that is left of `input`, or `most` bytes: what a file had at first,
+// for its end may go on and on when it gets what is written here. What there is
+// goes out before each read, which may wait.
+func copy_rest(input: &var Input, most: Int?, streams: &var Streams) -> Result<Void, CopyError> {
+    var left = most ?? Int.max
     while {
+        if left == 0 { return }
         try streams.out.flush() catch { return CopyError.Writing(failure: error) }
         let piece = try input.read() catch { return reading(error) }
         if piece.is_empty() { return }
-        try streams.out.write_bytes(piece) catch { return CopyError.Writing(failure: error) }
+        let count = piece.len().min(left)
+        input.give_back(piece.len() - count)
+        left -= count
+        try streams.out.write_bytes(piece.slice(0, count)!) catch { return CopyError.Writing(failure: error) }
     }
 }
 
 // Passes over the lines or bytes before the one to begin with, and copies the
 // rest.
 func copy_from(input: &var Input, request: &Request, streams: &var Streams) -> Result<Void, CopyError> {
+    // How much the file has at first, where it says so.
+    var held: Int? = None
+    if let place = input.place() && place.size > place.at { held = place.size - place.at }
     var left = request.count - 1
     while left > 0 {
         let piece = try input.read() catch { return reading(error) }
@@ -219,8 +236,9 @@ func copy_from(input: &var Input, request: &Request, streams: &var Streams) -> R
         if left == 0 {
             try streams.out.write_bytes(piece.slice(passed, piece.len())!) catch { return CopyError.Writing(failure: error) }
         }
+        if let size = held { held = (size - piece.len()).max(0) }
     }
-    copy_rest(&var input, &var streams)
+    copy_rest(&var input, held, &var streams)
 }
 
 // Where the last `count` lines of a file begin that goes from `from` to `size`,
@@ -390,20 +408,15 @@ func read_more(file: &var Followed, streams: &var Streams) -> Result<Data?, Syst
 
 // Sees whether the name of a file that has no more to read leads to another
 // file, and opens that. Returns whether it did.
-//
-// `std` can't tell one file from another. But the size by the name is the size
-// of the file that is open, unless they are two; and two that are as long as
-// each other are told apart as soon as one of them grows.
 func look_again(file: &var Followed, streams: &var Streams) -> Bool {
-    guard let size = size_at(file.operand) else {
+    guard let data = try? File.metadata(Path(file.operand), follow_links: true) else {
         if file.input.is_some() { streams.complain("{file.operand.shown()}: gone") }
         file.input = None
         return false
     }
     if let input = file.input {
-        guard let place = input.place() else { return false }
-        // It may have grown between two looks, so there are three.
-        if place.size == size || size_at(file.operand) != size { return false }
+        guard let own = input.metadata() else { return false }
+        if own.is_same_file(&data) { return false }
         streams.complain("{file.operand.shown()}: another file now")
     }
     let opened = try? Input.open(file.operand)

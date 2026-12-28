@@ -1,7 +1,8 @@
 //! `uniq`.
 
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
 import std.data.{Data}
-import std.path.{SystemText}
 import characters.{is_blank, skip_blanks, skip_characters}
 import arguments.{read_count}
 import input.{reason, title}
@@ -63,13 +64,18 @@ public func run_uniq(args: &[SystemText], streams: &var Streams) -> Result<Int, 
     let files = args.len() - first
     if files > 2 { return uniq_usage(&var streams) }
     let operand = if files > 0 { args[first] } else { as_name("-") }
-    guard var input = streams.open(operand) else { return 1 }
+    guard var input = streams.open(operand, passes_on: files < 2 || args[first + 1].is("-")) else { return 1 }
     var lines = Lines(move input, ending: request.ending)
     if files < 2 || args[first + 1].is("-") {
         let failure = try write_runs(&var lines, &request, &var streams.out)
         return finish(failure, operand, &var streams)
     }
     let path = args[first + 1]
+    // It would be emptied before it is read.
+    if let target = try? File.metadata(Path(path), follow_links: true) && let source = lines.metadata() && source.kind == FileKind.File && target.is_same_file(&source) {
+        streams.complain("{path.shown()}: the input is the output too")
+        return 1
+    }
     var output = try Output.create(path) catch {
         streams.complain("{path.shown()}: {reason(error)}")
         return 1

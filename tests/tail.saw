@@ -1,8 +1,6 @@
 //! `tail`, but for `-f`, which `program.saw` runs.
 
 import sawbox.commands.table.{run_command}
-import sawbox.input.{size_at}
-import sawbox.names.{as_name}
 import sawbox.streams.{Streams}
 import std.data.{Data}
 import std.directory.{Directory}
@@ -40,7 +38,6 @@ func both(options: Vector<String>, input: String, want: String) {
 
 func main() {
     let _ = Directory.create_all(scratch())
-    sizes()
     both([], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n", "3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n")
     both(["-n", "2"], "a\nb\nc\n", "b\nc\n")
     both(["-n", "-2"], "a\nb\nc\n", "b\nc\n")
@@ -151,17 +148,4 @@ func mistakes() {
     check(["-rF"], "", "", complaint: alone, status: 1)
     check(["-r", "-c1"], "", "", complaint: alone, status: 1)
     check(["-r", "-n+1"], "", "", complaint: alone, status: 1)
-}
-
-// What `-F` watches is the file that a link leads to, and not the link.
-func sizes() {
-    let path = make("sized", "four")
-    let link = scratch().join("link")
-    let _ = File.remove(link)
-    try! File.create_symbolic_link(target: Path("sized"), link: link)
-    assert(size_at(as_name(path)) == 4, "a file's size is wrong")
-    assert(size_at(as_name(link.shown())) == 4, "a link's size is not its file's")
-    try! File.remove(Path(path))
-    try! File.remove(link)
-    assert(size_at(as_name(link.shown())) == None, "a file that isn't there has a size")
 }
