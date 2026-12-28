@@ -314,6 +314,10 @@ func guarding() {
     guards("{front}", "", "../rm -f a b; ../ls -1", "c\nd\nl\nnone\n")
     guards("{front}", "n\\ny\\n", "../rm -r d none; ../ls -1", "rm: go into write-protected directory 'd'? rm: remove write-protected directory 'none'? a\nb\nc\nd\nl\n")
     guards("{front}", "n\\n", "../rm -i a; cat a", "rm: remove write-protected 'a'? 1\n")
+    // `xargs -p` runs what is agreed to and nothing else, and shows no name as it is
+    // that a terminal would obey.
+    guards("{front}; echo p q >two", "n\\ny\\n", "../xargs -p -n 1 echo <two; echo $?", "echo p?...echo q?...q\n0\n")
+    guards("{front}; printf 'e\\033[2J\\n' >sly", "y\\n", "../xargs -p test x = <sly; echo $?", "test x = 'e\\033[2J'?...123\n")
     guards("{front}", "n\\ny\\n", "../mv c a; ../mv c b; cat a b", "mv: replace write-protected 'a'? mv: replace write-protected 'b'? 1\n3\n")
     guards("{front}", "", "../mv -f c a; ../mv b new; ../mv -n new a; cat a new", "3\n2\n")
     // Nobody is asked where nobody can answer.

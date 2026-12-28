@@ -138,7 +138,8 @@ func sizes() {
     // More than one command may have, by its default and by the system's limit.
     check("seq 1 60000 | xargs echo | wc -l", "3\n")
     check("seq 1 90000 | xargs -x -s 99999999 echo | wc -w", "90000\n")
-    let beside = "V=$(head -c 117000 /dev/zero | tr '\\0' x); export A=$V B=$V C=$V D=$V E=$V F=$V G=$V H=$V"
+    // The environment counts too, and fills all of that but some 110 KB.
+    let beside = "V=$(head -c 117000 /dev/zero | tr '\\0' x); i=$(($(getconf ARG_MAX) / 117000)); while [ $i -gt 0 ]; do export V$i=$V; i=$((i - 1)); done"
     let crowd = "{beside}; seq 1 20000"
     // One argument alone can't be parted.
     check("{beside}; head -c 120000 /dev/zero | tr '\\0' y | xargs echo", "", complaint: "xargs: echo: Argument list too long\n", status: 126)
