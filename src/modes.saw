@@ -11,6 +11,9 @@ static SET_GROUP: Int = 0o2000
 static STICKY: Int = 0o1000
 static ALL: Int = 0o7777
 
+/// The first two of them. A new directory may have them from the one it is in.
+public static SET_BITS: Int = 0o6000
+
 /// The bits that say what may be done.
 public static PERMISSIONS: Int = 0o777
 
@@ -87,7 +90,10 @@ extension ModeChange {
                 case 0x2B -> { result = result | bits },
                 case 0x2D -> { result = result & (ALL ^ bits) },
                 case _ -> {
-                    let kept = if is_directory && not step.clears_set_bits { SET_USER | SET_GROUP } else { 0 }
+                    var kept = if is_directory && not step.clears_set_bits { SET_BITS } else { 0 }
+                    // `o=` is about what others may do in a directory, and must not
+                    // let them remove each other's files by the way.
+                    if step.scope != ALL { kept = kept | STICKY }
                     result = (result & ((ALL ^ step.scope) | kept)) | bits
                 }
             }

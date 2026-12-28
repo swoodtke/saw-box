@@ -118,8 +118,28 @@ func modes() {
     assert(mode_of("w") == "0700" && mode_of("w/x") == "0700", "mkdir -p under 377: {mode_of("w")} {mode_of("w/x")}")
     assert(mode_of("w/x/y") == "0400", "mkdir -p under 377, the last: {mode_of("w/x/y")}")
     let _ = try! Process.set_creation_mask(before)
+    from_above()
     check("mkdir -m 888 no", "", complaint: "mkdir: -m 888: not a mode\n", status: 1)
     assert(not is_there("no"), "mkdir made one of a wrong mode")
+}
+
+// On Linux a directory has the set-group-ID bit from the one it is in, and what is
+// made in it then belongs to the same group. A Mac hands on the group without it.
+func from_above() {
+    let before = try! Process.set_creation_mask(0o022)
+    shell("mkdir above && chmod 2755 above && mkdir above/plain")
+    if mode_of("above/plain") == "2755" {
+        check("mkdir -m 750 above/a", "")
+        assert(mode_of("above/a") == "2750", "mkdir -m took the bit away: {mode_of("above/a")}")
+        check("mkdir -m g-s above/b", "")
+        assert(mode_of("above/b") == "0777", "mkdir -m g-s left it: {mode_of("above/b")}")
+        check("mkdir -m 00750 above/c", "")
+        assert(mode_of("above/c") == "0750", "mkdir -m 00750 left it: {mode_of("above/c")}")
+        let _ = try! Process.set_creation_mask(0o377)
+        check("mkdir -p above/d/e", "")
+        assert(mode_of("above/d") == "2700", "mkdir -p took the bit away: {mode_of("above/d")}")
+    }
+    let _ = try! Process.set_creation_mask(before)
 }
 
 func removing() {

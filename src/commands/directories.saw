@@ -5,8 +5,9 @@ import std.env.{Env}
 import std.file.{File}
 import std.path.{Path, SystemText}
 import std.process.{Process}
+import std.systemerror.{SystemError}
 import input.{reason}
-import modes.{ModeChange, PERMISSIONS}
+import modes.{ModeChange, PERMISSIONS, SET_BITS}
 import names.{as_name}
 import options.{OptionReader}
 import paths.{dir_name}
@@ -74,6 +75,7 @@ public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
     var parents = false
     var tells = false
     var mode: Int? = None
+    var wanted: ModeChange? = None
     var reader = OptionReader("m:pv", names: "mode=m parents=p verbose=v")
     while {
         let found = try reader.next(&args) catch {
@@ -94,6 +96,7 @@ public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
                     return 1
                 }
                 mode = change.apply(PERMISSIONS, true)
+                wanted = move change
             }
         }
     }
@@ -128,7 +131,7 @@ public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
                 }
             }
             if made && let exact = own {
-                try File.set_mode(Path(part), exact) catch {
+                try set_exactly(Path(part), exact, end == path.len(), &wanted) catch {
                     streams.complain("{part.shown()}: {reason(error)}")
                     status = 1
                     break
@@ -139,6 +142,15 @@ public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
         }
     }
     status
+}
+
+// Gives a new directory its mode, but for what it has from the one it is in and
+// `change`, which is for the last of a path, doesn't take away.
+func set_exactly(path: Path, mode: Int, is_last: Bool, change: &ModeChange?) -> Result<Void, SystemError> {
+    let given = (try File.metadata(path)).mode & SET_BITS
+    var exact = mode | given
+    if is_last && let steps = change { exact = steps.apply(PERMISSIONS | given, true) }
+    File.set_mode(path, exact)
 }
 
 func mkdir_usage(streams: &var Streams) -> Int {

@@ -109,7 +109,12 @@ func steps() {
     becomes("+t", "0755", "1755", "1755")
     becomes("o+t", "0755", "1755", "1755")
     becomes("u+t", "0755", "0755", "0755")
-    becomes("o=", "1755", "0750", "0750")
+    // It stays unless it is meant, for others may remove each other's files without.
+    becomes("o=", "1755", "1750", "1750")
+    becomes("o=rx", "1777", "1775", "1775")
+    becomes("go=t", "0777", "1700", "1700")
+    becomes("o-t", "1777", "0777", "0777")
+    becomes("ugo=rx", "1777", "0555", "0555")
     becomes("u=rwx", "6755", "2755", "6755")
     becomes("g=rx", "6755", "4755", "6755")
     becomes("u=s", "2755", "6055", "6055")
