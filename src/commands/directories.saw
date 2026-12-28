@@ -11,6 +11,7 @@ import modes.{ModeChange, PERMISSIONS, SET_BITS}
 import names.{as_name}
 import options.{OptionReader}
 import paths.{dir_name}
+import showing.{tame}
 import streams.{OutputError, Streams}
 
 // What the owner of a directory needs to make something in it.
@@ -137,7 +138,7 @@ public func run_mkdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
                     break
                 }
             }
-            if tells && made { try streams.out.write("mkdir: created directory '{part.shown()}'\n") }
+            if tells && made { try streams.out.write("mkdir: created directory '{tame(part.shown())}'\n") }
             if end == path.len() { break }
         }
     }
@@ -193,7 +194,7 @@ public func run_rmdir(args: &[SystemText], streams: &var Streams) -> Result<Int,
                 status = 1
                 break
             }
-            if tells { try streams.out.write("rmdir: removed directory '{path.shown()}'\n") }
+            if tells { try streams.out.write("rmdir: removed directory '{tame(path.shown())}'\n") }
             path = dir_name(path)
             if not parents || path.is(".") || path.is("/") { break }
         }

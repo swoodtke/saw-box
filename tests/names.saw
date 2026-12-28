@@ -106,7 +106,7 @@ func complaints() {
 func shell(line: String) -> CommandOutput {
     var command = Command(program: "/bin/sh")
     try! command.arg("-c")
-    try! command.arg("b=$PWD/.build/test-names; n=$(printf 'a\\377b'); exec </dev/null 2>&1; {line}")
+    try! command.arg("b=$PWD/.build/test-names; n=$(printf 'a\\377b'); umask 022; exec </dev/null 2>&1; {line}")
     try command.output() catch { panic("{line}: {error}") }
 }
 
@@ -118,6 +118,13 @@ func holds(line: String, want: String) {
 func program() {
     assert(shell("rm -rf $b && tools/links.sh $b && mkdir $b/in").success(), "tools/links.sh failed; `blade build` comes first")
     holds("$b/echo \"$n\" | $b/od -An -tx1", " 61 ff 62 0a\n")
+    // No name in a complaint, a question or a report speaks to the terminal.
+    let sly = "$(printf 'a\\033[2J')"
+    holds("$b/sawbox \"{sly}\"; $b/cat \"{sly}\"", "sawbox: a\\033[2J: no such command\ncat: a\\033[2J: No such file or directory\n")
+    holds("cd $b/in; $b/mkdir -v \"{sly}\"; $b/chmod -v 700 \"{sly}\"; echo y | $b/rm -div \"{sly}\"",
+          "mkdir: created directory 'a\\033[2J'\nmode of 'a\\033[2J' changed from 0755 (rwxr-xr-x) to 0700 (rwx------)\nrm: remove directory 'a\\033[2J'? removed directory 'a\\033[2J'\n")
+    holds("cd $b/in; $b/ln -sv \"{sly}\" \"{sly}\"; $b/mv -v \"{sly}\" \"{sly}x\"; $b/rm -v \"{sly}x\"; $b/mkdir \"{sly}\"; $b/rmdir -v \"{sly}\"",
+          "'a\\033[2J' -> 'a\\033[2J'\nrenamed 'a\\033[2J' -> 'a\\033[2Jx'\nremoved 'a\\033[2Jx'\nrmdir: removed directory 'a\\033[2J'\n")
     holds("$b/sawbox \"$n\"; echo $?", "sawbox: a\\xFFb: no such command\n127\n")
     // From the input of `xargs` to the arguments of what it runs.
     holds("printf 'x \\377 y' | $b/xargs $b/printf '<%s>' | $b/od -An -c", "   <   x   >   < 377   >   <   y   >\n")

@@ -16,6 +16,20 @@ public enum Quoting {
     case Escaped
 }
 
+/// `text`, a line for a person that may hold names of files, with an escape for
+/// each character that a terminal would obey. Blanks and backslashes stay.
+public func tame(text: String) -> String {
+    let bytes = try! text.to_data()
+    var tamed = Data()
+    var at = 0
+    while at < bytes.len() {
+        let (character, length) = decode(&bytes[..], at, bytes.len())
+        for i in 0..length { if is_shown(character) { try! tamed.push(bytes[at + i]) } else { push_escape(&var tamed, bytes[at + i]) } }
+        at += length
+    }
+    try! tamed.to_string()
+}
+
 /// The bytes to write for `name`.
 public func quoted(name: SystemText, quoting: Quoting) -> Data {
     let bytes = name.bytes()

@@ -9,6 +9,7 @@ import names.{as_name, joined}
 import options.{OptionReader}
 import paths.{base_name}
 import prompts.{Prompter}
+import showing.{tame}
 import streams.{OutputError, Streams}
 
 /// `mv [-finv] SOURCE TARGET` and `mv [-finv] SOURCE... DIR`: gives files another
@@ -84,7 +85,7 @@ public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
             status = 1
             continue
         }
-        if tells { try streams.out.write("renamed '{source.shown()}' -> '{place.shown()}'\n") }
+        if tells { try streams.out.write("renamed '{tame(source.shown())}' -> '{tame(place.shown())}'\n") }
     }
     status
 }

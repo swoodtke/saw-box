@@ -12,6 +12,7 @@ import std.systemerror.{SystemError}
 import input.{is_missing, reason}
 import options.{OptionReader}
 import prompts.{Prompter}
+import showing.{tame}
 import streams.{OutputError, Streams}
 
 struct Request {
@@ -212,6 +213,6 @@ func remove_entry(path: Path, is_directory: Bool, request: &Request, prompter: &
         kept = true
         return false
     }
-    if request.tells { try streams.out.write("removed {what}'{path.shown()}'\n") }
+    if request.tells { try streams.out.write("removed {what}'{tame(path.shown())}'\n") }
     true
 }

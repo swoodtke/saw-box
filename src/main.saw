@@ -5,6 +5,7 @@ import std.env.{Env}
 import commands.paths.{base_name}
 import commands.table.{UNKNOWN_STATUS, command_names, is_command, run_command}
 import names.{as_name}
+import showing.{tame}
 import streams.{Streams, fill_closed}
 
 // For arguments that can't be read. It is not 1, which `test` means "false" by.
@@ -27,7 +28,7 @@ func main() -> Int {
     }
     let name = args[1].shown()
     if not is_command(name) {
-        print_error("sawbox: {name}: no such command")
+        print_error("sawbox: {tame(name)}: no such command")
         return UNKNOWN_STATUS
     }
     var streams = Streams.standard(name)

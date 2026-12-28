@@ -10,6 +10,7 @@ import std.file.{File}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
 import input.{Input, reason}
+import showing.{tame}
 
 // How much is gathered before it is written.
 static CHUNK: Int = 1 << 14
@@ -196,14 +197,15 @@ extension Streams {
         }
     }
 
-    /// Writes `NAME: problem` to standard error.
+    /// Writes `NAME: problem` to standard error, with nothing in it that a terminal
+    /// would obey.
     ///
     /// What the command has written comes out first, so the two are in order on
     /// a terminal. Errors on the way are dropped: there is nowhere left to
     /// report them, and output that failed is reported when the command ends.
     public func complain(&var self, problem: String) {
         let _ = self.out.flush()
-        let _ = self.err.write("{self.name}: {problem}\n")
+        let _ = self.err.write("{self.name}: {tame(problem)}\n")
         let _ = self.err.flush()
     }
 

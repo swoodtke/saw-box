@@ -6,6 +6,7 @@ import std.path.{Path, SystemText}
 import input.{reason}
 import modes.{ModeChange, letters_of, octal}
 import options.{OptionReader}
+import showing.{tame}
 import streams.{OutputError, Streams}
 
 struct Request: NoCopy {
@@ -96,7 +97,7 @@ func change_one(path: Path, is_operand: Bool, is_deep: Bool, request: &Request, 
     }
     if well && (if mode == data.mode { request.tells_all } else { request.tells_changes }) {
         let change = if mode == data.mode { "retained as" } else { "changed from {octal(data.mode)} ({letters_of(data.mode)}) to" }
-        try streams.out.write("mode of '{path.shown()}' {change} {octal(mode)} ({letters_of(mode)})\n")
+        try streams.out.write("mode of '{tame(path.shown())}' {change} {octal(mode)} ({letters_of(mode)})\n")
     }
     if not is_deep || not is_directory { return well }
     var entries = try Directory.list(path) catch {

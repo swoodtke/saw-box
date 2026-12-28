@@ -4,6 +4,7 @@ import std.data.{Data}
 import input.{reason, title}
 import lines.{Lines}
 import names.{as_name}
+import showing.{tame}
 import streams.{Streams}
 
 /// Asks on standard error, and reads the answers from standard input.
@@ -21,7 +22,7 @@ extension Prompter {
     /// of the input is a no, to this question and to every other.
     public func agrees(&var self, question: String, streams: &var Streams) -> Bool {
         let _ = streams.out.flush()
-        let _ = streams.err.write("{streams.name}: {question} ")
+        let _ = streams.err.write("{streams.name}: {tame(question)} ")
         let _ = streams.err.flush()
         if self.answers.is_none() && not self.ended {
             let opened = streams.open(as_name("-"))

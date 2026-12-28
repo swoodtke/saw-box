@@ -10,6 +10,7 @@ import options.{OptionReader}
 import paths.{base_name, dir_name}
 import prompts.{Prompter}
 import realpath.{way_between}
+import showing.{tame}
 import streams.{OutputError, Streams}
 
 // How many names are tried for a link that is to replace something.
@@ -130,7 +131,7 @@ func link_one(source: SystemText, place: SystemText, request: &Request, prompter
             return false
         }
     }
-    if request.tells { try streams.out.write("'{place.shown()}' {if request.is_symbolic { "->" } else { "=>" }} '{held.shown()}'\n") }
+    if request.tells { try streams.out.write("'{tame(place.shown())}' {if request.is_symbolic { "->" } else { "=>" }} '{tame(held.shown())}'\n") }
     true
 }
 

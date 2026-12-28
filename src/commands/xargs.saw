@@ -11,6 +11,7 @@ import input.{reason, title}
 import lines.{Lines}
 import names.{as_name, joined, with_each}
 import options.{OptionReader, name_of}
+import showing.{tame}
 import splitting.{Ending, Parting, Splitter}
 import streams.{OutputError, Streams}
 
@@ -267,8 +268,14 @@ func run_part(words: &Vector<SystemText>, from: Int, end: Int, request: &Request
 func start(command: &Vector<SystemText>, can_part: Bool, request: &Request, runs: &var Runs, streams: &var Streams) -> Bool {
     if request.asks && not can_ask(&var runs, &var streams) { return true }
     if request.tells || request.asks {
-        let _ = streams.err.write_bytes(shown(&command))
-        let _ = streams.err.write(if request.asks { "?..." } else { "\n" })
+        let line = shown(&command)
+        // `-t` alone gives the command as it is, and a question only shows it.
+        if request.asks {
+            let _ = streams.err.write("{tame((try! SystemText(line)).shown())}?...")
+        } else {
+            let _ = streams.err.write_bytes(line)
+            let _ = streams.err.write("\n")
+        }
         let _ = streams.err.flush()
     }
     if request.asks && not is_agreed(&var runs, &var streams) { return true }

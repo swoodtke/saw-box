@@ -3,7 +3,7 @@
 import sawbox.columns.{arrange}
 import sawbox.commands.table.{run_command}
 import sawbox.names.{as_name}
-import sawbox.showing.{Quoting, quoted, width_of_text}
+import sawbox.showing.{Quoting, quoted, tame, width_of_text}
 import sawbox.sizes.{short_size}
 import sawbox.streams.{Streams}
 import std.data.{Data}
@@ -58,6 +58,7 @@ func main() {
     long()
     links()
     deep()
+    around()
     mistakes()
 }
 
@@ -104,6 +105,9 @@ func names() {
         let second = try! quoted(as_name(name), Quoting.Escaped).to_string()
         assert(second == escaped, "escaped <{second}>, not <{escaped}>")
     }
+    // In a line for a person a blank and a backslash are no danger.
+    let told = tame("a b\\xFF é世\u{1B}[31m\n\u{9B}2J")
+    assert(told == "a b\\xFF é世\\033[31m\\n\\302\\2332J", "tamed <{told}>")
     var bytes = Data()
     try! bytes.push(0xFF)
     let raw = try! SystemText(bytes)
@@ -218,6 +222,12 @@ func long() {
         assert(listing("-l c.txt").contains(":") == has_clock, "{now - time} seconds ago: {listing("-l c.txt")}")
     }
     assert(listing("-l d").starts_with("total ") && listing("-l d").contains("\ndrwx"), "ls -l d: {listing("-l d")}")
+    // The total is of what the files take, which is more than what they hold.
+    shell("mkdir room; printf 1 >room/x; printf 12 >room/y")
+    let taken = (try! File.metadata(Path("room/x"))).allocated + (try! File.metadata(Path("room/y"))).allocated
+    assert(taken > 3, "two files take no room")
+    assert(listing("-l room").starts_with("total {(taken + 511) / 512}\n"), "ls -l room: {listing("-l room")}")
+    shell("rm -r room")
     assert(listing("-ld d pipe").contains("\nprw"), "ls -l of a pipe: {listing("-ld d pipe")}")
     let device = try! File.metadata(Path("/dev/null"))
     assert(listing("-l /dev/null").contains(" {device.device_major}, {device.device_minor} "), "ls -l of a device: {listing("-l /dev/null")}")
@@ -260,6 +270,12 @@ func deep() {
     // A followed link may lead back, and a directory may be there twice.
     check("-RL r", "r:\na\nb\n\nr/a:\nb\nup\n\nr/a/b:\nc\n\nr/a/b/c:\n\nr/b:\nc\n\nr/b/c:\n",
           complaint: "ls: r/a/up: a directory that it is in itself; not listed again\n", status: 1)
+}
+
+// A link to the directory itself is no less a way back than one further up.
+func around() {
+    shell("mkdir -p w/v; ln -s . w/v/me")
+    check("-RL w", "w:\nv\n\nw/v:\nme\n", complaint: "ls: w/v/me: a directory that it is in itself; not listed again\n", status: 1)
 }
 
 func mistakes() {
