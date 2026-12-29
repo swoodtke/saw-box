@@ -15,13 +15,46 @@ public struct Lines: NoCopy {
     private held: Data
     private at: Int
     private ended: Bool
+    // Whether the line that was returned last had its ending.
+    private is_whole: Bool
+    private is_careful: Bool
 }
 
 extension Lines {
-    /// The lines of `input`, each of which `ending` ends, or the input's end.
-    public init(input: Input, ending: UInt8 = 0x0A) -> Lines {
-        Lines(input: move input, ending: ending, held: Data(), at: 0, ended: false)
+    /// The lines of `input`, each of which `ending` ends, or the input's end. One
+    /// that `is_careful` takes nothing of a pipe that is behind the line it returns,
+    /// and so reads it a byte at a time.
+    public init(input: Input, ending: UInt8 = 0x0A, is_careful: Bool = false) -> Lines {
+        let has_place = input.place().is_some()
+        Lines(input: move input, ending: ending, held: Data(), at: 0, ended: false, is_whole: true, is_careful: is_careful && not has_place)
     }
+
+    /// Whether the line that `next` returned last had its ending.
+    public func had_ending(&self) -> Bool { self.is_whole }
+
+    /// Whether `next` has a line, or knows that there is none, without a read.
+    public func is_ready(&self) -> Bool { self.ended || self.find_ending(self.at).is_some() }
+
+    /// Whether there is another line. Reads when that isn't known, as `next` does.
+    public func has_next(&var self, output: &var Output) -> Result<Bool, SystemError> {
+        if self.at < self.held.len() { return true }
+        if self.ended { return false }
+        try output.flush() catch { return false }
+        let piece = try self.read()
+        if piece.is_empty() {
+            self.ended = true
+            return false
+        }
+        self.held = piece
+        self.at = 0
+        true
+    }
+
+    /// Gives back what was read behind the line that `next` returned last, for
+    /// whoever reads the same open file after this.
+    public func give_back(&self) { self.input.give_back(self.held.len() - self.at) }
+
+    func read(&var self) -> Result<Data, SystemError> { if self.is_careful { self.input.read(most: 1) } else { self.input.read() } }
 
     /// What is known of the file they are in, or `None` for a test's.
     public func metadata(&self) -> FileMetadata? { self.input.metadata() }
@@ -37,6 +70,7 @@ extension Lines {
             if let end = self.find_ending(searched) {
                 let line = self.held.slice(self.at, end)!
                 self.at = end + 1
+                self.is_whole = true
                 return line
             }
             searched = self.held.len()
@@ -44,10 +78,11 @@ extension Lines {
                 if self.at == searched { return None }
                 let line = self.held.slice(self.at, searched)!
                 self.at = searched
+                self.is_whole = false
                 return line
             }
             try output.flush() catch { return None }
-            let piece = try self.input.read()
+            let piece = try self.read()
             if piece.is_empty() {
                 self.ended = true
             } else if self.at == searched {

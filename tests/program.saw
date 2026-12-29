@@ -36,6 +36,7 @@ func main() {
     standard_input()
     unreadable_input()
     output_file()
+    editing()
     line_by_line()
     copies()
     interrupted()
@@ -151,6 +152,30 @@ func output_file() {
     check("printf 'b\\n' | $b/sort 2>/dev/null >&-", "", status: 2)
     // More than is written at once.
     check("$b/seq 20000 | $b/sort -rn -o $b/lines; $b/head -n 1 $b/lines; $b/wc -l <$b/lines", "20000\n20000\n")
+}
+
+// `sed` with files and pipes that are real.
+func editing() {
+    // What comes after `q` is the next reader's, of a pipe only where `-u` asks.
+    check("printf '1\\n2\\n3\\n' >$b/lines; ($b/sed 1q; cat) <$b/lines", "1\n2\n3\n")
+    check("($b/sed -u -n 2q; cat) <$b/lines", "3\n")
+    check("cat $b/lines | ($b/sed -u 1q; cat)", "1\n2\n3\n")
+    check("cat $b/lines | $b/sed -u -n '$p;1p'", "1\n3\n")
+    check("$b/sed p <src 2>&1", "sed: standard input: Is a directory\n", status: 1)
+    // Bytes that are not text, in the input and in the script.
+    check("printf 'a\\377b\\n' | $b/sed 's/./x/g'", "xxx\n")
+    check("printf 'a\\377b\\n' | $b/sed -n l", "a\\377b$\n")
+    check("printf 'a\\377b\\n' | $b/sed \"$(printf 's/\\377/x/;y/b/\\376/')\" | od -An -tx1 | tr -d ' \\n'", "6178fe0a")
+    // A file that can't be written whole is left as it was, and nothing beside it.
+    check("mkdir $b/in; $b/seq 20000 >$b/in/lines; (trap '' XFSZ; ulimit -f 1; $b/sed -i p $b/in/lines 2>&1) | sed 's,.*/in/,,'; ls -A $b/in; $b/wc -l <$b/in/lines",
+          "lines: File too large\nlines\n20000\n")
+    check("(trap '' XFSZ; ulimit -f 1; $b/sed -n \"w $b/in/out\" $b/in/lines 2>/dev/null)", "", status: 1)
+    check("$b/sed p $b/in/lines 2>&1 >&-", "sed: standard output: Bad file descriptor\n", status: 1)
+    check("rm -r $b/in", "")
+    // What `w` wrote is there before the next line is waited for.
+    let writer = "echo ab; for i in 0 1 2 3 4 5 6 7 8 9; do [ -s $b/out ] && exit; sleep 0.5; done; echo late >$b/later"
+    check("({writer}) | $b/sed -n \"w $b/out\"; cat $b/out $b/later 2>/dev/null; rm $b/out", "ab\n")
+    check("({writer}) | $b/sed s/a/b/ >$b/out; cat $b/out $b/later 2>/dev/null; rm $b/out", "bb\n")
 }
 
 func line_by_line() {

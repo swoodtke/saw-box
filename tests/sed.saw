@@ -1,0 +1,506 @@
+//! `sed`.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Output, Streams}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.path.{Path}
+import std.process.{Command}
+
+func shell(line: String) -> String {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg(line)
+    let got = try! command.output()
+    assert(got.success(), "{line} failed")
+    got.stdout
+}
+
+// Runs `sed` with `args`, and holds what it writes, on both streams, and its status
+// to what is wanted.
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
+    var streams = Streams.memory("sed", input: try! input.to_data())
+    let got = run_command(&args[..], &var streams)
+    let line = "sed {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+// A script that is refused, with what is said of it.
+func refuse(script: String, problem: String) { check([script], "a\n", "", complaint: "sed: script:{problem}\n", status: 1) }
+
+func main() {
+    shell("rm -rf .build/test-sed && mkdir -p .build/test-sed")
+    try! Directory.set_current(Path(".build/test-sed"))
+    addresses()
+    ranges()
+    substitutions()
+    patterns()
+    replacements()
+    texts()
+    spaces()
+    next_lines()
+    branches()
+    listing()
+    translations()
+    quitting()
+    files()
+    endings()
+    scripts()
+    in_place()
+    mistakes()
+    failures()
+}
+
+func addresses() {
+    let five = "1\n2\n3\n4\n5\n"
+    check(["-n", "2p"], five, "2\n")
+    check(["-n", "$p"], five, "5\n")
+    check(["-n", "$p"], "", "")
+    check(["-n", "/[24]/p"], five, "2\n4\n")
+    check(["-n", #"\x[24]xp"#], five, "2\n4\n")
+    check(["-n", "2!p"], five, "1\n3\n4\n5\n")
+    check(["-n", "2 ! p"], five, "1\n3\n4\n5\n")
+    check(["-n", "/B/Ip"], "a\nb\n", "b\n")
+    check(["-n", "0~2p"], five, "2\n4\n")
+    check(["-n", "1~2p"], five, "1\n3\n5\n")
+    check(["-n", "4~3p"], five, "4\n")
+    check(["-n", "3~0p"], five, "3\n")
+    check(["-n", "N;/^2/Mp"], "1\n2\n", "1\n2\n")
+    check(["-n", "N;/^2/p"], "1\n2\n", "")
+    check(["-n", "9223372036854775807p"], five, "")
+}
+
+func ranges() {
+    let five = "1\n2\n3\n4\n5\n"
+    check(["-n", "2,4p"], five, "2\n3\n4\n")
+    check(["-n", "2 , 3 p"], five, "2\n3\n")
+    check(["-n", "4,2p"], five, "4\n")
+    check(["-n", "4,4p"], five, "4\n")
+    check(["-n", "4,$p"], five, "4\n5\n")
+    check(["-n", "$,$p"], five, "5\n")
+    check(["-n", "$,2p"], five, "5\n")
+    check(["-n", "2,3!p"], five, "1\n4\n5\n")
+    // The second pattern is looked for from the next line on, and the first again
+    // after the range.
+    check(["-n", "/a/,/a/p"], "a\nb\na\nc\na\n", "a\nb\na\na\n")
+    check(["-n", "/a/,/b/p"], "ab\nc\nb\nd\na\n", "ab\nc\nb\na\n")
+    check(["-n", "/a/,2p"], "a\nb\nc\na\nd\n", "a\nb\na\n")
+    // From before the first line.
+    check(["-n", "0,/a/p"], "a\nb\na\n", "a\n")
+    check(["-n", "1,/a/p"], "a\nb\na\nc\n", "a\nb\na\n")
+    check(["-n", "2,+1p"], five, "2\n3\n")
+    check(["-n", "2,+0p"], five, "2\n")
+    check(["-n", "2,+9223372036854775807p"], five, "2\n3\n4\n5\n")
+    check(["-n", "2,~4p"], five, "2\n3\n4\n")
+    check(["-n", "4,~4p"], five, "4\n")
+    check(["-n", "1,~4p"], five, "1\n2\n3\n4\n")
+    check(["-n", "2,~0p"], five, "2\n")
+    // A range that its command wasn't asked about.
+    check(["n;1,2s/b/c/"], "a\nb\n", "a\nb\n")
+    check(["-n", "2\{N;N;N;b\n\};/./,3p"], "1\n2\n3\n4\n5\n6\n7\n", "1\n7\n")
+}
+
+func substitutions() {
+    check(["s/a/b/"], "aa\n", "ba\n")
+    check(["s/a/b/g"], "aa\n", "bb\n")
+    check(["s/a/b/2"], "aaa\n", "aba\n")
+    check(["s/a/b/2g"], "aaa\n", "abb\n")
+    check(["s/a/b/g2"], "aaa\n", "abb\n")
+    check(["s/a/b/12"], "aaaaaaaaaaaaa\n", "aaaaaaaaaaaba\n")
+    check(["s/a/b/4"], "aaa\n", "aaa\n")
+    check(["s/A/b/i"], "a\n", "b\n")
+    check(["s/A/b/I"], "a\n", "b\n")
+    check(["N;s/^/>/mg"], "a\nb\n", ">a\n>b\n")
+    check(["N;s/^/>/Mg"], "a\nb\n", ">a\n>b\n")
+    check(["N;s/^/>/g"], "a\nb\n", ">a\nb\n")
+    check(["-n", "s/a/b/p"], "a\nc\n", "b\n")
+    check(["s/a/b/p"], "a\n", "b\nb\n")
+    check(["s/a*/x/g"], "baac\n", "xbxcx\n")
+    // One that changes nothing is a substitution too.
+    check(["-n", "s/a/a/p"], "a\n", "a\n")
+    check(["s,a/b,c,"], "a/b\n", "c\n")
+}
+
+func patterns() {
+    check(["s/a+/x/"], "aa+\n", "ax\n")
+    check(["-E", "s/a+/x/"], "aa+\n", "x+\n")
+    check(["-r", "s/(a)(b)?/[\\1\\2]/"], "ac\n", "[a]c\n")
+    check(["s/a", "-E"], "", "", complaint: "sed: script:1:4: a pattern has no / after it\n", status: 1)
+    check([#"s/\(.\)\1/x/"#], "abba\n", "axa\n")
+    // The delimiter in a set, and with a backslash before it.
+    check(["s/[/]/x/"], "a/b\n", "axb\n")
+    check(["s/[]/]/x/"], "a]\n", "ax\n")
+    check(["s/[^]/]/x/"], "]a\n", "]x\n")
+    check(["s/[[:alpha:]/]*/x/"], "a/b1\n", "x1\n")
+    check(["s:[[:digit:]]:x:"], "a1\n", "ax\n")
+    check(["s/[[.-.]/]/x/"], "a-\n", "ax\n")
+    check(["s/[[=/=]b]/x/"], "a/\n", "ax\n")
+    check([#"s/a\/b/x/"#], "a/b\n", "x\n")
+    check([#"s|a\|b|x|"#], "a|b\n", "x\n")
+    check([#"-E"#, #"s|a\|b|x|g"#], "a|b\n", "x|x\n")
+    check([#"s,a\{1\,2\},x,"#], "aaa\n", "xa\n")
+    // A letter that is the delimiter is no escape.
+    check([#"sna\nbnxn"#], "anb\n", "x\n")
+    check([#"sta\tbtxt"#], "atb\n", "x\n")
+    // A backslash in a set is one, and so is the letter after it.
+    check([#"s/[\n]/x/g"#], "n\\\n", "xx\n")
+    check([#"N;s/\n/-/"#], "a\nb\n", "a-b\n")
+    check([#"s/\t/T/;s/\r/R/;s/\f/F/;s/\v/V/;s/\a/A/"#], "\t\r\u{C}\u{B}\u{7}\n", "TRFVA\n")
+    check([#"s/\x41/x/;s/\x5e/y/;s/\x2a/z/;s/\x5C/b/"#], "A^*\\\n", "xyzb\n")
+    check([#"s/\x2A\x5B\x7c/z/"#], "*[|\n", "z\n")
+    check(["-E", #"s/\x2B\x28\x3f\x7c\x7B/z/"#], "+(?|\{\n", "z\n")
+    check([#"s/\xF0\x9f\x98\x80/z/"#], "\u{1F600}\n", "z\n")
+    check([#"s/\bb/x/"#], "ab b\n", "ab x\n")
+    // An empty one is the last that was used, whichever command had it.
+    check(["/b/s//x/"], "ab\n", "ax\n")
+    check(["s/a/b/;s//c/"], "aa\n", "bc\n")
+    check(["/a/!s//x/;/b/s//y/"], "a\nb\n", "a\ny\n")
+    check(["/a/b\n/b/\{\n//s/$/!/\n\}"], "a\nb\n", "a\nb!\n")
+    check(["s/é/e/;s/./x/g"], "éß\n", "xx\n")
+}
+
+func replacements() {
+    check(["s/b/[&]/"], "abc\n", "a[b]c\n")
+    check([#"s/b/[\&]/"#], "abc\n", "a[&]c\n")
+    check([#"s/\(a\)\(b\)/\2\1/"#], "ab\n", "ba\n")
+    check([#"s/b/\\/"#], "abc\n", "a\\c\n")
+    check(["s/b/x\\\ny/"], "abc\n", "ax\nyc\n")
+    check([#"s/b/x\ny\tz\r/"#], "b\n", "x\ny\tz\r\n")
+    check([#"s/b/\//"#], "b\n", "/\n")
+    check([#"s&b&[\&]&"#], "b\n", "[&]\n")
+    check([#"s1\(b\)1[\1]1"#], "b\n", "[1]\n")
+    check([#"snbn\nn"#], "b\n", "n\n")
+    check([#"s/b/\x26\x5c\x41/"#], "b\n", "&\\A\n")
+}
+
+func texts() {
+    check(["a\\\nx"], "1\n2\n", "1\nx\n2\nx\n")
+    check(["2i\\\nx"], "1\n2\n", "1\nx\n2\n")
+    check(["1c\\\nx"], "1\n2\n", "x\n2\n")
+    check(["a x"], "1\n", "1\nx\n")
+    check(["1ax"], "1\n", "1\nx\n")
+    check(["$a x}"], "1\n", "1\nx}\n")
+    check(["a\\\n  x\\\n\\\n y"], "1\n", "1\n  x\n\n y\n")
+    check([#"a\  x"#], "1\n", "1\n  x\n")
+    check(["a\\ \nx"], "1\n", "1\nx\n")
+    check([#"a a\tb\\c\d"#], "1\n", "1\na\tb\\cd\n")
+    check(["a x\np"], "1\n", "1\n1\nx\n")
+    check([#"a x\ny"#], "1\n", "1\nx\ny\n")
+    // Text comes when the line is done, or before another is read.
+    check(["a x\ni y"], "1\n", "y\n1\nx\n")
+    check(["1\{a x\nn\n\}"], "1\n2\n", "1\nx\n2\n")
+    check(["1\{a x\nN\n\}"], "1\n2\n", "x\n1\n2\n")
+    check(["a x\nd"], "1\n", "x\n")
+    check(["-n", "a x"], "1\n", "x\n")
+    // `c` writes for a range once, at its end, and for each line where it is asked
+    // about each.
+    check(["2,3c\\\nx"], "1\n2\n3\n4\n", "1\nx\n4\n")
+    check(["2,3\{c\\\nx\n\}"], "1\n2\n3\n4\n", "1\nx\nx\n4\n")
+    check(["2,3!c x"], "1\n2\n3\n4\n", "x\n2\n3\nx\n")
+    check(["3,1c x"], "1\n2\n3\n4\n", "1\n2\nx\n4\n")
+    check(["2,$c x"], "1\n2\n3\n", "1\nx\n")
+    check(["$!N;c x"], "1\n2\n3\n", "x\nx\n")
+    check(["c x\np"], "1\n", "x\n")
+}
+
+func spaces() {
+    check(["1!G;h;$!d"], "1\n2\n3\n", "3\n2\n1\n")
+    check(["G"], "1\n", "1\n\n")
+    check(["-n", "H;$\{x;p\n\}"], "1\n2\n", "\n1\n2\n")
+    check(["x"], "1\n2\n", "\n1\n")
+    check(["-n", "h;s/1/2/;g;p"], "1\n", "1\n")
+    check(["z"], "1\n", "\n")
+    check(["-n", "N;P"], "1\n2\n", "1\n")
+    check(["-n", "P"], "1\n", "1\n")
+    check(["$!N;P;D"], "1\n2\n3\n", "1\n2\n3\n")
+    // `D` goes on with what is left and reads nothing.
+    check(["N;N;s/^/x/;D"], "1\n2\n3\n", "")
+    check(["-n", "2\{N;=;D\n\};="], "1\n2\n3\n", "1\n3\n3\n")
+    check(["D"], "1\n2\n", "")
+    check(["$!N;/^\\(.*\\)\\n\\1$/!P;D"], "a\na\nb\nc\nc\n", "a\nb\nc\n")
+}
+
+func next_lines() {
+    check(["n;d"], "1\n2\n3\n", "1\n3\n")
+    check(["-n", "n;p"], "1\n2\n3\n", "2\n")
+    // With no other line `n` writes the last and ends, and `N` drops it, as POSIX
+    // has it.
+    check(["$!d;n;s/3/x/"], "1\n3\n", "3\n")
+    check(["N;s/\\n/-/"], "1\n2\n3\n", "1-2\n")
+    check(["$!N;s/\\n/-/"], "1\n2\n3\n", "1-2\n3\n")
+    check(["a x\n$!d;N"], "1\n", "x\n")
+    check(["="], "a\nb\n", "1\na\n2\nb\n")
+    check(["-n", "$="], "a\nb\n", "2\n")
+    check(["N;="], "a\nb\n", "2\na\nb\n")
+}
+
+func branches() {
+    check([#":a;s/^.\{1,3\}$/0&/;ta"#], "7\n", "0007\n")
+    check([":a\n$!\{\nN\nba\n\}\ns/\\n/,/g"], "1\n2\n3\n", "1,2,3\n")
+    check(["/a/b x;s/$/!/;:x;s/$/?/"], "a\nb\n", "a?\nb!?\n")
+    check(["/a/b;s/$/!/"], "a\nb\n", "a\nb!\n")
+    check(["\{/a/bx\};s/$/!/;:x"], "a\nb\n", "a\nb!\n")
+    check([": x ;s/a/b/;tx"], "aa\n", "bb\n")
+    // `t` forgets what it saw, and a new line does it too.
+    check(["s/a/b/;t x;s/$/1/;:x;t y;s/$/2/;:y"], "a\n", "b2\n")
+    check(["-n", "s/a/b/;n;t;p"], "a\nc\n", "c\n")
+    check(["s/a/b/;T;s/$/!/"], "a\nc\n", "b!\nc\n")
+    check(["s/a/b/;T;T;s/$/!/"], "a\n", "b\n")
+    // `D` reads no line.
+    check(["-n", "t x;s/a/b\\\nc/;D;:x;p"], "a\n", "c\n")
+    check(["b end\n:e\nd\n:end"], "a\n", "a\n")
+}
+
+func listing() {
+    check(["-n", "l"], "a\\b\tc\u{1}\u{7}\u{8}\u{B}\u{C}\r\u{7F}é\n", "a\\\\b\\tc\\001\\a\\b\\v\\f\\r\\177\\303\\251$\n")
+    check(["-n", "N;l"], "a\nb\n", "a\\nb$\n")
+    let long = try! "0123456789".repeat(8)
+    check(["-n", "l"], "{long}\n", "{long.substring(0, 69)}\\\n{long.substring(69, 80)}$\n")
+    check(["-n", "l"], "{long.substring(0, 69)}\n", "{long.substring(0, 69)}$\n")
+    check(["-n", "l 5"], "abcdefghi\n", "abcd\\\nefgh\\\ni$\n")
+    // No mark is cut.
+    check(["-n", "l 5"], "abc\u{1}d\n", "abc\\\n\\001\\\nd$\n")
+    check(["-n", "l 1"], "{long}\n", "{long}$\n")
+    check(["-n", "l 0;p"], "{long}\n", "{long}$\n{long}\n")
+}
+
+func translations() {
+    check(["y/abc/xyz/"], "aabbccd\n", "xxyyzzd\n")
+    check(["y/ab/ba/"], "ab\n", "ba\n")
+    check([#"y,a\,\\,b\\\n,"#], "a,\\\n", "b\\\n\n")
+    check([#"N;y/\n/-/"#], "a\nb\n", "a-b\n")
+    check(["y/é1/eß/"], "é1é\n", "eße\n")
+    check(["y/aa/bc/"], "a\n", "b\n")
+    check(["y/\u{80}/x/"], "\u{80}\n", "x\n")
+    check([#"y/\t/ /"#], "a\tb\n", "a b\n")
+}
+
+func quitting() {
+    check(["2q"], "1\n2\n3\n", "1\n2\n")
+    check(["-n", "2q"], "1\n2\n3\n", "")
+    check(["2Q"], "1\n2\n3\n", "1\n")
+    check(["q5"], "1\n2\n", "1\n", status: 5)
+    check(["q 5"], "1\n2\n", "1\n", status: 5)
+    check(["2Q 4"], "1\n2\n", "1\n", status: 4)
+    check(["a x\nq"], "1\n2\n", "1\nx\n")
+    check(["a x\nQ"], "1\n2\n", "")
+}
+
+func files() {
+    shell("printf '1\\n2\\n' >f; printf '3\\n4' >g; printf 'new' >r; : >empty; mkdir d")
+    check(["-n", "=;$p", "f", "g"], "", "1\n2\n3\n4\n4")
+    // An empty file at the end, or one that isn't there, has no last line.
+    check(["-n", "$p", "f", "empty"], "", "2\n")
+    check(["-n", "$p", "f", "-"], "", "2\n")
+    check(["-n", "$p", "f", "none"], "", "2\n", complaint: "sed: none: No such file or directory\n", status: 1)
+    check(["p", "none", "d", "-"], "a\n", "a\na\n", complaint: "sed: none: No such file or directory\nsed: d: Is a directory\n", status: 1)
+    check(["$!N;s/\\n/-/", "g", "f"], "", "3-4\n1-2\n")
+    check(["-s", "-n", "$p;1p", "f", "g"], "", "1\n2\n3\n4")
+    check(["-s", "-n", "/2/,/4/p", "f", "g"], "", "2\n")
+    check(["F", "f", "-"], "a\n", "f\n1\nf\n2\n-\na\n")
+    // A look for another line opens the next file, and the line is still of the old.
+    check(["-n", "$!F", "f", "g"], "", "f\nf\ng\n")
+    check(["-n", "$=;F", "f", "g"], "", "f\nf\ng\n4\ng\n")
+    check(["-n", "$!F", "f", "-"], "a\n", "f\nf\n")
+    check(["-n", "--separate", "$=", "f", "g"], "", "2\n2\n")
+    // `r` writes the file as it is, and nothing for one that can't be read.
+    check(["r r"], "1\n2\n", "1\nnew2\nnew")
+    check(["r none"], "1\n", "1\n")
+    check(["r d"], "1\n", "1\n")
+    check(["r empty"], "1", "1")
+    check(["1r /dev/stdin", "f"], "in\n", "1\nin\n2\n")
+    // `w` makes its files before anything is read, and all that name one share it.
+    check(["-n", "/1/w out\n/2/w out\n/x/w never", "f"], "", "")
+    assert(shell("cat out never") == "1\n2\n")
+    check(["-n", "s/2/x/w out", "f"], "", "")
+    assert(shell("cat out") == "x\n")
+    check(["w out\ns//x/"], "1\n", "", complaint: "sed: an empty pattern is the last one used, and there was none\n", status: 1)
+    assert(shell("cat out") == "1\n")
+    // What was written there can be read back at once.
+    check(["w out\nr out"], "1\n2\n", "1\n1\n2\n1\n2\n")
+    check(["w /dev/stdout"], "1\n", "1\n1\n")
+    check(["w /dev/stderr"], "1\n", "1\n", complaint: "1\n")
+    check(["w d"], "1\n", "", complaint: "sed: d: Is a directory\n", status: 1)
+}
+
+// The last line of the input may have no ending, and then the output has none.
+func endings() {
+    check(["p"], "1", "1\n1")
+    check(["a x"], "1", "1\nx\n")
+    check(["a x\na y"], "1", "1\nx\ny\n")
+    check(["i x"], "1", "x\n1")
+    check(["$a\\"], "1", "1\n")
+    check(["$a\\"], "1\n", "1\n")
+    check(["="], "1", "1\n1")
+    check(["w /dev/stdout"], "1", "1\n1")
+    check(["-n", "l"], "1", "1$\n")
+    check(["-n", "N;P"], "1\n2", "1\n")
+    check(["$!d"], "1\n2", "2")
+    check(["-n", "p;w last"], "1", "1")
+    assert(shell("cat last; echo .") == "1.\n")
+    shell("printf 1 >f; printf 2 >g")
+    check(["", "f", "g"], "", "1\n2")
+    // With `-z` a NUL ends a line, and a newline is one character more.
+    check(["-z", "s/\\n/-/g"], "a\nb\u{0}c\n", "a-b\u{0}c-")
+    check(["-z", "N;P"], "a\u{0}b\u{0}", "a\u{0}a\u{0}b\u{0}")
+    check(["-z", "G"], "a\u{0}", "a\u{0}\u{0}")
+    check(["-z", "a x"], "a\u{0}", "a\u{0}x\u{0}")
+    check(["--null-data", "-n", "N;l"], "a\u{0}b\n\u{0}", "a\\000b\\n$\u{0}")
+}
+
+func scripts() {
+    check(["-n", "-e", "1p", "-e", "2p"], "1\n2\n3\n", "1\n2\n")
+    check(["-e", "a\\", "-e", "x"], "1\n", "1\nx\n")
+    check(["-e", "a\\", "-e", "x\\", "-e", ""], "1\n", "1\nx\n\n")
+    check(["--quiet", "--expression=p"], "1\n", "1\n")
+    check(["--silent", "--regexp-extended", "s/(1)/\\1!/p"], "1\n", "1!\n")
+    shell("printf '#n\\n1p\\n' >quiet; printf 'a x' >add; printf 's/1/2/\\n\\n' >s")
+    check(["-f", "quiet"], "1\n2\n", "1\n")
+    check(["-f", "add", "-e", "a y"], "1\n", "1\nx\ny\n")
+    check(["--file=s"], "1\n", "2\n")
+    shell("printf 'a\\\\\\n' >cont")
+    check(["-f", "cont", "-e", "x"], "1\n", "1\nx\n")
+    check(["-f", "-", "s"], "s/s/S/", "S/1/2/\n\n")
+    // `#n` is `-n` as the first two characters of the first line alone.
+    check(["#n\np"], "1\n", "1\n")
+    check(["#n"], "1\n", "")
+    check(["#no\np"], "1\n", "1\n1\n")
+    check([" #n\np"], "1\n", "1\n1\n")
+    check(["p\n#n"], "1\n", "1\n1\n")
+    check([" ; p ; ; # one\n\t=;"], "1\n", "1\n1\n1\n")
+    check(["\{p\};\{;p;\}"], "1\n", "1\n1\n1\n")
+    check(["1\{2\{p\n\}\n=\n\}\n2\{p\}"], "1\n2\n", "1\n1\n2\n2\n")
+    check(["p#x"], "1\n", "1\n1\n")
+    check([""], "1\n", "1\n")
+    check(["-E", "--", "s/a/b/"], "a\n", "b\n")
+}
+
+func in_place() {
+    shell("printf '1\\n2\\n3\\n' >e; printf '4\\n5\\n' >h; chmod 640 e; ln -s e link")
+    check(["-i", "$d;1s/$/!/", "e", "h"], "", "")
+    assert(shell("cat e h; ls -l e | cut -c 1-10") == "1!\n2\n4!\n-rw-r-----\n")
+    check(["-i.old", "s/!/?/", "e"], "", "")
+    assert(shell("cat e e.old") == "1?\n2\n1!\n2\n")
+    check(["--in-place=~", "1d", "e"], "", "")
+    assert(shell("cat e e~") == "2\n1?\n2\n")
+    // A link stays one, and what it leads to is changed.
+    check(["-i", "s/2/x/", "link"], "", "")
+    assert(shell("cat e; readlink link") == "x\ne\n")
+    // Standard output is another place then.
+    check(["-i", "w /dev/stdout\ns/x/y/", "e"], "", "x\n")
+    assert(shell("cat e") == "y\n")
+    // All else that a script writes goes to the file.
+    shell("printf '1\\n2\\n3\\n4\\n5\\n' >e; echo r >r")
+    check(["-i", "1\{i i\na a\nr r\ns/1/x/p\n=\nF\nl\nn\n\};3c c\n4\{N;P;D\n\}", "e"], "", "")
+    assert(shell("cat e") == "i\nx\n1\ne\nx$\nx\na\nr\n2\nc\n4\n5\n")
+    // One that can't be read, or whose directory takes no file.
+    shell("mkdir shut; printf '1\\n' >shut/e; chmod 000 shut/e")
+    check(["-i", "p", "shut/e"], "", "", complaint: "sed: shut/e: Permission denied\n", status: 1)
+    assert(shell("ls -A shut") == "e\n")
+    shell("chmod 644 shut/e; chmod 555 shut")
+    check(["-i", "p", "shut/e"], "", "", complaint: "sed: shut/e: can't be edited in place: Permission denied\n", status: 1)
+    assert(shell("cat shut/e; chmod 755 shut") == "1\n")
+    // What comes after `q` is gone, as everywhere.
+    shell("printf '1\\n2\\n3\\n' >e; printf '1\\n' >h; printf 1 >nl; printf 1 >nl2")
+    check(["-i", "2q", "e", "h"], "", "")
+    assert(shell("cat e h") == "1\n2\n1\n")
+    check(["-i", "p", "nl", "nl2"], "", "")
+    assert(shell("cat nl; echo .; cat nl2; echo .") == "1\n1.\n1\n1.\n")
+    check(["-i", "p", "none", "d", "h"], "", "", complaint: "sed: none: No such file or directory\nsed: d: not a regular file, and can't be edited in place\n", status: 1)
+    assert(shell("cat h") == "1\n1\n")
+    check(["-i", "p", "-"], "", "", complaint: "sed: standard input can't be edited in place\n", status: 1)
+    check(["-i", "p"], "", "", complaint: "sed: -i needs a file to edit\n", status: 1)
+    check(["-i/x", "p", "h"], "", "", complaint: "sed: -i/x: a suffix can't hold / or *\n", status: 1)
+    check(["-ib*", "p", "h"], "", "", complaint: "sed: -ib*: a suffix can't hold / or *\n", status: 1)
+    // A script that gives up leaves the file as it was.
+    shell("printf 'a\\nb\\n' >e")
+    check(["-i", "1s/a/x/;2s/\\(b\\)/y/;2\{s/^y/z/;s//\\1/\n\}", "e"], "", "",
+          complaint: "sed: the replacement has \\1, and the pattern no such group\n", status: 1)
+    assert(shell("cat e") == "a\nb\n")
+    shell("mkdir e.d")
+    check(["-i.d", "s/a/x/", "e"], "", "", complaint: "sed: {shell("pwd -P | tr -d '\\n'")}/e: {shell("pwd -P | tr -d '\\n'")}/e.d: Is a directory\n", status: 1)
+    assert(shell("cat e") == "a\nb\n")
+    // Nothing is left beside them.
+    assert(shell("ls -A | grep '^[.]' || :") == "")
+}
+
+func mistakes() {
+    let usage = "usage: sed [-Enrsuz] [-i[SUFFIX]] [-e SCRIPT]... [-f FILE]... [SCRIPT] [FILE...]\n"
+    check([], "", "", complaint: usage, status: 1)
+    check(["-n"], "", "", complaint: usage, status: 1)
+    check(["-x", "p"], "", "", complaint: "sed: unknown option -x\n{usage}", status: 1)
+    check(["-f", "none"], "", "", complaint: "sed: none: No such file or directory\n", status: 1)
+    refuse("k", "1:1: k: no such command")
+    refuse("p\n  k", "2:3: k: no such command")
+    refuse("1", "1:2: a command is missing")
+    refuse("1;p", "1:2: a command is missing")
+    refuse("1,p", "1:3: an address is missing after the comma")
+    refuse("1~p", "1:3: a number is missing after ~")
+    refuse("0p", "1:1: line 0 goes with a pattern after it alone")
+    refuse("0,3p", "1:1: line 0 goes with a pattern after it alone")
+    refuse("99999999999999999999p", "1:1: the number is too large")
+    refuse("9223372036854775808p", "1:1: the number is too large")
+    refuse("p p", "1:3: more than a command holds")
+    refuse("\{p\}p", "1:4: more than a command holds")
+    refuse("\{p", "1:1: a brace is not closed")
+    refuse("p\}", "1:2: no brace is open here")
+    refuse("1\}", "1:2: \} takes no address")
+    refuse("1:a", "1:2: : takes no address")
+    refuse("1,2q", "1:4: q takes one address at most")
+    refuse("1,2Q", "1:4: Q takes one address at most")
+    refuse(":", "1:1: a label is missing after :")
+    refuse(":a;:a", "1:4: two labels a")
+    refuse("p;b x", "1:3: no label x")
+    refuse("a", "1:2: a text is missing")
+    refuse("i\nx", "1:2: a text is missing")
+    refuse("r", "1:2: the name of a file is missing")
+    refuse("w ", "1:3: the name of a file is missing")
+    refuse("s/a/b/w", "1:8: the name of a file is missing")
+    refuse("/a", "1:3: a pattern has no / after it")
+    refuse("s/a\nb/c/", "1:4: a pattern has no / after it")
+    refuse("s/a\\", "1:5: a pattern has no / after it")
+    refuse("s/[a/b/", "1:3: a set has no ] at its end")
+    refuse("s/a/b", "1:6: a replacement has no / after it")
+    refuse("s/a/b\nc/", "1:6: a newline in a replacement needs a backslash before it")
+    refuse("s/a/b/0", "1:8: matches are counted from 1")
+    refuse("s/a/b/k", "1:7: more than a command holds")
+    refuse("s", "1:2: a delimiter has to be one character of ASCII, and no backslash or newline")
+    refuse("s\\a\\b\\", "1:2: a delimiter has to be one character of ASCII, and no backslash or newline")
+    refuse("séaébé", "1:2: a delimiter has to be one character of ASCII, and no backslash or newline")
+    refuse(#"s/a/\1/"#, #"1:1: the replacement has \1, and the pattern no such group"#)
+    refuse(#"s/a/\U&/"#, #"1:1: \U&: a backslash has no meaning before this character at byte 0"#)
+    refuse(#"s/\(a/b/"#, #"1:1: \(a: a group is not closed at byte 0"#)
+    refuse("p;//Ip", "1:3: an empty pattern is the last one used, and takes no I or M")
+    refuse("s//a/i", "1:1: an empty pattern is the last one used, and takes no I or M")
+    refuse("y/ab/c/", "1:1: y needs as many characters as it replaces")
+    refuse("y/ab/cd", "1:8: y has no / after its characters")
+    refuse(#"y/a\d/bc/"#, "1:5: a backslash means nothing here before d")
+    check(["-e", "p", "-e", "1;"], "", "", complaint: "sed: script 2:1:2: a command is missing\n", status: 1)
+    check(["-e", "p", "-e", "k"], "", "", complaint: "sed: script 2:1:1: k: no such command\n", status: 1)
+    shell("printf 'p\\nk\\n' >bad")
+    check(["-e", "p", "-f", "bad"], "", "", complaint: "sed: bad:2:1: k: no such command\n", status: 1)
+    check(["s//a/"], "a\n", "", complaint: "sed: an empty pattern is the last one used, and there was none\n", status: 1)
+}
+
+func failures() {
+    // A search that would never end is given up, and nothing is taken for an answer.
+    let long = try! "a".repeat(2000)
+    var streams = Streams.memory("sed", input: try! "cb\n{long}cb\n".to_data())
+    let args: Vector<String> = [#"s/\(a*\)*\1c*b/x/"#]
+    assert(run_command(&args[..], &var streams) == 1)
+    assert(streams.out.text() == "x\n", "wrote {streams.out.text()}")
+    assert(streams.err.text().starts_with("sed: standard input: line 2: "), "complained {streams.err.text()}")
+    // It names the file that the line is from, though the next one is open.
+    shell("head -c 2000 /dev/zero | tr '\\0' a >long; echo cb >>long")
+    var other = Streams.memory("sed", input: Data())
+    let two: Vector<String> = [#"$!s/\(a*\)*\1c*b/x/"#, "long", "f"]
+    assert(run_command(&two[..], &var other) == 1)
+    assert(other.err.text().starts_with("sed: long: line 1: "), "complained {other.err.text()}")
+    // Output that can't be written.
+    var full = Streams(name: "sed", out: Output.limited(3), err: Output.memory(), given: try! "1\n2\n".to_data())
+    let p: Vector<String> = ["p"]
+    assert(run_command(&p[..], &var full) == 1)
+    assert(full.err.text() == "sed: standard output: No space left on device\n", "complained {full.err.text()}")
+}

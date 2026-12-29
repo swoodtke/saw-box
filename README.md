@@ -37,6 +37,11 @@ Text is UTF-8, whatever `LANG` says. Its order is that of the characters'
 numbers, and capitals, small letters and the classes of `tr`, such as
 `[:alpha:]`, are those of ASCII: as in POSIX's own locale.
 
+On the last line `sed`'s `N` drops what it holds, as POSIX says and macOS does;
+Linux writes it. `$!N` does the same everywhere. In a set, such as `[^\n]`, a
+backslash is a backslash and the `n` a letter, as POSIX says and macOS does;
+Linux takes the two for a newline.
+
 ## What it can't do yet
 
 Each of these waits for something in Saw's standard library:
@@ -46,6 +51,7 @@ Each of these waits for something in Saw's standard library:
 - `find` knows users and groups by their numbers alone, so it has no `-nouser` and
   no `-nogroup`, and it finds nothing in a path longer than the system takes.
 - `find -L` has no `-delete`, which could take files outside the tree.
+- `sed` has no `\U`, `\L`, `\u`, `\l` and `\E` in a replacement.
 - `ls -l` shows the numbers of a file's owner and group, since nothing gives their
   names. A terminal's width is what `COLUMNS` says, or else 80.
 - `cp -R` copies no pipe and no device, nor does `mv` take one to another file

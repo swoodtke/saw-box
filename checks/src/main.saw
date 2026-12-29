@@ -43,6 +43,7 @@ func cases() -> Vector<Case> {
         Case("tr a-z A-Z", "abc\n", "ABC\n", 0),
         Case("grep -n p[el] W", "", "1:pear\n2:apple\n4:apple\n", 0),
         Case("grep plum W", "", "", 1),
+        Case("sed -n -e s/p/P/gp -e $= W", "", "Pear\naPPle\naPPle\n4\n", 0),
         Case("md5sum", "abc", "900150983cd24fb0d6963f7d28e17f72  -\n", 0),
         Case("sha1sum", "abc", "a9993e364706816aba3e25717850c26c9cd0d89d  -\n", 0),
         Case("sha256sum", "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\n", 0),

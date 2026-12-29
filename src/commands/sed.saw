@@ -1,0 +1,123 @@
+//! `sed`.
+
+import regex.{Syntax}
+import std.data.{Data}
+import std.path.{SystemText}
+import editing.editor.{Editor, Manner}
+import editing.script.{read_script}
+import input.{reason, title}
+import names.{as_name}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+// A part of the script, from one option, and where it begins.
+struct Part {
+    title: String
+    start: Int
+}
+
+/// `sed [-Enrsuz] [-i[SUFFIX]] SCRIPT [FILE...]`, or with `-e SCRIPT` or `-f FILE`
+/// instead of SCRIPT: edits each line and writes it.
+///
+/// Beside POSIX's commands it has `F`, `Q`, `T` and `z`, a status after `q`, a width
+/// after `l` and a text on the line of `a`, `c` and `i`; beside its addresses
+/// `FIRST~STEP`, `+N` and `~N` after a comma, `0,/RE/`, and `I` and `M` behind a
+/// pattern.
+public func run_sed(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var manner = Manner(ending: 0x0A, is_quiet: false, is_separate: false, in_place: false, suffix: as_name(""), is_careful: false)
+    var syntax = Syntax.Basic
+    var text = Data()
+    var parts: Vector<Part> = []
+    var reader = OptionReader("Ee:f:i?nrsuz", names: "expression=e file=f in-place=i null-data=z quiet=n regexp-extended=E separate=s silent=n unbuffered=u")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return sed_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x65 -> { add_part("script", option.raw.bytes(), &var text, &var parts) },
+            case 0x66 -> {
+                guard var added = read_whole(option.raw, &var streams) else { return 1 }
+                // Its last line has its end, which begins no other.
+                if added.len() > 0 && added[added.len() - 1] == 0x0A { added = added.slice(0, added.len() - 1)! }
+                add_part(title(option.raw), added, &var text, &var parts)
+            },
+            case 0x69 -> {
+                if option.raw.index_of("/").is_some() || option.raw.index_of("*").is_some() {
+                    streams.complain("-i{option.value}: a suffix can't hold / or *")
+                    return 1
+                }
+                manner.in_place = true
+                manner.is_separate = true
+                manner.suffix = option.raw
+            },
+            case 0x6E -> { manner.is_quiet = true },
+            case 0x73 -> { manner.is_separate = true },
+            case 0x75 -> { manner.is_careful = true },
+            case 0x7A -> { manner.ending = 0 },
+            case _ -> { syntax = Syntax.Extended }
+        }
+    }
+    var first = reader.operands()
+    if parts.is_empty() {
+        if first == args.len() { return sed_usage(&var streams) }
+        add_part("script", args[first].bytes(), &var text, &var parts)
+        first += 1
+    }
+    if manner.in_place && first == args.len() {
+        streams.complain("-i needs a file to edit")
+        return 1
+    }
+    let script = try read_script(text, syntax, manner.ending) catch {
+        streams.complain("{place_of(error.at, &text, &parts)}: {error.problem}")
+        return 1
+    }
+    if script.is_quiet { manner.is_quiet = true }
+    var operands: Vector<SystemText> = []
+    for i in first..args.len() { try! operands.push(args[i]) }
+    var editor = Editor(move script, move manner, move operands)
+    editor.run(&var streams)
+}
+
+func sed_usage(streams: &var Streams) -> Int {
+    streams.show_usage("sed [-Enrsuz] [-i[SUFFIX]] [-e SCRIPT]... [-f FILE]... [SCRIPT] [FILE...]")
+    1
+}
+
+// Adds a part to the script, on a line of its own.
+func add_part(name: String, added: Data, text: &var Data, parts: &var Vector<Part>) {
+    if not parts.is_empty() { try! text.push(0x0A) }
+    try! parts.push(Part(title: name, start: text.len()))
+    try! text.append(added)
+}
+
+// Where a byte of the script is, as `script:LINE:COLUMN`, counted from 1 in its part.
+func place_of(at: Int, text: &Data, parts: &Vector<Part>) -> String {
+    var index = 0
+    for i in 0..parts.len() { if parts[i].start <= at { index = i } }
+    var line = 1
+    var start = parts[index].start
+    for i in start..at {
+        if text[i] == 0x0A {
+            line += 1
+            start = i + 1
+        }
+    }
+    let name = if parts.len() > 1 && parts[index].title == "script" { "script {index + 1}" } else { parts[index].title }
+    "{name}:{line}:{at - start + 1}"
+}
+
+// All that a file holds, or `None` after a complaint.
+func read_whole(operand: SystemText, streams: &var Streams) -> Data? {
+    guard var input = streams.open(operand) else { return None }
+    var text = Data()
+    while {
+        let piece = try input.read() catch {
+            streams.complain("{title(operand)}: {reason(error)}")
+            return None
+        }
+        if piece.is_empty() { return text }
+        try! text.append(piece)
+    }
+}

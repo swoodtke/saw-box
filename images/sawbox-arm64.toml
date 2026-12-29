@@ -47,6 +47,7 @@ files = [
   { path = "/bin/realpath", link = "/bin/sawbox" },
   { path = "/bin/rm", link = "/bin/sawbox" },
   { path = "/bin/rmdir", link = "/bin/sawbox" },
+  { path = "/bin/sed", link = "/bin/sawbox" },
   { path = "/bin/seq", link = "/bin/sawbox" },
   { path = "/bin/sha1sum", link = "/bin/sawbox" },
   { path = "/bin/sha256sum", link = "/bin/sawbox" },

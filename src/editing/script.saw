@@ -1,0 +1,740 @@
+//! A script of `sed`'s, read into the commands it holds.
+//!
+//! Braces and labels become places in one list of commands, so running a script
+//! needs no stack, however deep its braces go.
+
+import regex.{Regex, Replacement, Syntax}
+import std.data.{Data}
+import std.path.{SystemText}
+import characters.{decode, is_blank}
+import escapes.{digit_value}
+
+/// The pattern that an empty one stands for: the last that was used.
+public static LAST_USED: Int = -1
+
+/// Where a line is written: what the lines that aren't deleted go to.
+public static EDITED: Int = 0
+/// Standard output, which is `EDITED` too but where a file is edited in place.
+public static STANDARD: Int = 1
+/// Standard error.
+public static ERRORS: Int = 2
+/// The first of the files that a script names.
+public static FIRST_FILE: Int = 3
+
+// How wide `l` writes when nothing says otherwise.
+static WIDTH: Int = 70
+
+/// What selects a line.
+@synthesize
+public enum Address: Copy {
+    /// The line of a number.
+    case Line(number: Int),
+    /// `$`: the last line.
+    case Last,
+    /// A line that the pattern of this index matches, or `LAST_USED`.
+    case Match(pattern: Int),
+    /// `first~step`: a line, and each that many after it.
+    case Every(first: Int, step: Int),
+    /// `+N`, as a second address: that many lines more.
+    case After(count: Int),
+    /// `~N`, as a second address: up to a line whose number `N` divides.
+    case Multiple(of: Int)
+}
+
+/// What a command does.
+@synthesize
+public enum Function: Copy {
+    /// `{`: goes on at `end` with a line that isn't selected.
+    case Group(end: Int),
+    /// `a`, `i` and `c`, with their text and its ending.
+    case Append(text: Data),
+    case Insert(text: Data),
+    case Change(text: Data),
+    /// `b`, `t` and `T`, with the index of the command to go on at.
+    case Branch(to: Int),
+    case BranchIfReplaced(to: Int),
+    case BranchUnlessReplaced(to: Int),
+    /// `d` and `D`.
+    case Delete,
+    case DeleteFirst,
+    /// `g`, `G`, `h`, `H` and `x`.
+    case Get,
+    case GetMore,
+    case Hold,
+    case HoldMore,
+    case Exchange,
+    /// `l`, with the width to fold at, or 0.
+    case List(width: Int),
+    /// `n` and `N`.
+    case Next,
+    case NextMore,
+    /// `p` and `P`.
+    case Print,
+    case PrintFirst,
+    /// `q` and `Q`, with the exit status.
+    case Quit(status: Int),
+    case QuitSilently(status: Int),
+    /// `r`.
+    case Read(name: SystemText),
+    /// `s`, with its index in `substitutions`.
+    case Substitute(index: Int),
+    /// `w`, with where it writes.
+    case Write(to: Int),
+    /// `y`, with its index in `translations`.
+    case Translate(index: Int),
+    /// `=`, `F` and `z`.
+    case Number,
+    case Name,
+    case Empty
+}
+
+/// A command and the lines it is for.
+public struct Step: NoCopy {
+    first: Address?
+    second: Address?
+    is_negated: Bool
+    function: Function
+}
+
+/// What an `s` does.
+public struct Substitution: NoCopy {
+    pattern: Int
+    replacement: Replacement
+    /// The number of the match that is replaced first.
+    first: Int
+    /// Whether every one after it is too.
+    all: Bool
+    prints: Bool
+    /// Where the line is written when something was replaced.
+    target: Int?
+}
+
+/// What a `y` does.
+public struct Translation: NoCopy {
+    // For each character of ASCII what stands for it.
+    ascii: Vector<Int>
+    // The others, each with what stands for it at the same index.
+    from: Vector<Int>
+    to: Vector<Int>
+}
+
+extension Translation {
+    /// What stands for `character`.
+    public func of(&self, character: Int) -> Int {
+        if character < self.ascii.len() { return self.ascii[character] }
+        for i in 0..self.from.len() { if self.from[i] == character { return self.to[i] } }
+        character
+    }
+}
+
+/// A script that has been read.
+public struct Script: NoCopy {
+    steps: Vector<Step>
+    patterns: Vector<Regex>
+    substitutions: Vector<Substitution>
+    translations: Vector<Translation>
+    /// The files that it writes, of which the first is `FIRST_FILE`.
+    files: Vector<SystemText>
+    /// Whether it begins with `#n`, which is `-n`.
+    is_quiet: Bool
+}
+
+/// What is wrong in a script: `at` is the byte.
+public struct ScriptError {
+    at: Int
+    problem: String
+}
+
+extension ScriptError: Error {
+    func format(&self, into: &var StringBuilder) { try! into.append(self.problem) }
+}
+
+// A label that a command goes to, for when all labels are known.
+struct Jump: NoCopy {
+    step: Int
+    label: Data
+    at: Int
+}
+
+struct Label: NoCopy {
+    name: Data
+    step: Int
+}
+
+struct Parser: NoCopy {
+    text: Data
+    at: Int
+    syntax: Syntax
+    // What ends a line of text.
+    ending: UInt8
+    script: Script
+    // The `{` that are open, each with where it is in the text.
+    open: Vector<(Int, Int)>
+    labels: Vector<Label>
+    jumps: Vector<Jump>
+}
+
+/// Reads a script. `ending` is what ends a line of the input.
+public func read_script(text: Data, syntax: Syntax, ending: UInt8) -> Result<Script, ScriptError> {
+    let script = Script(steps: [], patterns: [], substitutions: [], translations: [], files: [], is_quiet: false)
+    var parser = Parser(text: text, at: 0, syntax: syntax, ending: ending, script: move script, open: [], labels: [], jumps: [])
+    try parser.read()
+    try parser.close()
+    (move parser).finish()
+}
+
+extension Parser {
+    func is_over(&self) -> Bool { self.at >= self.text.len() }
+
+    // The next byte, or 0 at the end, which a script can't hold.
+    func peek(&self, ahead: Int = 0) -> UInt8 {
+        if self.at + ahead < self.text.len() { self.text[self.at + ahead] } else { 0 }
+    }
+
+    func skip_blanks(&var self) { while is_blank(self.peek()) { self.at += 1 } }
+
+    func wrong(&self, problem: String) -> ScriptError { ScriptError(at: self.at.min(self.text.len()), problem: problem) }
+
+    func read(&var self) -> Result<Void, ScriptError> {
+        for i in 0..self.text.len() { if self.text[i] == 0 { return ScriptError(at: i, problem: "a script can't hold a NUL") } }
+        if self.peek() == 0x23 && self.peek(1) == 0x6E && (self.text.len() == 2 || self.peek(2) == 0x0A) { self.script.is_quiet = true }
+        while not self.is_over() {
+            let next = self.peek()
+            if is_blank(next) || next == 0x0A || next == 0x3B {
+                self.at += 1
+            } else if next == 0x23 {
+                self.skip_comment()
+            } else {
+                try self.read_command()
+            }
+        }
+        return
+    }
+
+    func skip_comment(&var self) { while not self.is_over() && self.peek() != 0x0A { self.at += 1 } }
+
+    func finish(&var self) consumes -> Script { move self.script }
+
+    // Sees that all braces are closed, and has each jump go to its label.
+    func close(&var self) -> Result<Void, ScriptError> {
+        if let (_, at) = self.open.last() { return ScriptError(at: at, problem: "a brace is not closed") }
+        for i in 0..self.jumps.len() {
+            let label = self.jumps[i].label
+            // None goes to the end.
+            var to = self.script.steps.len()
+            if not label.is_empty() {
+                guard let found = self.find_label(&label) else {
+                    return ScriptError(at: self.jumps[i].at, problem: "no label {as_text(label)}")
+                }
+                to = found
+            }
+            self.script.steps[self.jumps[i].step].function = match self.script.steps[self.jumps[i].step].function {
+                case BranchIfReplaced(_) -> Function.BranchIfReplaced(to: to),
+                case BranchUnlessReplaced(_) -> Function.BranchUnlessReplaced(to: to),
+                case _ -> Function.Branch(to: to)
+            }
+        }
+        return
+    }
+
+    func find_label(&self, name: &Data) -> Int? {
+        for i in 0..self.labels.len() { if is_same(&self.labels[i].name, &name) { return self.labels[i].step } }
+        None
+    }
+
+    func read_command(&var self) -> Result<Void, ScriptError> {
+        let start = self.at
+        let first = try self.read_address(is_second: false)
+        var second: Address? = None
+        self.skip_blanks()
+        if first.is_some() && self.peek() == 0x2C {
+            self.at += 1
+            self.skip_blanks()
+            second = try self.read_address(is_second: true)
+            if second.is_none() { return self.wrong("an address is missing after the comma") }
+            self.skip_blanks()
+        }
+        // It is before every line, so that the first may be the last of a range.
+        if is_line_zero(first) && not is_pattern(second) { return ScriptError(at: start, problem: "line 0 goes with a pattern after it alone") }
+        var is_negated = false
+        if self.peek() == 0x21 {
+            is_negated = true
+            self.at += 1
+            self.skip_blanks()
+        }
+        let letter = self.peek()
+        if self.is_over() || letter == 0x0A || letter == 0x3B { return self.wrong("a command is missing") }
+        let count = if second.is_some() { 2 } else if first.is_some() || is_negated { 1 } else { 0 }
+        let most = match letter { case 0x3A -> 0, case 0x7D -> 0, case 0x23 -> 0, case 0x71 -> 1, case 0x51 -> 1, case _ -> 2 }
+        if count > most {
+            return self.wrong(if most == 0 { "{as_letter(letter)} takes no address" } else { "{as_letter(letter)} takes one address at most" })
+        }
+        if letter == 0x3A { return self.read_label_command() }
+        if letter == 0x7D { return self.close_brace() }
+        if letter == 0x7B { try! self.open.push((self.script.steps.len(), self.at)) }
+        let function = try self.read_function(letter)
+        try! self.script.steps.push(Step(first: first, second: second, is_negated: is_negated, function: function))
+        return
+    }
+
+    func read_label_command(&var self) -> Result<Void, ScriptError> {
+        let start = self.at
+        self.at += 1
+        let name = self.read_label()
+        if name.is_empty() { return ScriptError(at: start, problem: "a label is missing after :") }
+        if self.find_label(&name).is_some() { return ScriptError(at: start, problem: "two labels {as_text(name)}") }
+        try! self.labels.push(Label(name: name, step: self.script.steps.len()))
+        self.end_command()
+    }
+
+    func close_brace(&var self) -> Result<Void, ScriptError> {
+        guard let (step, _) = self.open.pop() else { return self.wrong("no brace is open here") }
+        self.script.steps[step].function = Function.Group(end: self.script.steps.len())
+        self.at += 1
+        self.end_command()
+    }
+
+    // An address, or `None` when none is there.
+    func read_address(&var self, is_second: Bool) -> Result<Address?, ScriptError> {
+        let next = self.peek()
+        if is_digit(next) {
+            let number = try self.read_number()
+            if self.peek() != 0x7E || is_second { return Address.Line(number: number) }
+            self.at += 1
+            if not is_digit(self.peek()) { return self.wrong("a number is missing after ~") }
+            return Address.Every(first: number, step: try self.read_number())
+        }
+        if next == 0x24 {
+            self.at += 1
+            return Address.Last
+        }
+        if is_second && (next == 0x2B || next == 0x7E) && is_digit(self.peek(1)) {
+            self.at += 1
+            let number = try self.read_number()
+            return if next == 0x2B { Address.After(count: number) } else { Address.Multiple(of: number) }
+        }
+        if next != 0x2F && next != 0x5C { return None }
+        let start = self.at
+        if next == 0x5C { self.at += 1 }
+        let delimiter = try self.read_delimiter()
+        let pattern = try self.read_pattern(delimiter)
+        var ignores_case = false
+        var has_lines = false
+        while self.peek() == 0x49 || self.peek() == 0x4D {
+            if self.peek() == 0x49 { ignores_case = true } else { has_lines = true }
+            self.at += 1
+        }
+        Address.Match(pattern: try self.add_pattern(&pattern, ignores_case, has_lines, start))
+    }
+
+    func read_number(&var self) -> Result<Int, ScriptError> {
+        let start = self.at
+        var number = 0
+        while is_digit(self.peek()) {
+            let digit = self.peek() as Int - 0x30
+            guard let more = number.checked_multiply(10) else { return ScriptError(at: start, problem: "the number is too large") }
+            if more > Int.max - digit { return ScriptError(at: start, problem: "the number is too large") }
+            number = more + digit
+            self.at += 1
+        }
+        number
+    }
+
+    // What parts a pattern from what is after it.
+    func read_delimiter(&var self) -> Result<UInt8, ScriptError> {
+        let delimiter = self.peek()
+        if self.is_over() || delimiter == 0x0A || delimiter == 0x5C || delimiter >= 0x80 {
+            return self.wrong("a delimiter has to be one character of ASCII, and no backslash or newline")
+        }
+        self.at += 1
+        delimiter
+    }
+
+    // The text of a pattern up to its delimiter, which it moves past. A backslash
+    // before the delimiter goes, and what `sed` knows and a pattern doesn't is
+    // written as one.
+    func read_pattern(&var self, delimiter: UInt8) -> Result<Data, ScriptError> {
+        var pattern = Data()
+        while {
+            let next = self.peek()
+            if self.is_over() || next == 0x0A { return self.wrong("a pattern has no {as_letter(delimiter)} after it") }
+            self.at += 1
+            if next == delimiter { return pattern }
+            if next == 0x5B {
+                try self.read_bracket(&var pattern)
+                continue
+            }
+            if next != 0x5C {
+                try! pattern.push(next)
+                continue
+            }
+            let escaped = self.peek()
+            if self.is_over() || escaped == 0x0A { return self.wrong("a pattern has no {as_letter(delimiter)} after it") }
+            if escaped == delimiter {
+                try! pattern.push(escaped)
+                self.at += 1
+            } else if let byte = self.take_escape(knows_newline: false) {
+                push_plain(&var pattern, byte)
+            } else {
+                try! pattern.push(0x5C)
+                try! pattern.push(escaped)
+                self.at += 1
+            }
+        }
+    }
+
+    // A set in brackets, whose `[` has been read. Nothing in it ends the pattern, and
+    // a backslash is one.
+    func read_bracket(&var self, pattern: &var Data) -> Result<Void, ScriptError> {
+        let start = self.at - 1
+        try! pattern.push(0x5B)
+        if self.peek() == 0x5E { self.take(&var pattern) }
+        if self.peek() == 0x5D { self.take(&var pattern) }
+        while not self.is_over() && self.peek() != 0x0A {
+            let next = self.peek()
+            let kind = self.peek(1)
+            self.take(&var pattern)
+            if next == 0x5D { return }
+            if next != 0x5B || (kind != 0x3A && kind != 0x2E && kind != 0x3D) { continue }
+            // `[:alpha:]` and its like have a bracket of their own.
+            self.take(&var pattern)
+            while not self.is_over() && self.peek() != 0x0A && not (self.peek() == kind && self.peek(1) == 0x5D) { self.take(&var pattern) }
+            if self.peek() == kind {
+                self.take(&var pattern)
+                self.take(&var pattern)
+            }
+        }
+        ScriptError(at: start, problem: "a set has no ] at its end")
+    }
+
+    // Moves the next byte to `text`.
+    func take(&var self, text: &var Data) {
+        try! text.push(self.peek())
+        self.at += 1
+    }
+
+    // The byte of an escape that stands for one, with the backslash read, or `None`
+    // and nothing moved. A newline is left to a pattern, which knows it.
+    func take_escape(&var self, knows_newline: Bool) -> UInt8? {
+        let byte: UInt8 = match self.peek() {
+            case 0x61 -> 0x07,
+            case 0x66 -> 0x0C,
+            case 0x6E if knows_newline -> 0x0A,
+            case 0x72 -> 0x0D,
+            case 0x74 -> 0x09,
+            case 0x76 -> 0x0B,
+            case 0x78 -> {
+                let high = digit_value(Byte(self.peek(1)))
+                let low = digit_value(Byte(self.peek(2)))
+                if high > 15 || low > 15 { return None }
+                self.at += 2
+                UInt8.from(truncating: high * 16 + low)
+            },
+            case _ -> { return None }
+        }
+        self.at += 1
+        byte
+    }
+
+    func add_pattern(&var self, pattern: &Data, ignores_case: Bool, has_lines: Bool, start: Int) -> Result<Int, ScriptError> {
+        if pattern.is_empty() {
+            if ignores_case || has_lines { return ScriptError(at: start, problem: "an empty pattern is the last one used, and takes no I or M") }
+            return LAST_USED
+        }
+        let regex = try Regex(&pattern[..], self.syntax, ignore_case: ignores_case, lines: has_lines) catch {
+            return ScriptError(at: start, problem: "{as_text(pattern)}: {error}")
+        }
+        try! self.script.patterns.push(regex)
+        self.script.patterns.len() - 1
+    }
+
+    // Sees that a command ends here. What parts it from the next is left.
+    func end_command(&var self) -> Result<Void, ScriptError> {
+        self.skip_blanks()
+        let next = self.peek()
+        if self.is_over() || next == 0x7D || next == 0x23 || next == 0x0A || next == 0x3B { return }
+        self.wrong("more than a command holds")
+    }
+
+    func read_function(&var self, letter: UInt8) -> Result<Function, ScriptError> {
+        let start = self.at
+        self.at += 1
+        let function = match letter {
+            // What is after these is theirs up to the end of the line.
+            case 0x61 -> { return Function.Append(text: try self.read_text()) },
+            case 0x63 -> { return Function.Change(text: try self.read_text()) },
+            case 0x69 -> { return Function.Insert(text: try self.read_text()) },
+            case 0x72 -> { return Function.Read(name: try self.read_name()) },
+            case 0x77 -> { return Function.Write(to: self.target(try self.read_name())) },
+            // The next command may stand right behind it.
+            case 0x7B -> { return Function.Group(end: 0) },
+            case 0x3D -> Function.Number,
+            case 0x44 -> Function.DeleteFirst,
+            case 0x46 -> Function.Name,
+            case 0x47 -> Function.GetMore,
+            case 0x48 -> Function.HoldMore,
+            case 0x4E -> Function.NextMore,
+            case 0x50 -> Function.PrintFirst,
+            case 0x51 -> Function.QuitSilently(status: try self.read_count(0)),
+            case 0x54 -> Function.BranchUnlessReplaced(to: self.jump(start)),
+            case 0x62 -> Function.Branch(to: self.jump(start)),
+            case 0x64 -> Function.Delete,
+            case 0x67 -> Function.Get,
+            case 0x68 -> Function.Hold,
+            case 0x6C -> Function.List(width: try self.read_count(WIDTH)),
+            case 0x6E -> Function.Next,
+            case 0x70 -> Function.Print,
+            case 0x71 -> Function.Quit(status: try self.read_count(0)),
+            case 0x73 -> { return try self.read_substitution(start) },
+            case 0x74 -> Function.BranchIfReplaced(to: self.jump(start)),
+            case 0x78 -> Function.Exchange,
+            case 0x79 -> try self.read_translation(),
+            case 0x7A -> Function.Empty,
+            case _ -> { return ScriptError(at: start, problem: "{as_letter(letter)}: no such command") }
+        }
+        try self.end_command()
+        function
+    }
+
+    // The number after a command, or `usual` when there is none.
+    func read_count(&var self, usual: Int) -> Result<Int, ScriptError> {
+        self.skip_blanks()
+        if is_digit(self.peek()) { try self.read_number() } else { usual }
+    }
+
+    // Reads the label that the next step goes to, and leaves the place to `finish`.
+    func jump(&var self, start: Int) -> Int {
+        let label = self.read_label()
+        try! self.jumps.push(Jump(step: self.script.steps.len(), label: label, at: start))
+        0
+    }
+
+    func read_label(&var self) -> Data {
+        self.skip_blanks()
+        var name = Data()
+        while not self.is_over() && not is_blank(self.peek()) && self.peek() != 0x0A && self.peek() != 0x3B && self.peek() != 0x7D { self.take(&var name) }
+        name
+    }
+
+    // The name of a file, which is all that is left of the line.
+    func read_name(&var self) -> Result<SystemText, ScriptError> {
+        self.skip_blanks()
+        var name = Data()
+        while not self.is_over() && self.peek() != 0x0A { self.take(&var name) }
+        if name.is_empty() { return self.wrong("the name of a file is missing") }
+        try! SystemText(name)
+    }
+
+    // Where what goes to the file `name` is written. All that name it write to one.
+    func target(&var self, name: SystemText) -> Int {
+        if name.is("/dev/stdout") { return STANDARD }
+        if name.is("/dev/stderr") { return ERRORS }
+        for i in 0..self.script.files.len() { if self.script.files[i] == name { return FIRST_FILE + i } }
+        try! self.script.files.push(name)
+        FIRST_FILE + self.script.files.len() - 1
+    }
+
+    // The text of `a`, `c` and `i`: what comes after a backslash and a newline, as
+    // POSIX has it, or the rest of the line. A backslash at the end of a line goes
+    // on with the next.
+    func read_text(&var self) -> Result<Data, ScriptError> {
+        self.skip_blanks()
+        if self.is_over() || self.peek() == 0x0A { return self.wrong("a text is missing") }
+        var text = Data()
+        if self.peek() == 0x5C {
+            self.at += 1
+            let start = self.at
+            self.skip_blanks()
+            // Nothing at all is no line, and only sees to it that the last has its end.
+            if self.is_over() { return text }
+            // The blanks of a text on the same line are kept by the backslash.
+            if self.peek() == 0x0A { self.at += 1 } else { self.at = start }
+        }
+        while not self.is_over() {
+            if self.peek() == 0x0A { break }
+            if self.peek() != 0x5C {
+                self.take(&var text)
+                continue
+            }
+            self.at += 1
+            if self.is_over() { break }
+            if let byte = self.take_escape(knows_newline: true) { try! text.push(byte) } else { self.take(&var text) }
+        }
+        try! text.push(self.ending)
+        text
+    }
+
+    func read_substitution(&var self, start: Int) -> Result<Function, ScriptError> {
+        let delimiter = try self.read_delimiter()
+        let pattern = try self.read_pattern(delimiter)
+        let written = try self.read_replacement(delimiter)
+        let replacement = try Replacement(&written[..]) catch { return ScriptError(at: start, problem: "{as_text(written)}: {error}") }
+        var ignores_case = false
+        var has_lines = false
+        var made = Substitution(pattern: LAST_USED, replacement: move replacement, first: 1, all: false, prints: false, target: None)
+        while {
+            let flag = self.peek()
+            if is_digit(flag) {
+                made.first = try self.read_number()
+                if made.first == 0 { return self.wrong("matches are counted from 1") }
+                continue
+            }
+            match flag {
+                case 0x67 -> { made.all = true },
+                case 0x70 -> { made.prints = true },
+                case 0x69 -> { ignores_case = true },
+                case 0x49 -> { ignores_case = true },
+                case 0x6D -> { has_lines = true },
+                case 0x4D -> { has_lines = true },
+                case 0x77 -> {
+                    self.at += 1
+                    made.target = self.target(try self.read_name())
+                    break
+                },
+                case _ -> {
+                    try self.end_command()
+                    break
+                }
+            }
+            self.at += 1
+        }
+        made.pattern = try self.add_pattern(&pattern, ignores_case, has_lines, start)
+        let highest = made.replacement.highest_group()
+        if made.pattern != LAST_USED && highest > self.script.patterns[made.pattern].group_count() {
+            return ScriptError(at: start, problem: no_group(highest))
+        }
+        try! self.script.substitutions.push(move made)
+        Function.Substitute(index: self.script.substitutions.len() - 1)
+    }
+
+    // The text of a replacement up to its delimiter, which it moves past, as
+    // `Replacement` reads one.
+    func read_replacement(&var self, delimiter: UInt8) -> Result<Data, ScriptError> {
+        var text = Data()
+        while {
+            let next = self.peek()
+            if self.is_over() { return self.wrong("a replacement has no {as_letter(delimiter)} after it") }
+            if next == 0x0A { return self.wrong("a newline in a replacement needs a backslash before it") }
+            self.at += 1
+            if next == delimiter { return text }
+            if next != 0x5C {
+                try! text.push(next)
+                continue
+            }
+            let escaped = self.peek()
+            if self.is_over() { return self.wrong("a replacement has no {as_letter(delimiter)} after it") }
+            if escaped == delimiter {
+                push_replacing(&var text, escaped)
+                self.at += 1
+            } else if let byte = self.take_escape(knows_newline: true) {
+                push_replacing(&var text, byte)
+            } else {
+                try! text.push(0x5C)
+                self.take(&var text)
+            }
+        }
+    }
+
+    func read_translation(&var self) -> Result<Function, ScriptError> {
+        let start = self.at - 1
+        let delimiter = try self.read_delimiter()
+        let from = try self.read_characters(delimiter)
+        let to = try self.read_characters(delimiter)
+        if from.len() != to.len() { return ScriptError(at: start, problem: "y needs as many characters as it replaces") }
+        var made = Translation(ascii: [], from: [], to: [])
+        for i in 0..0x80 { try! made.ascii.push(i) }
+        // Where one comes twice, the first counts.
+        for back in 0..from.len() {
+            let i = from.len() - 1 - back
+            if from[i] < 0x80 { made.ascii[from[i]] = to[i] }
+        }
+        for i in 0..from.len() {
+            if from[i] < 0x80 { continue }
+            try! made.from.push(from[i])
+            try! made.to.push(to[i])
+        }
+        try! self.script.translations.push(move made)
+        Function.Translate(index: self.script.translations.len() - 1)
+    }
+
+    // The characters of one side of a `y`, up to the delimiter, which it moves past.
+    func read_characters(&var self, delimiter: UInt8) -> Result<Vector<Int>, ScriptError> {
+        var found: Vector<Int> = []
+        while {
+            let next = self.peek()
+            if self.is_over() || next == 0x0A { return self.wrong("y has no {as_letter(delimiter)} after its characters") }
+            if next == delimiter {
+                self.at += 1
+                return move found
+            }
+            if next != 0x5C {
+                let (character, length) = decode(&self.text[..], self.at, self.text.len())
+                try! found.push(character)
+                self.at += length
+                continue
+            }
+            self.at += 1
+            let escaped = self.peek()
+            if escaped == delimiter || escaped == 0x5C {
+                try! found.push(escaped as Int)
+                self.at += 1
+            } else if let byte = self.take_escape(knows_newline: true) {
+                let bytes: Vector<UInt8> = [byte]
+                let (character, _) = decode(&bytes[..], 0, 1)
+                try! found.push(character)
+            } else {
+                return self.wrong("a backslash means nothing here before {as_letter(escaped)}")
+            }
+        }
+    }
+}
+
+/// Whether an address is line 0, which stands before the first.
+public func is_line_zero(address: Address?) -> Bool {
+    guard let given = address else { return false }
+    match given { case Line(number) -> number == 0, case _ -> false }
+}
+
+func is_pattern(address: Address?) -> Bool {
+    guard let given = address else { return false }
+    match given { case Match(_) -> true, case _ -> false }
+}
+
+/// What is wrong when a replacement names the group `number` and there is none.
+public func no_group(number: Int) -> String { "the replacement has \\{number}, and the pattern no such group" }
+
+func is_digit(byte: UInt8) -> Bool { byte >= 0x30 && byte <= 0x39 }
+
+func is_same(a: &Data, b: &Data) -> Bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+// Adds `byte` to a pattern as itself, whatever it means in one.
+func push_plain(pattern: &var Data, byte: UInt8) {
+    // A set of one is the one way that both notations have for all but two.
+    let is_special = match byte {
+        case 0x24 -> true, case 0x28 -> true, case 0x29 -> true, case 0x2A -> true, case 0x2B -> true, case 0x2E -> true, case 0x3F -> true,
+        case 0x5B -> true, case 0x7B -> true, case 0x7C -> true, case 0x7D -> true, case _ -> false
+    }
+    if byte == 0x5C || byte == 0x5E { try! pattern.push(0x5C) }
+    if is_special { try! pattern.push(0x5B) }
+    try! pattern.push(byte)
+    if is_special { try! pattern.push(0x5D) }
+}
+
+// Adds `byte` to a replacement as itself.
+func push_replacing(text: &var Data, byte: UInt8) {
+    if byte == 0x26 || byte == 0x5C { try! text.push(0x5C) }
+    try! text.push(byte)
+}
+
+func as_letter(byte: UInt8) -> String {
+    let bytes: Vector<UInt8> = [byte]
+    var text = Data()
+    for one in bytes { try! text.push(one) }
+    as_text(text)
+}
+
+func as_text(bytes: Data) -> String { if let text = try? SystemText(bytes) { text.shown() } else { "a text with a NUL in it" } }

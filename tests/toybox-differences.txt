@@ -32,5 +32,6 @@ realpath --relative-to	It gives an option after an operand, which POSIX makes an
 realpath --relative-to3	It gives an option after an operand, which POSIX makes an operand.
 realpath --relative-to4	It gives an option after an operand, which POSIX makes an operand.
 realpath --relative-base	It gives an option after an operand, which POSIX makes an operand.
+sed -z D	It has `N` on the last line write it. POSIX has it end without that.
 xargs -t	It writes a blank at the end of the line. POSIX wants the command as it will run.
 xargs --process-slot-var	It is GNU's own, and refused.

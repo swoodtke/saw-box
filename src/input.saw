@@ -28,10 +28,11 @@ extension Input {
     /// An input that holds `bytes`.
     public static func memory(bytes: Data) -> Input { Input(file: None, kept: bytes) }
 
-    /// The next bytes, as many as there are at once, and none at the end.
-    public func read(&var self) -> Result<Data, SystemError> {
-        if &var file = self.file { return file.read(size: PIECE) }
-        let count = self.kept.len().min(PIECE)
+    /// The next bytes, as many as there are at once but no more than `most`, and none
+    /// at the end.
+    public func read(&var self, most: Int = PIECE) -> Result<Data, SystemError> {
+        if &var file = self.file { return file.read(size: most) }
+        let count = self.kept.len().min(most)
         let piece = self.kept.slice(0, count)!
         self.kept = self.kept.slice(count, self.kept.len())!
         piece

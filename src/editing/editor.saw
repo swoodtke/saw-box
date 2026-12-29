@@ -1,0 +1,687 @@
+//! Runs a script of `sed`'s over its input.
+
+import regex.{SearchError}
+import std.data.{Data}
+import std.file.{File, FileKind, FileMetadata}
+import std.path.{Path, SystemText}
+import std.systemerror.{SystemErrorKind}
+import characters.{decode, push_character}
+import commands.ln.{passing_name}
+import input.{reason, title}
+import lines.{Lines}
+import names.{as_name, joined}
+import streams.{Output, OutputError, Streams}
+import script.{Address, EDITED, ERRORS, FIRST_FILE, LAST_USED, STANDARD, Script, is_line_zero, no_group}
+
+static MODE_BITS: Int = 0o7777
+// The bits that let whoever runs a file be its owner or its group.
+static SET_BITS: Int = 0o6000
+
+/// How the input is taken.
+public struct Manner: NoCopy {
+    /// What ends a line.
+    ending: UInt8
+    /// `-n`: a line is written only where a command says so.
+    is_quiet: Bool
+    /// `-s`: each file has lines of its own.
+    is_separate: Bool
+    /// `-i`: each file gets what is made of it.
+    in_place: Bool
+    /// What the name of a copy of the old file ends with, or nothing for no copy.
+    suffix: SystemText
+    /// `-u`: takes no more of a pipe than it needs.
+    is_careful: Bool
+}
+
+// Why the script ends early.
+enum Stop {
+    // Standard output can't be written.
+    case Output(error: OutputError),
+    // Something that was complained of already.
+    case Failed
+}
+
+// How a run of the script over a line ends.
+enum Ending { case Whole, case Deleted, case Quit(status: Int), case QuitSilently(status: Int) }
+
+// How far the lines of a range go on.
+enum Reach {
+    case Closed,
+    // Up to the line of a number.
+    case UpTo(line: Int),
+    // Up to what the second address says.
+    case Open
+}
+
+// What is written once the line is done.
+@synthesize
+enum Owed: Copy { case Text(bytes: Data), case File(name: SystemText) }
+
+// A file that is edited in place.
+struct Edited: NoCopy {
+    path: SystemText
+    data: FileMetadata
+    passing: SystemText
+    out: Output
+}
+
+/// What a script does to its input.
+public struct Editor: NoCopy {
+    private script: Script
+    private manner: Manner
+    private operands: Vector<SystemText>
+    // The operand to open next.
+    private next: Int
+    // The file that the line in hand came from, and the one that is open. A look for
+    // another line may open the next one.
+    private name: SystemText
+    private opened: SystemText
+    private lines: Lines?
+    private edited: Edited?
+    private files: Vector<Output>
+    // For each place that is written to, whether its last line lacks its ending. It
+    // gets it before anything else.
+    private owes: Vector<Bool>
+    private number: Int
+    private space: Data
+    // Whether the last line that was read had its ending.
+    private has_ending: Bool
+    // Whether the next run is for what is in the space already.
+    private keeps_space: Bool
+    private hold: Data
+    private has_replaced: Bool
+    private last_pattern: Int
+    private ranges: Vector<Reach>
+    private owed: Vector<Owed>
+    private has_failed: Bool
+}
+
+extension Editor {
+    /// An editor for the files that `operands` name, standard input for none.
+    public init(script: Script, manner: Manner, operands: Vector<SystemText>) -> Editor {
+        var editor = Editor(script: move script, manner: move manner, operands: move operands, next: 0, name: as_name("-"), opened: as_name("-"), lines: None, edited: None,
+                            files: [], owes: [false, false, false], number: 0, space: Data(), has_ending: true, keeps_space: false, hold: Data(),
+                            has_replaced: false, last_pattern: LAST_USED, ranges: [], owed: [], has_failed: false)
+        if editor.operands.is_empty() { try! editor.operands.push(as_name("-")) }
+        editor.open_ranges()
+        move editor
+    }
+
+    /// Runs the script to the end of the input, and returns the exit status.
+    public func run(&var self, streams: &var Streams) -> Result<Int, OutputError> {
+        for i in 0..self.script.files.len() {
+            let name = self.script.files[i]
+            let made = try Output.create(name) catch {
+                streams.complain("{name.shown()}: {reason(error)}")
+                return 1
+            }
+            try! self.files.push(move made)
+            try! self.owes.push(false)
+        }
+        let status = try self.edit(&var streams) catch {
+            self.forget()
+            let _ = self.finish_files(&var streams)
+            match error {
+                case Output(problem) -> { return problem },
+                case Failed -> { return 1 }
+            }
+        }
+        if not self.finish_files(&var streams) { return 1 }
+        if status == 0 && self.has_failed { 1 } else { status }
+    }
+
+    func edit(&var self, streams: &var Streams) -> Result<Int, Stop> {
+        while {
+            if not self.keeps_space {
+                guard let line = try self.take_line(&var streams) else { return 0 }
+                self.space = line
+            }
+            self.keeps_space = false
+            let ending = try self.run_script(&var streams)
+            var writes = not self.manner.is_quiet
+            var status: Int? = None
+            var is_silent = false
+            match ending {
+                case Whole -> {},
+                case Deleted -> { writes = false },
+                case Quit(given) -> { status = given },
+                case QuitSilently(given) -> {
+                    status = given
+                    is_silent = true
+                }
+            }
+            if not is_silent {
+                if writes { try self.write_space(EDITED, &var streams) }
+                try self.write_owed(&var streams)
+            }
+            if let given = status {
+                if let lines = self.lines { lines.give_back() }
+                try self.close_file(&var streams)
+                return given
+            }
+        }
+    }
+
+    // MARK: Input
+
+    // Every range as it is before the first line, where one from line 0 is open.
+    func open_ranges(&var self) {
+        self.ranges = []
+        for i in 0..self.script.steps.len() {
+            try! self.ranges.push(if is_line_zero(self.script.steps[i].first) { Reach.Open } else { Reach.Closed })
+        }
+    }
+
+    // Opens the next file that can be, and returns whether there is one.
+    func open_file(&var self, streams: &var Streams) -> Result<Bool, Stop> {
+        while self.next < self.operands.len() {
+            let operand = self.operands[self.next]
+            self.next += 1
+            if self.manner.in_place && not self.begin_edit(operand, &var streams) {
+                self.has_failed = true
+                continue
+            }
+            guard let input = streams.open(operand) else {
+                self.has_failed = true
+                self.forget()
+                continue
+            }
+            self.opened = operand
+            self.lines = Lines(move input, ending: self.manner.ending, is_careful: self.manner.is_careful)
+            if self.manner.is_separate {
+                self.number = 0
+                self.open_ranges()
+            }
+            return true
+        }
+        false
+    }
+
+    // Makes the file that is to take the place of the one an operand names, or
+    // complains and returns false.
+    func begin_edit(&var self, operand: SystemText, streams: &var Streams) -> Bool {
+        if operand.is("-") {
+            streams.complain("standard input can't be edited in place")
+            return false
+        }
+        // A link stays, and what it leads to is edited.
+        let path = try real_path(operand) catch {
+            streams.complain("{operand.shown()}: {error}")
+            return false
+        }
+        let data = try File.metadata(Path(path)) catch {
+            streams.complain("{operand.shown()}: {reason(error)}")
+            return false
+        }
+        if data.kind != FileKind.File {
+            streams.complain("{operand.shown()}: not a regular file, and can't be edited in place")
+            return false
+        }
+        var tries = 0
+        while {
+            let passing = passing_name(path, ".sed", tries)
+            // It is for nobody else before it has the rights of the old one.
+            match File.create_new(Path(passing), mode: 0o600) {
+                case Ok(file) -> {
+                    self.edited = Edited(path: path, data: data, passing: passing, out: Output.to(move file))
+                    self.owes[EDITED] = false
+                    return true
+                },
+                case Err(error) -> {
+                    if error.kind() == SystemErrorKind.AlreadyExists && tries < 100 {
+                        tries += 1
+                        continue
+                    }
+                    streams.complain("{operand.shown()}: can't be edited in place: {reason(error)}")
+                    return false
+                }
+            }
+        }
+    }
+
+    // Ends with the file that is read. One that was edited gets its name.
+    func close_file(&var self, streams: &var Streams) -> Result<Void, Stop> {
+        self.lines = None
+        guard var edited = self.edited.take() else { return }
+        let path = Path(edited.path)
+        let passing = Path(edited.passing)
+        let problem = try replace(&var edited, path, passing, self.manner.suffix) catch { "{error}" }
+        if problem.is_empty() { return }
+        let _ = File.remove(passing)
+        streams.complain("{edited.path.shown()}: {problem}")
+        self.has_failed = true
+        return
+    }
+
+    // Leaves the file that is edited as it was.
+    func forget(&var self) { if let edited = self.edited.take() { let _ = File.remove(Path(edited.passing)) } }
+
+    // The next line of the input, or `None` when there is no other.
+    func take_line(&var self, streams: &var Streams) -> Result<Data?, Stop> {
+        while {
+            if self.lines.is_none() && not (try self.open_file(&var streams)) { return None }
+            // Whoever waits for what a file gets has it before a read that may wait.
+            if not self.files.is_empty() && let lines = self.lines && not lines.is_ready() { try self.flush_files(&var streams) }
+            var line: Data? = None
+            var has_error = false
+            if &var lines = self.lines {
+                let found = lines.next(&var streams.out)
+                match found {
+                    case Ok(taken) -> { line = taken },
+                    case Err(error) -> {
+                        streams.complain("{title(self.opened)}: {reason(error)}")
+                        self.has_failed = true
+                        has_error = true
+                    }
+                }
+                if line.is_some() { self.has_ending = lines.had_ending() }
+            }
+            // What was read of it is no file to keep.
+            if has_error { self.forget() }
+            if let taken = line {
+                self.name = self.opened
+                self.number += 1
+                self.has_replaced = false
+                return taken
+            }
+            try self.close_file(&var streams)
+        }
+    }
+
+    // Whether another line comes after the one in hand, of the same file where each
+    // has lines of its own.
+    func has_more(&var self, streams: &var Streams) -> Result<Bool, Stop> {
+        while {
+            if self.lines.is_none() {
+                if self.manner.is_separate || not (try self.open_file(&var streams)) { return false }
+            }
+            if &var lines = self.lines {
+                match lines.has_next(&var streams.out) {
+                    case Ok(is_there) -> { if is_there { return true } },
+                    // The read that is to have the line complains.
+                    case Err(_) -> { return true }
+                }
+            }
+            if self.manner.is_separate { return false }
+            self.lines = None
+        }
+    }
+
+    // MARK: Output
+
+    // Writes bytes as they are.
+    func put(&var self, place: Int, bytes: Data, streams: &var Streams) -> Result<Void, Stop> {
+        if place >= FIRST_FILE {
+            try self.files[place - FIRST_FILE].write_bytes(bytes) catch {
+                streams.complain("{self.script.files[place - FIRST_FILE].shown()}: {error}")
+                return Stop.Failed
+            }
+            return
+        }
+        if place == ERRORS {
+            let _ = streams.out.flush()
+            let _ = streams.err.write_bytes(bytes)
+            let _ = streams.err.flush()
+            return
+        }
+        if place == EDITED && &var edited = self.edited {
+            try edited.out.write_bytes(bytes) catch {
+                streams.complain("{edited.path.shown()}: {error}")
+                return Stop.Failed
+            }
+            return
+        }
+        try streams.out.write_bytes(bytes) catch { return Stop.Output(error: error) }
+        return
+    }
+
+    // Where the ending of a last line is kept: standard output is one place, however
+    // it is named, but where a file is edited.
+    func debtor(&self, place: Int) -> Int { if place == STANDARD && not self.manner.in_place { EDITED } else { place } }
+
+    // Gives the last line of `place` the ending that its input lacked.
+    func settle(&var self, place: Int, streams: &var Streams) -> Result<Void, Stop> {
+        let at = self.debtor(place)
+        if not self.owes[at] { return }
+        self.owes[at] = false
+        self.put(place, one_byte(self.manner.ending), &var streams)
+    }
+
+    // Writes what isn't a line of the input, with its ending in it.
+    func write_text(&var self, place: Int, bytes: Data, streams: &var Streams) -> Result<Void, Stop> {
+        try self.settle(place, &var streams)
+        self.put(place, bytes, &var streams)
+    }
+
+    func write_line(&var self, place: Int, line: Data, streams: &var Streams) -> Result<Void, Stop> {
+        try self.settle(place, &var streams)
+        try self.put(place, line, &var streams)
+        if self.has_ending { return self.put(place, one_byte(self.manner.ending), &var streams) }
+        let at = self.debtor(place)
+        self.owes[at] = true
+        return
+    }
+
+    func write_space(&var self, place: Int, streams: &var Streams) -> Result<Void, Stop> { self.write_line(place, self.space, &var streams) }
+
+    // Writes what `a` and `r` left for the end of the line.
+    func write_owed(&var self, streams: &var Streams) -> Result<Void, Stop> {
+        if self.owed.is_empty() { return }
+        for i in 0..self.owed.len() {
+            let owed = self.owed[i]
+            match owed {
+                case Text(bytes) -> { try self.write_text(EDITED, bytes, &var streams) },
+                case File(name) -> { try self.copy_file(name, &var streams) }
+            }
+        }
+        self.owed = []
+        return
+    }
+
+    // Writes what is in a file, and nothing for one that can't be read.
+    func copy_file(&var self, name: SystemText, streams: &var Streams) -> Result<Void, Stop> {
+        // The script may have written it.
+        try self.flush_files(&var streams)
+        let operand = if name.is("/dev/stdin") { as_name("-") } else if name.is("-") { as_name("./-") } else { name }
+        guard var input = streams.open(operand, quiet: true) else { return }
+        while {
+            let piece = try input.read() catch { return }
+            if piece.is_empty() { return }
+            try self.write_text(EDITED, piece, &var streams)
+        }
+    }
+
+    func flush_files(&var self, streams: &var Streams) -> Result<Void, Stop> {
+        for i in 0..self.files.len() {
+            try self.files[i].flush() catch {
+                streams.complain("{self.script.files[i].shown()}: {error}")
+                return Stop.Failed
+            }
+        }
+        return
+    }
+
+    func finish_files(&var self, streams: &var Streams) -> Bool {
+        var is_whole = true
+        for i in 0..self.files.len() {
+            try self.files[i].finish() catch {
+                streams.complain("{self.script.files[i].shown()}: {error}")
+                is_whole = false
+            }
+        }
+        is_whole
+    }
+
+    // MARK: Addresses
+
+    // Whether the step at `at` is for the line in hand, its `!` aside.
+    func selects(&var self, at: Int, streams: &var Streams) -> Result<Bool, Stop> {
+        guard let first = self.script.steps[at].first else { return true }
+        guard let second = self.script.steps[at].second else { return self.is_at(first, &var streams) }
+        match self.ranges[at] {
+            case Closed -> {},
+            case UpTo(line) -> {
+                if self.number >= line { self.ranges[at] = Reach.Closed }
+                // When its last line was read by another command, it ends with none.
+                return self.number <= line
+            },
+            case Open -> {
+                if try self.is_at(second, &var streams) { self.ranges[at] = Reach.Closed }
+                return true
+            }
+        }
+        if not (try self.is_at(first, &var streams)) { return false }
+        let end: Int? = match second {
+            case Line(number) -> number,
+            case After(count) -> self.number.checked_add(count) ?? Int.max,
+            case Multiple(step) -> if step == 0 { self.number } else { self.number + (step - self.number % step) % step },
+            case Last -> if try self.has_more(&var streams) { None } else { self.number },
+            case _ -> None
+        }
+        if let line = end {
+            if line > self.number { self.ranges[at] = Reach.UpTo(line: line) }
+        } else {
+            self.ranges[at] = Reach.Open
+        }
+        true
+    }
+
+    func is_at(&var self, address: Address, streams: &var Streams) -> Result<Bool, Stop> {
+        match address {
+            case Line(number) -> self.number == number,
+            case Last -> not (try self.has_more(&var streams)),
+            case Every(first, step) -> if step == 0 { self.number == first } else { self.number >= first && (self.number - first) % step == 0 },
+            case Match(pattern) -> {
+                let index = try self.pattern(pattern, &var streams)
+                try self.script.patterns[index].matches(&self.space[..]) catch { return self.give_up(error, &var streams) }
+            },
+            case _ -> false
+        }
+    }
+
+    // The index of a pattern, which is then the last one used.
+    func pattern(&var self, index: Int, streams: &var Streams) -> Result<Int, Stop> {
+        if index != LAST_USED { self.last_pattern = index }
+        if self.last_pattern == LAST_USED {
+            streams.complain("an empty pattern is the last one used, and there was none")
+            return Stop.Failed
+        }
+        self.last_pattern
+    }
+
+    func give_up(&var self, error: SearchError, streams: &var Streams) -> Stop {
+        streams.complain("{title(self.name)}: line {self.number}: {error}")
+        Stop.Failed
+    }
+
+    // MARK: Commands
+
+    func run_script(&var self, streams: &var Streams) -> Result<Ending, Stop> {
+        var at = 0
+        while at < self.script.steps.len() {
+            let is_selected = (try self.selects(at, &var streams)) != self.script.steps[at].is_negated
+            let function = self.script.steps[at].function
+            at += 1
+            if not is_selected {
+                match function {
+                    case Group(end) -> { at = end },
+                    case _ -> {}
+                }
+                continue
+            }
+            match function {
+                case Group(_) -> {},
+                case Append(text) -> { try! self.owed.push(Owed.Text(bytes: text)) },
+                case Read(name) -> { try! self.owed.push(Owed.File(name: name)) },
+                case Insert(text) -> { try self.write_text(EDITED, text, &var streams) },
+                case Change(text) -> {
+                    // Of a range the last line alone brings the text.
+                    let step = at - 1
+                    let is_end = match self.ranges[step] { case Closed -> true, case _ -> false }
+                    if is_end || self.script.steps[step].is_negated { try self.write_text(EDITED, text, &var streams) }
+                    return Ending.Deleted
+                },
+                case Branch(to) -> { at = to },
+                case BranchIfReplaced(to) -> {
+                    if self.has_replaced { at = to }
+                    self.has_replaced = false
+                },
+                case BranchUnlessReplaced(to) -> {
+                    if not self.has_replaced { at = to }
+                    self.has_replaced = false
+                },
+                case Delete -> { return Ending.Deleted },
+                case DeleteFirst -> {
+                    guard let end = self.first_end() else { return Ending.Deleted }
+                    self.space = self.space.slice(end + 1, self.space.len())!
+                    self.keeps_space = true
+                    return Ending.Deleted
+                },
+                case Get -> { self.space = self.hold },
+                case GetMore -> {
+                    try! self.space.push(self.manner.ending)
+                    try! self.space.append(self.hold)
+                },
+                case Hold -> { self.hold = self.space },
+                case HoldMore -> {
+                    try! self.hold.push(self.manner.ending)
+                    try! self.hold.append(self.space)
+                },
+                case Exchange -> {
+                    let held = self.hold
+                    self.hold = self.space
+                    self.space = held
+                },
+                case List(width) -> { try self.write_text(EDITED, listed(&self.space, width, self.manner.ending), &var streams) },
+                case Next -> {
+                    if not (try self.has_more(&var streams)) { return Ending.Whole }
+                    if not self.manner.is_quiet { try self.write_space(EDITED, &var streams) }
+                    try self.write_owed(&var streams)
+                    guard let line = try self.take_line(&var streams) else { return Ending.Deleted }
+                    self.space = line
+                },
+                case NextMore -> {
+                    if not (try self.has_more(&var streams)) { return Ending.Deleted }
+                    try self.write_owed(&var streams)
+                    guard let line = try self.take_line(&var streams) else { return Ending.Deleted }
+                    try! self.space.push(self.manner.ending)
+                    try! self.space.append(line)
+                },
+                case Print -> { try self.write_space(EDITED, &var streams) },
+                case PrintFirst -> {
+                    if let end = self.first_end() {
+                        var line = self.space.slice(0, end)!
+                        try! line.push(self.manner.ending)
+                        try self.write_text(EDITED, line, &var streams)
+                    } else {
+                        try self.write_space(EDITED, &var streams)
+                    }
+                },
+                case Quit(status) -> { return Ending.Quit(status: status) },
+                case QuitSilently(status) -> { return Ending.QuitSilently(status: status) },
+                case Substitute(index) -> { try self.substitute(index, &var streams) },
+                case Write(to) -> { try self.write_space(to, &var streams) },
+                case Translate(index) -> { self.translate(index) },
+                case Number -> { try self.write_text(EDITED, try! "{self.number}\n".to_data(), &var streams) },
+                case Name -> {
+                    var line = self.name.bytes()
+                    try! line.push(0x0A)
+                    try self.write_text(EDITED, line, &var streams)
+                },
+                case Empty -> { self.space = Data() }
+            }
+        }
+        Ending.Whole
+    }
+
+    // Where the first line in the space ends, or `None` when it holds one alone.
+    func first_end(&self) -> Int? {
+        for i in 0..self.space.len() { if self.space[i] == self.manner.ending { return i } }
+        None
+    }
+
+    func substitute(&var self, index: Int, streams: &var Streams) -> Result<Void, Stop> {
+        let given = self.script.substitutions[index].pattern
+        let pattern = try self.pattern(given, &var streams)
+        let highest = self.script.substitutions[index].replacement.highest_group()
+        if highest > self.script.patterns[pattern].group_count() {
+            streams.complain(no_group(highest))
+            return Stop.Failed
+        }
+        var made = Data()
+        let count = try self.script.patterns[pattern].replace(&self.space[..], &self.script.substitutions[index].replacement, &var made,
+                                                              first: self.script.substitutions[index].first,
+                                                              all: self.script.substitutions[index].all) catch {
+            return self.give_up(error, &var streams)
+        }
+        if count == 0 { return }
+        self.space = made
+        self.has_replaced = true
+        if self.script.substitutions[index].prints { try self.write_space(EDITED, &var streams) }
+        let target = self.script.substitutions[index].target
+        if let place = target { try self.write_space(place, &var streams) }
+        return
+    }
+
+    func translate(&var self, index: Int) {
+        var made = Data()
+        var at = 0
+        while at < self.space.len() {
+            let (character, length) = decode(&self.space[..], at, self.space.len())
+            push_character(&var made, self.script.translations[index].of(character))
+            at += length
+        }
+        self.space = made
+    }
+}
+
+// Gives a file that was edited its rights and its name. Answers what went wrong, or
+// nothing.
+func replace(edited: &var Edited, path: Path, passing: Path, suffix: SystemText) -> Result<String, OutputError> {
+    try edited.out.finish()
+    // Most people may not give a file away, and that is no mistake; but then nobody
+    // is to run it as the one who owned it.
+    let is_owned = (try? File.set_owner(passing, owner: edited.data.owner, group: edited.data.group)).is_some()
+    let mode = edited.data.mode & (if is_owned { MODE_BITS } else { MODE_BITS ^ SET_BITS })
+    try File.set_mode(passing, mode) catch { return "its mode: {reason(error)}" }
+    let copy = joined(edited.path, suffix)
+    if not suffix.is_empty() { try File.rename(path, Path(copy)) catch { return "{copy.shown()}: {reason(error)}" } }
+    try File.rename(passing, path) catch {
+        let problem = reason(error)
+        if suffix.is_empty() { return problem }
+        // The old file has its name back, or whoever looks for it is told where it is.
+        try File.rename(Path(copy), path) catch { return "{problem}; what it held is in {copy.shown()}" }
+        return problem
+    }
+    ""
+}
+
+// The path of a file with no link in it, or what is wrong.
+func real_path(operand: SystemText) -> Result<SystemText, String> {
+    let path = try Path(operand).canonical() catch { return Result.Err(reason(error)) }
+    try path.to_system_text() catch { return Result.Err(reason(error)) }
+}
+
+func one_byte(byte: UInt8) -> Data {
+    var bytes = Data()
+    try! bytes.push(byte)
+    bytes
+}
+
+// The bytes of `space` as `l` writes them, in lines of `width` or in one for 0 and 1.
+func listed(space: &Data, width: Int, ending: UInt8) -> Data {
+    var text = Data()
+    var column = 0
+    for i in 0..space.len() {
+        let mark = mark_of(space[i])
+        if width > 1 && column + mark.len() >= width {
+            try! text.push(0x5C)
+            try! text.push(0x0A)
+            column = 0
+        }
+        for byte in mark.bytes() { try! text.push(byte) }
+        column += mark.len()
+    }
+    try! text.push(0x24)
+    try! text.push(ending)
+    text
+}
+
+func mark_of(byte: UInt8) -> String {
+    match byte {
+        case 0x07 -> "\\a",
+        case 0x08 -> "\\b",
+        case 0x09 -> "\\t",
+        case 0x0A -> "\\n",
+        case 0x0B -> "\\v",
+        case 0x0C -> "\\f",
+        case 0x0D -> "\\r",
+        case 0x5C -> "\\\\",
+        case _ -> {
+            if byte < 0x20 || byte >= 0x7F { return "\\{byte >> 6}{(byte >> 3) & 7}{byte & 7}" }
+            var text = StringBuilder()
+            try! text.append(Byte(byte))
+            text.build()
+        }
+    }
+}
