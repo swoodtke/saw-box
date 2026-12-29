@@ -1,0 +1,102 @@
+//! Runs sawbox's commands as a user would and holds each to what it should do:
+//!
+//!     checks WORDS DIR
+//!
+//! It finds them on `PATH`. WORDS is a copy of `words.txt`, and DIR the full path
+//! of a directory that is not there yet, without links. It needs no shell, so it can
+//! be the first program of a system that has nothing else, and it ends with 0 when
+//! all is well.
+
+import std.data.*
+import std.env.{Env}
+import std.process.{Command}
+
+// A command line, what it reads, what it should write, and its status. `W` and `D`
+// alone or before a slash are the two paths.
+struct Case { line: String, input: String, want: String, status: Int32 }
+
+func cases() -> Vector<Case> {
+    [
+        Case("echo a  b", "", "a b\n", 0),
+        Case("printf %s-%03d\\n x 7", "", "x-007\n", 0),
+        Case("true", "", "", 0),
+        Case("false", "", "", 1),
+        Case("sleep 0.01", "", "", 0),
+        Case("seq 1 2 5", "", "1\n3\n5\n", 0),
+        Case("cat W", "", "pear\napple\nfig\napple\n", 0),
+        Case("cat - W", "in\n", "in\npear\napple\nfig\napple\n", 0),
+        Case("cat W/none", "", "", 1),
+        Case("sort -u W", "", "apple\nfig\npear\n", 0),
+        Case("uniq -c", "a\na\nb\n", "      2 a\n      1 b\n", 0),
+        Case("wc -l", "a\nb\n", "2\n", 0),
+        Case("head -n 1 W", "", "pear\n", 0),
+        Case("tail -n 2 W", "", "fig\napple\n", 0),
+        Case("cut -c 1-2 W", "", "pe\nap\nfi\nap\n", 0),
+        Case("tr a-z A-Z", "abc\n", "ABC\n", 0),
+        Case("grep -n p[el] W", "", "1:pear\n2:apple\n4:apple\n", 0),
+        Case("grep plum W", "", "", 1),
+        Case("md5sum", "abc", "900150983cd24fb0d6963f7d28e17f72  -\n", 0),
+        Case("sha256sum", "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\n", 0),
+        Case("od -An -tx1", "az", " 61 7a\n", 0),
+        Case("date -u -d @0 +%Y-%m-%d", "", "1970-01-01\n", 0),
+        Case("basename /a/b.c .c", "", "b\n", 0),
+        Case("dirname /a/b.c", "", "/a\n", 0),
+        Case("xargs -n 2 echo", "a b c\n", "a b\nc\n", 0),
+        Case("mkdir -p D/one/two", "", "", 0),
+        Case("cp W D/one/words", "", "", 0),
+        Case("cmp W D/one/words", "", "", 0),
+        Case("mv D/one/words D/two", "", "", 0),
+        Case("tee D/three", "x\n", "x\n", 0),
+        Case("ls D", "", "one\nthree\ntwo\n", 0),
+        Case("ln D/two D/four", "", "", 0),
+        Case("chmod 640 D/four", "", "", 0),
+        Case("stat -c %a-%h-%s D/two", "", "640-2-21\n", 0),
+        Case("test -d D/one", "", "", 0),
+        Case("test -e D/one/words", "", "", 1),
+        Case("touch D/one/new", "", "", 0),
+        Case("find D/one -type f", "", "D/one/new\n", 0),
+        Case("find D/one -name new -exec cat W ;", "", "pear\napple\nfig\napple\n", 0),
+        Case("cp -R D/one D/five", "", "", 0),
+        Case("rmdir D/five", "", "", 1),
+        Case("realpath D/five/two/../new", "", "D/five/new\n", 0),
+        Case("rm -r D", "", "", 0),
+        Case("test -e D", "", "", 1),
+    ]
+}
+
+func main() -> Int {
+    let args = try! Env.args()
+    if args.len() != 3 {
+        print_error("usage: checks WORDS DIR")
+        return 2
+    }
+    let all = cases()
+    var failed = 0
+    for i in 0..all.len() { if not holds(all[i], args[1], args[2]) { failed += 1 } }
+    print("checks: {all.len() - failed} of {all.len()} passed")
+    if failed == 0 { 0 } else { 1 }
+}
+
+// Runs one, and says what is wrong with it.
+func holds(one: Case, words: String, directory: String) -> Bool {
+    let parts = try! one.line.split(" ")
+    var command = Command(program: parts[0])
+    for i in 1..parts.len() { if not parts[i].is_empty() { try! command.arg(placed(parts[i], words, directory)) } }
+    let got = try command.output(input: try! one.input.to_data()) catch {
+        print("FAILED {one.line}: {error}")
+        return false
+    }
+    var want = ""
+    for line in one.want.lines() { want = "{want}{placed(line, words, directory)}\n" }
+    if one.want.is_empty() { want = "" }
+    if got.stdout == want && got.exit_code == one.status { return true }
+    print("FAILED {one.line}: status {got.exit_code}, not {one.status}\n  wrote <{got.stdout}>\n  and not <{want}>\n  said  <{got.stderr}>")
+    false
+}
+
+// `W` or `D` at the beginning of a path, with the path that it stands for.
+func placed(part: String, words: String, directory: String) -> String {
+    if part == "W" || part.starts_with("W/") { return "{words}{part.substring(1, part.len())}" }
+    if part == "D" || part.starts_with("D/") { return "{directory}{part.substring(1, part.len())}" }
+    part
+}

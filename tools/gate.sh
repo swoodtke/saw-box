@@ -36,5 +36,6 @@ step 1800 16 tools/toolchain.sh
 step 300 4 blade build
 step 300 4 blade lint
 step 900 4 blade test
+step 300 4 tools/checks.sh
 step 300 4 tools/toybox-tests.sh
 echo "== passed"

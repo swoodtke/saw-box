@@ -25,6 +25,9 @@ the local checkout. `. tools/env.sh`, from the repository's root, puts `sawc` an
 `blade` on `PATH` and keeps their caches in `.build/`. Never build against
 `~/Projects/sawlang` itself, which changes while you work.
 
+`sawos.pin` names the sawos that the images are built against. Its release of Saw
+has to be the same as ours, so the two pins move together.
+
 In the repository's root: `blade build`, `blade run ARGS`, `blade test`,
 `blade lint`, `blade fix`. The program is at `.build/host/sawbox`, and
 `tools/links.sh DIR` puts it in `DIR` with a link for each command.
@@ -96,6 +99,12 @@ Never declare C functions to get round `std`: such a program won't run on sawos.
   write can get wrong is tested there.
 - `blade test` runs sawbox's own tests, and `tools/toybox-tests.sh` toybox's.
   `tests/toybox-differences.txt` lists the ones that fail, each with its reason.
+- `checks/` is a program that runs a case or more of most commands and needs no
+  shell. The gate runs it on the Mac through `tools/checks.sh`, and
+  `python3 tools/sawos.py test sawbox-arm64`, after `. tools/env.sh`, boots
+  sawos with it. The gate does not, so run that before a patch that changes how a
+  command reaches the system, and when a pin moves. A new command gets its link in
+  `images/sawbox-arm64.toml`, which the gate checks, and its case.
 - No test asserts how long something takes.
 - Broken code may loop for ever and take memory as it goes, and `blade test` has
   no time limit. Stopping `blade` leaves the test it started running. So a script

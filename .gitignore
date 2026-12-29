@@ -4,6 +4,9 @@
 .blade/
 # The pinned sawlang checkout, or a link to one (tools/toolchain.sh).
 .toolchain
+# The sawos tree that the images are built against, and what tools/sawos.py makes.
+.sawos
+build/
 # An agent's own settings and its tracker token.
 .claude/
 *.token

@@ -20,6 +20,17 @@ blade test
 tools/links.sh DIR      # puts it in DIR, with a link for each command
 ```
 
+## On sawos
+
+```bash
+. tools/env.sh
+python3 tools/sawos.py test sawbox-arm64    # builds an image, boots it in QEMU
+```
+
+That fetches the sawos of `sawos.pin`, starts it with every command in `/bin`, and
+runs the cases of `checks/` there. It needs Python 3.11 and `qemu-system-aarch64`.
+There are no symbolic links on sawos, so `ln -s` says that it can't.
+
 ## Text
 
 Text is UTF-8, whatever `LANG` says. Its order is that of the characters'
