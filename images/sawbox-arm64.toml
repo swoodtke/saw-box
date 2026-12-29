@@ -36,6 +36,7 @@ files = [
   { path = "/bin/find", link = "/bin/sawbox" },
   { path = "/bin/grep", link = "/bin/sawbox" },
   { path = "/bin/head", link = "/bin/sawbox" },
+  { path = "/bin/kill", link = "/bin/sawbox" },
   { path = "/bin/ln", link = "/bin/sawbox" },
   { path = "/bin/ls", link = "/bin/sawbox" },
   { path = "/bin/md5sum", link = "/bin/sawbox" },

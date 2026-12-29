@@ -1,0 +1,161 @@
+//! `kill`.
+
+import std.path.{SystemText}
+import std.process.{Process}
+import std.signal.{SystemSignal}
+import input.{reason}
+import streams.{OutputError, Streams}
+
+// A signal's number is told by the status of what it ended, with this added.
+static BY_SIGNAL: Int = 128
+
+/// Whom a signal is for.
+@synthesize
+public enum Aim: Copy, Equatable {
+    case Process(id: Int),
+    /// A group of processes, by its number.
+    case Group(id: Int),
+    /// The group that `kill` is in itself.
+    case OwnGroup,
+    /// Every process there is.
+    case Everybody
+}
+
+/// Whom an operand means, or `None` when it is no number.
+public func read_aim(word: String) -> Aim? {
+    guard let number = read_number(word) else { return None }
+    if number > 0 { return Aim.Process(id: number) }
+    if number == 0 { return Aim.OwnGroup }
+    // It has no positive number to go with it.
+    if number == Int.min { return None }
+    if number == -1 { Aim.Everybody } else { Aim.Group(id: 0 - number) }
+}
+
+/// `kill [-s SIGNAL | -SIGNAL] PID...`: sends a signal, `TERM` unless one is named, to
+/// processes, for 0 to the group it is in itself, and for a negative number to the
+/// group of that number. A signal has a name, in letters of either size and with
+/// `SIG` before it or not, or a number, of which 0 only asks whether the process is
+/// there.
+///
+/// `kill -l [STATUS | SIGNAL]...` writes the names of all signals, the name for a
+/// number or for the status of a command that one ended, and the number for a name.
+public func run_kill(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var at = 0
+    // `None` is 0, which is no signal.
+    var signal = SystemSignal.named("TERM")
+    if args.len() > 0 && args[0].starts_with("-") && not args[0].is("--") {
+        let word = args[0].shown()
+        at = 1
+        if word == "-l" { return write_signals(&args[1..], &var streams) }
+        var name = word.substring(1, word.len())
+        if name.starts_with("s") && read_signal(name).is_none() {
+            name = name.substring(1, name.len())
+            if name.is_empty() {
+                if at == args.len() { return kill_usage(&var streams) }
+                name = args[at].shown()
+                at += 1
+            }
+        }
+        guard let found = read_signal(name) else {
+            streams.complain("{name}: no such signal")
+            return 1
+        }
+        signal = SystemSignal.numbered(found)
+    }
+    if at < args.len() && args[at].is("--") { at += 1 }
+    if at == args.len() { return kill_usage(&var streams) }
+    var status = 0
+    for i in at..args.len() {
+        let word = args[i].shown()
+        guard let aim = read_aim(word) else {
+            streams.complain("{word}: {if word.starts_with("%") { "only a shell knows its jobs" } else { "not the number of a process" }}")
+            status = 1
+            continue
+        }
+        if let problem = send(aim, signal) {
+            streams.complain("{word}: {problem}")
+            status = 1
+        }
+    }
+    status
+}
+
+func kill_usage(streams: &var Streams) -> Int {
+    streams.show_usage("kill [-s SIGNAL | -SIGNAL] PID... | kill -l [STATUS | SIGNAL]...")
+    1
+}
+
+// Sends a signal, or for `None` looks whether the process is there. Answers what
+// went wrong, if anything did.
+func send(aim: Aim, signal: SystemSignal?) -> String? {
+    guard let which = signal else {
+        return match aim {
+            case Process(id) -> {
+                let is_there = try Process.exists(id) catch { return reason(error) }
+                if is_there { None } else { "No such process" }
+            },
+            case _ -> "signal 0 to more than one process: not supported"
+        }
+    }
+    let sent = match aim {
+        case Process(id) -> Process.signal(id, which),
+        case Group(id) -> Process.signal_group(id, which),
+        case OwnGroup -> {
+            let own = try Process.identity() catch { return reason(error) }
+            // Linux takes a signal to group 1 as one to every process.
+            if own.group == 1 { return "a signal to group 1: not supported" }
+            Process.signal_group(own.group, which)
+        },
+        case Everybody -> { return "a signal to every process: not supported" }
+    }
+    try sent catch {
+        return match error.kind() { case NotFound -> "No such process", case PermissionDenied -> "Operation not permitted", case _ -> reason(error) }
+    }
+    None
+}
+
+/// The number that a signal's name or number stands for, or `None`.
+public func read_signal(word: String) -> Int? {
+    if let number = read_number(word) {
+        if number == 0 || SystemSignal.numbered(number).is_some() { return number }
+        return None
+    }
+    if let signal = SystemSignal.named(word.to_uppercase()) { signal.number() } else { None }
+}
+
+// A decimal number with a minus before it or not, and nothing else.
+func read_number(word: String) -> Int? {
+    let start = if word.starts_with("-") { 1 } else { 0 }
+    if start == word.len() { return None }
+    for i in start..word.len() { if word.byte_at(i) < 0x30 || word.byte_at(i) > 0x39 { return None } }
+    word.to_int()
+}
+
+func short_name(signal: SystemSignal) -> String? {
+    guard let name = signal.name() else { return None }
+    name.substring(3, name.len())
+}
+
+func write_signals(words: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    if words.len() == 0 {
+        var names: Vector<String> = []
+        for signal in SystemSignal.all() { if let name = short_name(signal) { try! names.push(name) } }
+        try streams.out.write("{names.join(" ")}\n")
+        return 0
+    }
+    var status = 0
+    for i in 0..words.len() {
+        let word = words[i].shown()
+        var answer: String? = None
+        if let number = read_number(word) {
+            if let signal = SystemSignal.numbered(if number > BY_SIGNAL { number - BY_SIGNAL } else { number }) { answer = short_name(signal) }
+        } else if let number = read_signal(word) {
+            answer = number.to_string()
+        }
+        if let text = answer { try streams.out.write("{text}\n") } else {
+            streams.complain("{word}: no such signal")
+            status = 1
+        }
+    }
+    status
+}

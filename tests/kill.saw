@@ -1,0 +1,102 @@
+//! `kill`. Whom a number means is read here and nobody is sent anything. What does
+//! send goes to a program that the same line has started, and to no other: a fault
+//! may then end nothing that isn't this test's.
+
+import sawbox.commands.kill.{Aim, read_aim, read_signal}
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Streams}
+import std.process.{Command}
+
+func main() {
+    aims()
+    signals()
+    listing()
+    mistakes()
+    sending()
+    groups()
+}
+
+func aims() {
+    let wanted: Vector<(String, Aim?)> = [("5", Aim.Process(id: 5)), ("0", Aim.OwnGroup), ("-0", Aim.OwnGroup), ("-1", Aim.Everybody), ("-01", Aim.Everybody),
+                                          ("-2", Aim.Group(id: 2)), ("-500", Aim.Group(id: 500)), ("", None), ("-", None), ("x", None), ("5x", None), ("+5", None), (" 5", None),
+                                          ("--5", None), ("%1", None), ("99999999999999999999", None), ("-9223372036854775807", Aim.Group(id: Int.max)),
+                                          ("-9223372036854775808", None), ("-9223372036854775809", None)]
+    for (word, aim) in wanted.iter() { assert(read_aim(word) == aim, "aim of <{word}>") }
+}
+
+func signals() {
+    let wanted: Vector<(String, Int?)> = [("TERM", 15), ("term", 15), ("SIGTERM", 15), ("SigTerm", 15), ("HUP", 1), ("KILL", 9), ("segv", 11), ("0", 0), ("9", 9), ("64", 64), ("65", None),
+                                          ("-9", None), ("", None), ("SIG", None), ("NOPE", None), ("SIG9", None)]
+    for (word, number) in wanted.iter() { assert(read_signal(word) == number, "signal <{word}>") }
+}
+
+func run(args: Vector<String>, want: String, complaint: String, status: Int) {
+    var streams = Streams.memory("kill")
+    let got = run_command(&args[..], &var streams)
+    let line = "kill {args.join(" ")}"
+    assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
+    assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
+    assert(got == status, "{line}: status {got}, not {status}")
+}
+
+func listing() {
+    run(["-l", "9", "137", "1", "KILL", "sigterm"], "KILL\nKILL\nHUP\n9\n15\n", "", 0)
+    run(["-l", "0", "99", "NOPE", "128", "9"], "KILL\n", "kill: 0: no such signal\nkill: 99: no such signal\nkill: NOPE: no such signal\nkill: 128: no such signal\n", 1)
+    var streams = Streams.memory("kill")
+    let args: Vector<String> = ["-l"]
+    assert(run_command(&args[..], &var streams) == 0, "kill -l")
+    let all = streams.out.text()
+    assert(all.starts_with("HUP INT QUIT ") && all.ends_with("\n") && all.contains(" KILL ") && not all.contains("SIG"), "kill -l: {all}")
+}
+
+// None of these gets as far as a process.
+func mistakes() {
+    let usage = "usage: kill [-s SIGNAL | -SIGNAL] PID... | kill -l [STATUS | SIGNAL]...\n"
+    run([], "", usage, 1)
+    run(["-9"], "", usage, 1)
+    run(["-s"], "", usage, 1)
+    run(["-s", "HUP"], "", usage, 1)
+    run(["--"], "", usage, 1)
+    run(["-1", "--"], "", usage, 1)
+    run(["-NOPE", "x"], "", "kill: NOPE: no such signal\n", 1)
+    run(["-s", "NOPE", "x"], "", "kill: NOPE: no such signal\n", 1)
+    run(["-65", "x"], "", "kill: 65: no such signal\n", 1)
+    run(["-s", "-9", "x"], "", "kill: -9: no such signal\n", 1)
+    run(["x", "%1"], "", "kill: x: not the number of a process\nkill: %1: only a shell knows its jobs\n", 1)
+}
+
+func check(line: String, want: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    // The shell has a `kill` too, and says itself what a signal ended.
+    try! command.arg("k() \{ .build/host/sawbox kill \"$@\" 2>&1; \}; exec </dev/null 2>/dev/null; {line}")
+    let got = try command.output() catch { panic("{line}: {error}") }
+    assert(got.stdout == want, "{line}: wrote <{got.stdout}>, not <{want}>")
+}
+
+// Each `sleep` ends by itself should no signal come. It runs what `blade build` made
+// last.
+func sending() {
+    let ways: Vector<(String, Int)> = [("", 15), ("-s KILL", 9), ("-sKill", 9), ("-SIGKILL", 9), ("-9", 9), ("-s 9", 9), ("-HUP", 1), ("-1", 1), ("--", 15), ("-HUP --", 1),
+                                       ("-segv", 11), ("-sTERM", 15)]
+    for (way, number) in ways.iter() { check("sleep 9 & k {way} $!; wait $!; echo $?", "{128 + number}\n") }
+    check("sleep 9 & a=$!; sleep 9 & k $a $!; wait $a; echo $?; wait $!; echo $?", "143\n143\n")
+    // A word that is no number doesn't keep the others from it.
+    check("sleep 9 & k x $!; echo $?; wait $!; echo $?", "kill: x: not the number of a process\n1\n143\n")
+    // 0 only asks, and the process goes on.
+    check("sleep 1 & k -0 $!; echo $?; k -s 0 $!; echo $?; wait $!; echo $?", "0\n0\n0\n")
+    check("sleep 0 & wait $!; k -0 $! | sed 's/ [0-9]*:/ N:/'", "kill: N: No such process\n")
+}
+
+// Each group is one that the line has made: under `set -m` a job has its own.
+func groups() {
+    let ways: Vector<(String, Int)> = [("--", 15), ("-HUP", 1)]
+    for (way, number) in ways.iter() {
+        // Not the leader alone, but the two others too.
+        check("set -m; r=.build/test-kill-ready; rm -f $r; (sleep 9 & sleep 9 & : >$r; wait) & g=$!; for i in $(seq 200); do [ -e $r ] && break; sleep 0.05; done; rm $r; k {way} -$g; wait $g; echo $?; for i in $(seq 60); do kill -0 -$g || break; sleep 0.05; done; kill -0 -$g && echo left || echo gone",
+              "{128 + number}\ngone\n")
+    }
+    // 0 ends the job and not the shell that waits for it. The job sends nothing unless
+    // it leads a group, which then has its number.
+    check("set -m; sh -c 'kill -0 -$$ && .build/host/sawbox kill -s HUP 0; sleep 3' & wait $!; echo $?; echo on", "129\non\n")
+}

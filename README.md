@@ -50,6 +50,10 @@ Each of these waits for something in Saw's standard library:
   `std` waits for one file alone.
 - `find` finds nothing in a path longer than the system takes.
 - `find -L` has no `-delete`, which could take files outside the tree.
+- `kill` sends nothing to every process at once, `-1`, and signal 0 to one process
+  only. Of another user's process, `kill -0` says that it is there.
+- `kill` knows the signals by the names that POSIX has, so `INFO`, `EMT` and `IO` of
+  a Mac are told by their numbers alone.
 - `sed` has no `\U`, `\L`, `\u`, `\l` and `\E` in a replacement.
 - `cp -R` copies no pipe and no device, nor does `mv` take one to another file
   system, since `std` can't make one.
