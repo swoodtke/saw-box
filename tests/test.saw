@@ -113,15 +113,15 @@ func long_expressions() {
 func files() {
     let scratch = Path(".build/test-files")
     let _ = Directory.create_all(scratch)
-    let empty = scratch.join("empty").as_string()
-    let full = scratch.join("two words").as_string()
-    let missing = scratch.join("missing").as_string()
+    let empty = scratch.join("empty").shown()
+    let full = scratch.join("two words").shown()
+    let missing = scratch.join("missing").shown()
     // What a run that failed left may have a mode that forbids it.
     let _ = File.remove(Path(empty))
     let _ = try! File.create(Path(empty))
     let file = try! File.create(Path(full))
     let _ = try! file.write(try! "text".to_data())
-    let directory = scratch.as_string()
+    let directory = scratch.shown()
 
     holds(["-e", empty])
     holds(["-e", directory])

@@ -16,7 +16,7 @@ func check(args: String, want: String, complaint: String = "", status: Int = 0) 
     let parts = try! args.split(" ")
     for part in parts.iter() { if not part.is_empty() { try! words.push(part) } }
     let got = run_command(&words[..], &var streams)
-    let top = (try! Directory.current()).as_string()
+    let top = (try! Directory.current()).shown()
     let wrote = streams.out.text().replace(top, "T")
     assert(wrote == want, "realpath {args}: wrote <{wrote}>, not <{want}>")
     assert(streams.err.text() == complaint, "realpath {args}: complained <{streams.err.text()}>, not <{complaint}>")
@@ -136,7 +136,7 @@ func kept_links() {
     check("-Ls dos/..", "T\n")
     check("-Ls uno/two", "T/uno/two\n")
     // It begins where the shell says that it is.
-    let here = (try! Directory.current()).as_string()
+    let here = (try! Directory.current()).shown()
     try! Directory.set_current(Path("uno"))
     try! Env.set("PWD", "{here}/uno")
     var streams = Streams.memory("realpath")

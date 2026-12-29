@@ -106,8 +106,8 @@ func pieces() {
 func files() {
     let scratch = Path(".build/test-wc")
     let _ = Directory.create_all(scratch)
-    let one = scratch.join("one").as_string()
-    let two = scratch.join("two words").as_string()
+    let one = scratch.join("one").shown()
+    let two = scratch.join("two words").shown()
     let _ = try! (try! File.create(Path(one))).write(text("a\nb\n"))
     let _ = try! (try! File.create(Path(two))).write(text("a b"))
 
@@ -121,7 +121,7 @@ func files() {
     // One that can't be read doesn't stop the rest.
     check(["-l", "{one}x", one], text(""), "      2 {one}\n      2 total\n",
           complaint: "wc: {one}x: No such file or directory\n", status: 1)
-    check(["-l", scratch.as_string()], text(""), "", complaint: "wc: {scratch.as_string()}: Is a directory\n", status: 1)
+    check(["-l", scratch.shown()], text(""), "", complaint: "wc: {scratch.shown()}: Is a directory\n", status: 1)
 
     try! File.remove(Path(one))
     try! File.remove(Path(two))

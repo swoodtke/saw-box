@@ -59,8 +59,8 @@ func marks() {
 func files() {
     let scratch = Path(".build/test-cat")
     let _ = Directory.create_all(scratch)
-    let one = scratch.join("one").as_string()
-    let two = scratch.join("two").as_string()
+    let one = scratch.join("one").shown()
+    let two = scratch.join("two").shown()
     let _ = try! (try! File.create(Path(one))).write(try! "a\nb".to_data())
     let _ = try! (try! File.create(Path(two))).write(try! "c\n\n".to_data())
 
@@ -70,7 +70,7 @@ func files() {
     check(["-s", two, "-", one], "\n\n", "c\n\na\nb")
     // One that can't be read doesn't stop the rest.
     check([one, "{one}x", two], "", "a\nbc\n\n", complaint: "cat: {one}x: No such file or directory\n", status: 1)
-    check([scratch.as_string()], "", "", complaint: "cat: {scratch.as_string()}: Is a directory\n", status: 1)
+    check([scratch.shown()], "", "", complaint: "cat: {scratch.shown()}: Is a directory\n", status: 1)
     check(["-x"], "", "", complaint: "cat: unknown option -x\nusage: cat [-AbeEnstTuv] [FILE...]\n", status: 1)
 
     try! File.remove(Path(one))

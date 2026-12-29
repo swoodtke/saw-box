@@ -185,7 +185,7 @@ func save(bytes: Data, name: String) -> String {
     let path = ".build/test-date/{name}"
     let file = try! File.create(Path(path))
     let _ = try! file.write(bytes)
-    "/{(try! Path(path).canonical()).as_string().substring(1, (try! Path(path).canonical()).as_string().len())}"
+    "/{(try! Path(path).canonical()).shown().substring(1, (try! Path(path).canonical()).shown().len())}"
 }
 
 func shell(line: String) {

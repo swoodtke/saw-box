@@ -23,7 +23,7 @@ func shell(line: String) -> String {
 // then, each file with what it holds, to what is wanted.
 func check(prepare: String, args: String, left: String, answers: String = "", want: String = "",
            complaint: String = "", status: Int = 0) {
-    let here = (try! Directory.current()).as_string()
+    let here = (try! Directory.current()).shown()
     assert(here.ends_with("/.build/test-mv"), "mv would run in {here}")
     let _ = shell("rm -rf ../test-mv/* && {prepare}")
     var words: Vector<String> = []

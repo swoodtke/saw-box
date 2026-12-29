@@ -96,7 +96,7 @@ func long_lines() {
 func files() {
     let scratch = Path(".build/test-cut")
     let _ = Directory.create_all(scratch)
-    let one = scratch.join("one").as_string()
+    let one = scratch.join("one").shown()
     let _ = try! (try! File.create(Path(one))).write(try! "ab".to_data())
 
     check(["-b1", one, "-", one], "cd\n", "a\nc\na\n")

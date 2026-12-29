@@ -39,7 +39,7 @@ func stays_below(path: String) -> Bool {
 // to what is wanted.
 func check(prepare: String, args: String, left: String, answers: String = "", want: String = "",
            complaint: String = "", status: Int = 0) {
-    let here = (try! Directory.current()).as_string()
+    let here = (try! Directory.current()).shown()
     assert(here.ends_with("/.build/test-rm/area"), "rm would run in {here}")
     let _ = shell("chmod -R u+rwx ../area && rm -rf ../area/* && {prepare}")
     var words: Vector<String> = []

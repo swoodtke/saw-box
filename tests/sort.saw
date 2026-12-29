@@ -192,8 +192,8 @@ func checking() {
 func files() {
     let scratch = Path(".build/test-sort")
     let _ = Directory.create_all(scratch)
-    let one = scratch.join("one").as_string()
-    let two = scratch.join("two").as_string()
+    let one = scratch.join("one").shown()
+    let two = scratch.join("two").shown()
     // The first has no newline at its end.
     let _ = try! (try! File.create(Path(one))).write(try! "c\na".to_data())
     let _ = try! (try! File.create(Path(two))).write(try! "b\n".to_data())

@@ -48,7 +48,7 @@ func scratch() -> Path { Path(".build/test-checksums") }
 func make(name: String, text: String) -> String {
     let path = scratch().join(name)
     let _ = try! (try! File.create(path)).write(try! text.to_data())
-    path.as_string()
+    path.shown()
 }
 
 func main() {
@@ -138,8 +138,8 @@ func checking() {
           complaint: "md5sum: standard input: none of its files is there\n", status: 1)
     check("md5sum", ["-cs", "--ignore-missing"], "{abc}  {one}x\n", "", status: 1)
     // A directory is there, and can't be read.
-    check("md5sum", ["-c", "--ignore-missing"], "{abc}  {scratch().as_string()}\n", "{scratch().as_string()}: FAILED open or read\n",
-          complaint: "md5sum: {scratch().as_string()}: Is a directory\nmd5sum: WARNING: 1 listed file could not be read\n", status: 1)
+    check("md5sum", ["-c", "--ignore-missing"], "{abc}  {scratch().shown()}\n", "{scratch().shown()}: FAILED open or read\n",
+          complaint: "md5sum: {scratch().shown()}: Is a directory\nmd5sum: WARNING: 1 listed file could not be read\n", status: 1)
     // Several lists, one of which has nothing.
     let list = make("list", "{abc}  {one}\n")
     let empty = make("empty", "")
@@ -171,7 +171,7 @@ func lines_that_are_none(one: String) {
 func unusual_names() {
     let abc = md5_abc()
     let odd = make("a\\b\nc\rd", "abc")
-    let shown = "{scratch().as_string()}/a\\\\b\\nc\\rd"
+    let shown = "{scratch().shown()}/a\\\\b\\nc\\rd"
     check("md5sum", [odd], "", "\\{abc}  {shown}\n")
     check("md5sum", ["--tag", odd], "", "\\MD5 ({shown}) = {abc}\n")
     check("md5sum", ["-c"], "\\{abc}  {shown}\n\\MD5 ({shown}) = {abc}\n", "\\{shown}: OK\n\\{shown}: OK\n")

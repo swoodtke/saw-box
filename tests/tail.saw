@@ -23,7 +23,7 @@ func scratch() -> Path { Path(".build/test-tail") }
 func make(name: String, text: String) -> String {
     let path = scratch().join(name)
     let _ = try! (try! File.create(path)).write(try! text.to_data())
-    path.as_string()
+    path.shown()
 }
 
 // The same of a file, which is read from its end, and of standard input, which

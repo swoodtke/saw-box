@@ -64,8 +64,8 @@ func parts() {
 func files() {
     let scratch = Path(".build/test-uniq")
     let _ = Directory.create_all(scratch)
-    let one = scratch.join("one").as_string()
-    let two = scratch.join("two").as_string()
+    let one = scratch.join("one").shown()
+    let two = scratch.join("two").shown()
     let _ = try! (try! File.create(Path(one))).write(try! "a\na\nb\n".to_data())
 
     check([one], "", "a\nb\n")

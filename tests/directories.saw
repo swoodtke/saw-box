@@ -41,7 +41,7 @@ func main() {
 }
 
 func where_it_is() {
-    let here = (try! Directory.current()).as_string()
+    let here = (try! Directory.current()).shown()
     try! Directory.set_current(Path("link"))
     // By the shell's name for it, when that is one.
     try! Env.set("PWD", "{here}/link")
@@ -85,7 +85,7 @@ func making() {
     check("mkdir -p file", "", complaint: "mkdir: file: File exists\n", status: 1)
     check("mkdir -p file/x i", "", complaint: "mkdir: file: File exists\n", status: 1)
     assert(is_there("i"), "mkdir -p stopped at file")
-    let here = (try! Directory.current()).as_string()
+    let here = (try! Directory.current()).shown()
     check("mkdir -p {here}/j/k /", "")
     assert(is_there("j/k"), "mkdir -p from the root made too little")
     modes()

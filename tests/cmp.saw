@@ -23,7 +23,7 @@ func scratch() -> Path { Path(".build/test-cmp") }
 func make(name: String, text: String) -> String {
     let path = scratch().join(name)
     let _ = try! (try! File.create(path)).write(try! text.to_data())
-    path.as_string()
+    path.shown()
 }
 
 func main() {
@@ -101,8 +101,8 @@ func mistakes(one: String) {
     check([one, "-", "x"], "", "", complaint: "cmp: x: not a number of bytes\n", status: 2)
     check([one, "{one}x"], "", "", complaint: "cmp: {one}x: No such file or directory\n", status: 2)
     check(["{one}x", one], "", "", complaint: "cmp: {one}x: No such file or directory\n", status: 2)
-    check([scratch().as_string(), one], "", "", complaint: "cmp: {scratch().as_string()}: Is a directory\n", status: 2)
+    check([scratch().shown(), one], "", "", complaint: "cmp: {scratch().shown()}: Is a directory\n", status: 2)
     // With `-s` the status says it all.
     check(["-s", one, "{one}x"], "", "", status: 2)
-    check(["-s", scratch().as_string(), one], "", "", status: 2)
+    check(["-s", scratch().shown(), one], "", "", status: 2)
 }
