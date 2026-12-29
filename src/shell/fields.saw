@@ -1,0 +1,287 @@
+//! Fields: what a word becomes, which is split, matched with the names of files, and
+//! only then loses its quotes.
+
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
+import characters.{decode, push_character}
+import patterns.{matches}
+
+/// Where a byte of a field comes from.
+public enum Origin: UInt8 {
+    /// It stood in the word, outside quotes.
+    case Word = 0,
+    /// It was quoted.
+    case Quoted = 1,
+    /// It is of the value of an expansion outside quotes, and may be split there.
+    case Value = 2,
+    /// It is no byte at all, but says that there were quotes, so that the field is
+    /// there even if it stays empty.
+    case Quotes = 3
+}
+
+/// A field, with the origin of each byte.
+@synthesize
+public struct Field: Copy { bytes: Data, origins: Data }
+
+extension Field {
+    /// A field with nothing in it.
+    public init() -> Field { Field(bytes: Data(), origins: Data()) }
+
+    /// Adds bytes of one origin.
+    public func add(&var self, bytes: Data, origin: Origin) {
+        try! self.bytes.append(bytes)
+        for _ in 0..bytes.len() { try! self.origins.push(origin as UInt8) }
+    }
+
+    /// Notes that there were quotes here.
+    public func add_quotes(&var self) {
+        try! self.bytes.push(0)
+        try! self.origins.push(Origin.Quotes as UInt8)
+    }
+
+    func add_byte(&var self, from: &Field, at: Int) {
+        try! self.bytes.push(from.bytes[at])
+        try! self.origins.push(from.origins[at])
+    }
+
+    /// The text without the quotes.
+    public func text(&self) -> SystemText {
+        var text = Data()
+        for i in 0..self.bytes.len() { if self.origins[i] != Origin.Quotes as UInt8 { try! text.push(self.bytes[i]) } }
+        try! SystemText(text)
+    }
+
+    /// The text as a pattern, in which what was quoted stands for itself.
+    public func pattern(&self) -> Data { self.pattern(0, self.bytes.len()) }
+
+    // The same of the bytes from `from` to `end`.
+    func pattern(&self, from: Int, end: Int) -> Data {
+        var pattern = Data()
+        var is_escaped = false
+        for i in from..end {
+            if self.origins[i] == Origin.Quotes as UInt8 { continue }
+            let is_quoted = self.origins[i] == Origin.Quoted as UInt8
+            // A backslash of a value quotes what follows it, if that has no quotes of
+            // its own. Before one that has, and at the end, it stands for itself.
+            let is_backslash = self.bytes[i] == 0x5C && not is_quoted && not is_escaped
+            let has_next = i + 1 < end && (self.origins[i + 1] == Origin.Word as UInt8 || self.origins[i + 1] == Origin.Value as UInt8)
+            // One before a slash quotes the slash, which means no more by it.
+            if is_backslash && i + 1 == end && self.has_slash(end) { continue }
+            is_escaped = is_backslash && has_next
+            // No byte of a longer character means anything in a pattern.
+            if (is_quoted && self.bytes[i] < 0x80) || (is_backslash && not has_next) { try! pattern.push(0x5C) }
+            try! pattern.push(self.bytes[i])
+        }
+        pattern
+    }
+
+    // Whether there is a slash without quotes at `at`, which may be the end.
+    func has_slash(&self, at: Int) -> Bool {
+        at < self.bytes.len() && self.bytes[at] == 0x2F && self.origins[at] != Origin.Quoted as UInt8
+    }
+
+    // Whether the last byte is a backslash of a value with nothing left to quote.
+    func ends_open(&self) -> Bool {
+        var is_open = false
+        for i in 0..self.bytes.len() {
+            if self.origins[i] == Origin.Quotes as UInt8 { continue }
+            is_open = not is_open && self.bytes[i] == 0x5C && self.origins[i] != Origin.Quoted as UInt8
+        }
+        is_open
+    }
+
+    // Whether there is a `*`, a `?` or a `[` that means something. A backslash of a
+    // value takes the meaning from what follows it.
+    func has_pattern(&self, from: Int, end: Int) -> Bool {
+        var is_escaped = false
+        for i in from..end {
+            let byte = self.bytes[i]
+            let is_quoted = self.origins[i] == Origin.Quoted as UInt8 || is_escaped
+            if not is_quoted && (byte == 0x2A || byte == 0x3F || byte == 0x5B) { return true }
+            is_escaped = not is_quoted && byte == 0x5C
+        }
+        false
+    }
+}
+
+/// What fields are split at: the characters of `IFS`.
+public struct Separators: NoCopy {
+    // Those that are blanks, of which any number is one separator.
+    private blanks: Vector<Int>,
+    private others: Vector<Int>
+}
+
+extension Separators {
+    /// Those of a value of `IFS`, or of none.
+    public init(value: SystemText?) -> Separators {
+        guard let value = value else { return Separators(blanks: [0x20, 0x09, 0x0A], others: []) }
+        var separators = Separators(blanks: [], others: [])
+        let bytes = value.bytes()
+        var at = 0
+        while at < bytes.len() {
+            let (character, length) = decode(&bytes[..], at, bytes.len())
+            if character == 0x20 || character == 0x09 || character == 0x0A {
+                try! separators.blanks.push(character)
+            } else {
+                try! separators.others.push(character)
+            }
+            at += length
+        }
+        move separators
+    }
+
+    /// Splits `field` at the values in it, by the algorithm of POSIX, and adds what
+    /// comes of it to `fields`. A field that is empty and had no quotes is gone.
+    public func split(&self, field: Field, fields: &var Vector<Field>) {
+        if field.bytes.is_empty() { return }
+        let has_value = has_origin(&field, Origin.Value)
+        if not has_value || (self.blanks.is_empty() && self.others.is_empty()) {
+            try! fields.push(field)
+            return
+        }
+        var candidate = Field()
+        var at = 0
+        while at < field.bytes.len() {
+            var ended = false
+            // Blanks, and one other separator among them.
+            var saw_other = false
+            while at < field.bytes.len() && field.origins[at] == Origin.Value as UInt8 {
+                let (character, length) = decode(&field.bytes[..], at, field.bytes.len())
+                if self.blanks.contains(&character) {
+                    at += length
+                    ended = true
+                } else if not saw_other && self.others.contains(&character) {
+                    at += length
+                    ended = true
+                    saw_other = true
+                } else {
+                    break
+                }
+            }
+            if ended {
+                if saw_other || not candidate.bytes.is_empty() { try! fields.push(candidate) }
+                candidate = Field()
+                continue
+            }
+            candidate.add_byte(&field, at)
+            at += 1
+        }
+        if not candidate.bytes.is_empty() { try! fields.push(candidate) }
+    }
+}
+
+func has_origin(field: &Field, origin: Origin) -> Bool {
+    for i in 0..field.origins.len() { if field.origins[i] == origin as UInt8 { return true } }
+    false
+}
+
+/// `values` with `separator` between them.
+public func joined_with(values: &Vector<SystemText>, separator: Data) -> Data {
+    var text = Data()
+    for i in 0..values.len() {
+        if i > 0 { try! text.append(separator) }
+        try! text.append(values[i].bytes())
+    }
+    text
+}
+
+/// What stands between parameters in `"$*"`: the first character of `IFS`.
+public func joint(value: SystemText?) -> Data {
+    var text = Data()
+    guard let value = value else {
+        try! text.push(0x20)
+        return text
+    }
+    if value.is_empty() { return text }
+    let bytes = value.bytes()
+    let (character, _) = decode(&bytes[..], 0, bytes.len())
+    push_character(&var text, character)
+    text
+}
+
+/// The names of the files that `field` matches as a pattern, sorted, and none when it
+/// is no pattern or matches nothing.
+public func matching_names(field: &Field) -> Vector<SystemText> {
+    // Other shells find nothing either for one that ends in an open backslash.
+    if not field.has_pattern(0, field.bytes.len()) || field.ends_open() { return [] }
+    // What the names begin with so far, up to the part at `start`.
+    var found: Vector<Data> = [Data()]
+    var start = 0
+    // Whether a name was made by a pattern. Until then, and after it, a part without
+    // one is just added, and has to be there in the end.
+    var is_checked = true
+    while start <= field.bytes.len() {
+        var end = start
+        while end < field.bytes.len() && field.bytes[end] != 0x2F { end += 1 }
+        let pattern = field.pattern(start, end)
+        let is_last = end == field.bytes.len()
+        var next: Vector<Data> = []
+        if field.has_pattern(start, end) {
+            for before in found.iter() { add_matches(before, &pattern, &var next) }
+            is_checked = true
+        } else {
+            let name = without_escapes(&pattern)
+            for before in found.iter() {
+                var path = before
+                try! path.append(name)
+                try! next.push(path)
+            }
+            // Nothing after the last slash asks for a directory.
+            if not name.is_empty() { is_checked = false }
+        }
+        if not is_last {
+            for i in 0..next.len() { try! next[i].push(0x2F) }
+            // Only a directory, or a link to one, can have a slash after it.
+            if is_checked { next.retain { path in is_directory(path) } }
+        }
+        found = move next
+        if found.is_empty() { return [] }
+        if is_last { break }
+        start = end + 1
+    }
+    var names: Vector<SystemText> = []
+    for path in found.iter() {
+        let name = try! SystemText(path)
+        if is_checked || is_there(name) { try! names.push(name) }
+    }
+    names.sort()
+    move names
+}
+
+// Adds to `paths` each name in the directory `before` that matches `pattern`, with
+// `before` in front. A directory that can't be read has none.
+func add_matches(before: Data, pattern: &Data, paths: &var Vector<Data>) {
+    let directory = if before.is_empty() { Path(".") } else { Path(try! SystemText(before)) }
+    guard let entries = try? Directory.list(directory) else { return }
+    // A dot at the beginning is matched only by one that stands there.
+    let shows_hidden = pattern.len() > 0 && (pattern[0] == 0x2E || (pattern.len() > 1 && pattern[0] == 0x5C && pattern[1] == 0x2E))
+    for i in 0..entries.len() {
+        guard let name = entries[i].file_name() else { continue }
+        if name.starts_with(".") && not shows_hidden { continue }
+        if not matches(&pattern[..], &name.bytes()[..]) { continue }
+        var path = before
+        try! path.append(name.bytes())
+        try! paths.push(path)
+    }
+}
+
+// A pattern in which nothing means more than itself, without its backslashes.
+func without_escapes(pattern: &Data) -> Data {
+    var text = Data()
+    var at = 0
+    while at < pattern.len() {
+        if pattern[at] == 0x5C && at + 1 < pattern.len() { at += 1 }
+        try! text.push(pattern[at])
+        at += 1
+    }
+    text
+}
+
+func is_directory(path: Data) -> Bool {
+    guard let data = try? File.metadata(Path(try! SystemText(path)), follow_links: true) else { return false }
+    data.kind == FileKind.Directory
+}
+
+func is_there(name: SystemText) -> Bool { (try? File.metadata(Path(name), follow_links: false)).is_some() }

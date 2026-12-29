@@ -1,0 +1,247 @@
+//! The expansions of the shell: from a word of the tree to what a command gets.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import characters.{decode}
+import names.{as_name}
+import patterns.{cut}
+import arithmetic.{evaluate}
+import fields.{Field, Origin, Separators, joined_with, joint, matching_names}
+import state.{ExpansionError, State}
+import tree.{Change, Otherwise, Script, Word, is_name}
+
+/// Runs the commands of `$(…)`.
+public trait Substituter {
+    /// What `script` writes. It is run in a shell of its own, which changes nothing in
+    /// `state` but the status.
+    func output(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError>
+}
+
+// What an expansion is for, which decides whether it can be more than one field.
+enum Purpose {
+    // Arguments, which are split and matched with the names of files.
+    case Arguments,
+    // One field, as for the name of a file after a `>`.
+    case Single,
+    // The value of an assignment, where `~` also counts after each `:`.
+    case Assignment
+}
+
+/// The arguments that `words` stand for.
+public func expand(words: &Vector<Word>, state: &var State, runner: &var any Substituter) -> Result<Vector<SystemText>, ExpansionError> {
+    var arguments: Vector<SystemText> = []
+    for i in 0..words.len() {
+        // Each word sees what the ones before it have changed.
+        let expanded = try expand_word(&words[i], &var state, &var runner)
+        try! arguments.append(&expanded)
+    }
+    move arguments
+}
+
+/// The arguments that one word stands for: any number, or none.
+public func expand_word(word: &Word, state: &var State, runner: &var any Substituter) -> Result<Vector<SystemText>, ExpansionError> {
+    let raw = try gather(&word, Purpose.Arguments, &var state, &var runner)
+    let separators = Separators(state.value(&as_name("IFS")))
+    var fields: Vector<Field> = []
+    for field in raw.iter() { separators.split(field, &var fields) }
+    var arguments: Vector<SystemText> = []
+    let matches_files = not state.has_option("f")
+    for field in fields.iter() {
+        let names = if matches_files { matching_names(&field) } else { [] }
+        if names.is_empty() { try! arguments.push(field.text()) } else { try! arguments.append(&names) }
+    }
+    move arguments
+}
+
+/// The one text that a word stands for where nothing is split, such as the target of a
+/// redirection. A here-document is such a word too.
+public func expand_single(word: &Word, state: &var State, runner: &var any Substituter) -> Result<SystemText, ExpansionError> {
+    (try only_field(&word, Purpose.Single, &var state, &var runner)).text()
+}
+
+/// The value that an assignment gives.
+public func expand_assignment(word: &Word, state: &var State, runner: &var any Substituter) -> Result<SystemText, ExpansionError> {
+    (try only_field(&word, Purpose.Assignment, &var state, &var runner)).text()
+}
+
+/// A word as a pattern, in which what is quoted stands for itself.
+public func expand_pattern(word: &Word, state: &var State, runner: &var any Substituter) -> Result<Data, ExpansionError> {
+    (try only_field(&word, Purpose.Single, &var state, &var runner)).pattern()
+}
+
+func only_field(word: &Word, purpose: Purpose, state: &var State, runner: &var any Substituter) -> Result<Field, ExpansionError> {
+    var fields = try gather(&word, purpose, &var state, &var runner)
+    fields.pop()!
+}
+
+// The fields of a word before anything is split. Only a list of parameters makes more
+// than one.
+func gather(word: &Word, purpose: Purpose, state: &var State, runner: &var any Substituter) -> Result<Vector<Field>, ExpansionError> {
+    var expansion = Expansion(fields: [Field()], purpose: purpose)
+    try expansion.add_word(&word, is_value: false, &var state, &var runner)
+    (move expansion).finish()
+}
+
+// The fields of a word as they grow.
+struct Expansion: NoCopy { fields: Vector<Field>, purpose: Purpose }
+
+extension Expansion {
+    func finish(&var self) consumes -> Vector<Field> { move self.fields }
+
+    // Adds bytes to the last field.
+    func add(&var self, bytes: Data, origin: Origin) {
+        let last = self.fields.len() - 1
+        if origin == Origin.Quoted && bytes.is_empty() {
+            self.fields[last].add_quotes()
+        } else {
+            self.fields[last].add(bytes, origin)
+        }
+    }
+
+    // Adds what a word stands for. With `is_value` it is the word in `${x:-word}`, which
+    // is split like a value where it is not quoted.
+    func add_word(&var self, word: &Word, is_value: Bool, state: &var State, runner: &var any Substituter) -> Result<Void, ExpansionError> {
+        for i in 0..word.pieces.len() {
+            match word.pieces[i] {
+                case Text(bytes, is_quoted) -> {
+                    if is_quoted { self.add(bytes, Origin.Quoted) } else {
+                        self.add_text(bytes, i == 0, i == word.pieces.len() - 1, is_value, &state)
+                    }
+                },
+                case Parameter(name, change, is_quoted) -> { try self.add_parameter(name, &change, is_quoted, &var state, &var runner) },
+                case Output(script, is_quoted) -> {
+                    let output = try runner.output(&script, &var state)
+                    self.add(without_newlines(output), if is_quoted { Origin.Quoted } else { Origin.Value })
+                },
+                case Arithmetic(expression, is_quoted) -> {
+                    let text = try expand_single(&expression, &var state, &var runner)
+                    let value = try evaluate(text.bytes(), &var state)
+                    self.add(as_name("{value}").bytes(), if is_quoted { Origin.Quoted } else { Origin.Value })
+                },
+                case Unknown(bytes, _) -> {
+                    return ExpansionError(what: "$\{{(try! SystemText(bytes)).shown()}}: bad substitution")
+                }
+            }
+        }
+    }
+
+    // Adds text that is not quoted, with a `~` where it means a directory. That takes
+    // the whole of it up to a slash, with nothing quoted or expanded in it.
+    func add_text(&var self, bytes: Data, is_first: Bool, is_last: Bool, is_value: Bool, state: &State) {
+        let origin = if is_value { Origin.Value } else { Origin.Word }
+        let is_assignment = self.purpose == Purpose.Assignment && not is_value
+        var at = 0
+        var can_begin = is_first
+        while at < bytes.len() {
+            if can_begin && bytes[at] == 0x7E {
+                var end = at + 1
+                while end < bytes.len() && bytes[end] != 0x2F && not (is_assignment && bytes[end] == 0x3A) { end += 1 }
+                if (end < bytes.len() || is_last) && end == at + 1 && let home = state.value(&as_name("HOME")) {
+                    var path = home.bytes()
+                    // The slash after it is enough.
+                    if end < bytes.len() && bytes[end] == 0x2F && home.ends_with("/") { let _ = path.pop() }
+                    self.add(path, Origin.Quoted)
+                    at = end
+                }
+            }
+            can_begin = false
+            var next = at
+            while next < bytes.len() && not can_begin {
+                can_begin = is_assignment && bytes[next] == 0x3A
+                next += 1
+            }
+            self.add(bytes.slice(at, next)!, origin)
+            at = next
+        }
+    }
+
+    func add_parameter(&var self, name: SystemText, change: &Change, is_quoted: Bool, state: &var State,
+                       runner: &var any Substituter) -> Result<Void, ExpansionError> {
+        let is_list = name.is("@") || name.is("*")
+        // Each parameter of a list, or the one value, or nothing when it is not set.
+        var values: Vector<SystemText> = []
+        if is_list { values = state.parameters.copy() } else if let value = state.parameter(&name) { try! values.push(value) }
+        match change {
+            case Otherwise(kind, has_colon, word) -> {
+                // Quotes around it leave an empty field where the word is empty.
+                if is_quoted && word.pieces.is_empty() { self.add(Data(), Origin.Quoted) }
+                let is_missing = values.is_empty() || (has_colon && values.len() == 1 && values[0].is_empty())
+                if kind == Otherwise.Instead {
+                    if is_missing { return self.add_values([], name, is_quoted, &state) }
+                    return try self.add_word(&word, is_value: true, &var state, &var runner)
+                }
+                if is_missing {
+                    if kind == Otherwise.Use { return try self.add_word(&word, is_value: true, &var state, &var runner) }
+                    let text = try expand_single(&word, &var state, &var runner)
+                    if kind == Otherwise.Fail {
+                        let why = if not text.is_empty() { text.shown() } else if has_colon { "is not set or empty" } else { "is not set" }
+                        return ExpansionError(what: "{name.shown()}: {why}")
+                    }
+                    if not is_name(&name.bytes()[..]) { return ExpansionError(what: "{name.shown()}: is no variable, so it can't be set") }
+                    try state.set(name, text)
+                    values = [text]
+                }
+            },
+            case _ -> {
+                if values.is_empty() && not is_list && state.has_option("u") { return ExpansionError(what: "{name.shown()}: is not set") }
+            }
+        }
+        match change {
+            case Length -> {
+                let length = if is_list { values.len() } else if values.is_empty() { 0 } else { characters_in(&values[0].bytes()) }
+                self.add(as_name("{length}").bytes(), if is_quoted { Origin.Quoted } else { Origin.Value })
+                return
+            },
+            case Cut(is_end, is_longest, word) -> {
+                let pattern = try expand_pattern(&word, &var state, &var runner)
+                for i in 0..values.len() {
+                    let bytes = values[i].bytes()
+                    if let place = cut(&bytes[..], &pattern[..], is_end, is_longest) {
+                        values[i] = if is_end { values[i].substring(0, place) } else { values[i].substring(place, bytes.len()) }
+                    }
+                }
+            },
+            case _ -> {}
+        }
+        self.add_values(move values, name, is_quoted, &state)
+    }
+
+    // Adds the value of a parameter, or those of a list.
+    func add_values(&var self, values: Vector<SystemText>, name: SystemText, is_quoted: Bool, state: &State) {
+        let origin = if is_quoted { Origin.Quoted } else { Origin.Value }
+        let is_split = self.purpose == Purpose.Arguments
+        if name.is("@") && is_split || name.is("*") && is_split && not is_quoted {
+            // A field for each. The first goes on with what was before it, and what comes
+            // after goes on with the last.
+            for i in 0..values.len() {
+                if i > 0 { try! self.fields.push(Field()) }
+                self.add(values[i].bytes(), origin)
+            }
+        } else if name.is("*") {
+            self.add(joined_with(&values, joint(state.value(&as_name("IFS")))), origin)
+        } else {
+            // One value, or none. `$@` where there can be only one field has blanks.
+            self.add(joined_with(&values, as_name(" ").bytes()), origin)
+        }
+    }
+}
+
+// What a command wrote, as its value: without newlines at the end, and without any
+// NUL, which no value can hold.
+func without_newlines(output: Data) -> Data {
+    var text = Data()
+    for byte in output.iter() { if byte != 0 { try! text.push(byte as UInt8) } }
+    while text.len() > 0 && text[text.len() - 1] == 0x0A { let _ = text.pop() }
+    text
+}
+
+func characters_in(bytes: &Data) -> Int {
+    var count = 0
+    var at = 0
+    while at < bytes.len() {
+        let (_, length) = decode(&bytes[..], at, bytes.len())
+        at += length
+        count += 1
+    }
+    count
+}

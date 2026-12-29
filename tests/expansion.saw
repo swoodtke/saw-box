@@ -1,0 +1,423 @@
+//! The expansions of the shell, on scripts of one command whose words are expanded.
+
+import sawbox.names.{as_name}
+import sawbox.patterns.{matches}
+import sawbox.shell.arithmetic.{evaluate}
+import sawbox.shell.expansion.{Substituter, expand, expand_assignment, expand_pattern, expand_single}
+import sawbox.shell.reader.{Reader}
+import sawbox.shell.state.{ExpansionError, State}
+import sawbox.shell.tree.{Script}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path, SystemText}
+
+func bytes(text: String) -> Data { try! text.to_data() }
+
+// Stands for the runner: `$(a b)` writes its arguments with a blank between and a
+// newline after each command. `$(status 3)` leaves that status, and `$(nul)` writes a
+// NUL as well.
+struct Echo: NoCopy { count: Int }
+
+extension Echo: Substituter {
+    func output(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError> {
+        self.count += 1
+        var text = Data()
+        for i in 0..script.items.len() {
+            match script.items[i].parts[0].pipeline.commands[0].body {
+                case Simple(_, words) -> {
+                    let arguments = try expand(&words, &var state, &var self)
+                    for j in 0..arguments.len() {
+                        if j > 0 { try! text.push(0x20) }
+                        try! text.append(arguments[j].bytes())
+                    }
+                    if arguments.len() == 2 && arguments[0].is("status") { state.status = arguments[1].shown().to_int()! }
+                },
+                case _ -> {}
+            }
+            if text.len() == 3 && text[0] == 0x6E && text[2] == 0x6C { try! text.push(0) }
+            try! text.push(0x0A)
+        }
+        text
+    }
+}
+
+// A shell in which some variables have values, with the parameters `one`, `two three`
+// and an empty one.
+func shell() -> State {
+    var state = State(as_name("sh"))
+    let given: Vector<(String, String)> = [("x", "a b"), ("y", " c  d "), ("e", ""), ("star", "*"), ("path", "/usr/lib/a.b.c"), ("n", "7"),
+                                           ("HOME", "/home/me"), ("wide", "aéb世"), ("colons", ":a::b:"), ("back", "a\\*b"), ("end", "a\\"), ("two", "a\\\\")]
+    for (name, value) in given.iter() { try! state.set(as_name(name), as_name(value)) }
+    state.parameters = [as_name("one"), as_name("two three"), as_name("")]
+    state.status = 4
+    state.process = 123
+    move state
+}
+
+// What the words of `echo WORDS` become, each in `<…>`, or the error.
+func words(text: String, state: &var State) -> String {
+    var reader = Reader(text: bytes("echo {text}"))
+    let script = try! reader.read_all()
+    var echo = Echo(count: 0)
+    match script.items[0].parts[0].pipeline.commands[0].body {
+        case Simple(_, list) -> {
+            match expand(&list, &var state, &var echo) {
+                case Ok(arguments) -> {
+                    var shown = ""
+                    for i in 1..arguments.len() { shown = "{shown}<{try! arguments[i].text()}>" }
+                    shown
+                },
+                case Err(e) -> "error: {e}"
+            }
+        },
+        case _ -> panic("no simple command: {}", text)
+    }
+}
+
+func check(text: String, want: String) {
+    var state = shell()
+    let got = words(text, &var state)
+    assert(got == want, "{text}\ngot  {got}\nwant {want}")
+}
+
+// The same with some assignments, options and parameters before it: `x=1`, `-u` and
+// `(a,b)`.
+func check_with(before: Vector<String>, text: String, want: String) {
+    var state = shell()
+    for item in before.iter() {
+        if item.starts_with("-") {
+            state.set_option(item.substring(1, 2), true)
+        } else if item.starts_with("(") {
+            state.parameters = []
+            if item != "()" { for part in try! item.substring(1, item.len() - 1).split(",") { try! state.parameters.push(as_name(part)) } }
+        } else {
+            let at = item.index_of("=")!
+            try! state.set(as_name(item.substring(0, at)), as_name(item.substring(at + 1, item.len())))
+        }
+    }
+    let got = words(text, &var state)
+    assert(got == want, "{before.join(" ")}: {text}\ngot  {got}\nwant {want}")
+}
+
+func values() {
+    check("a 'b c' \"d\"e \\f", "<a><b c><de><f>")
+    check("'' \"\" a''", "<><><a>")
+    check("$x \"$x\" $y \"$y\"", "<a><b><a b><c><d>< c  d >")
+    check("$e \"$e\" $none \"$none\" $\{none}", "<><>")
+    check("1$x$n 1\"$x\"$n", "<1a><b7><1a b7>")
+    check("-$y- -\"$y\"- $e$e a$e", "<-><c><d><-><- c  d -><a>")
+    check("$# $? $$ $0 $1 $2 $\{3} $\{10} \"$!\"", "<3><4><123><sh><one><two><three><>")
+    check("$10", "<one0>")
+    check("$\{x}y $\{x}$\{x}", "<a><by><a><ba><b>")
+    check_with(["-f"], "$star \"$star\" '*'", "<*><*><*>")
+    // A literal text is never split.
+    check_with(["IFS=b"], "abc $x 'b' abc$n", "<abc><a ><b><abc7>")
+    check("a:b", "<a:b>")
+    // Bytes that are no text go through.
+    var state = shell()
+    var odd = bytes("a")
+    try! odd.push(0xFF)
+    try! state.set(as_name("odd"), try! SystemText(odd))
+    var reader = Reader(text: bytes("$odd \"$odd\" $\{#odd} $\{odd#?}"))
+    let script = try! reader.read_all()
+    var echo = Echo(count: 0)
+    match script.items[0].parts[0].pipeline.commands[0].body {
+        case Simple(_, list) -> {
+            let got = try! expand(&list, &var state, &var echo)
+            assert(got.len() == 4 && got[0].len() == 2 && got[1].byte_at(1) as Int == 0xFF && got[2].is("2") && got[3].byte_at(0) as Int == 0xFF, "a stray byte")
+        },
+        case _ -> panic("no simple command")
+    }
+}
+
+func lists() {
+    check("$@", "<one><two><three>")
+    check("$*", "<one><two><three>")
+    check("\"$@\"", "<one><two three><>")
+    check("\"$*\"", "<one two three >")
+    check("a\"$@\"b", "<aone><two three><b>")
+    check("a$@b", "<aone><two><three><b>")
+    check("\"$@$@\"", "<one><two three><one><two three><>")
+    check_with(["()"], "\"$@\" \"$*\" $@ $* a\"$@\" \"$@\"\"\" \"$#\"", "<><a><><0>")
+    check_with(["(,)"], "$@", "")
+    check_with(["(,)"], "$* a$@b", "<a><b>")
+    check_with(["IFS=:x"], "\"$*\" $*", "<one:two three:><one><two three>")
+    check_with(["IFS="], "\"$*\" $* $x", "<onetwo three><one><two three><a b>")
+    check_with(["IFS=é", "(a,b)"], "\"$*\"", "<aéb>")
+    check("\"$\{@#o}\" $\{*%e}", "<ne><two three><><on><two><thre>")
+    check("\"$\{*#t}\"", "<one wo three >")
+    check_with(["(abc,b)"], "$\{#@} $\{#*} $\{#}", "<2><2><2>")
+    check_with(["IFS=:"], "$\{none=$@} \"$none\"", "<one two three ><one two three >")
+    check("\"$\{@:-a}\" $\{@+set}", "<one><two three><><set>")
+    check_with(["()"], "\"$\{@:-a b}\" $\{@-c} $\{@+set}", "<a b><c>")
+    check_with(["(,)"], "$\{@:-a}", "")
+}
+
+func instead() {
+    check("$\{x-w} $\{e-w} $\{none-w}", "<a><b><w>")
+    check("$\{x:-w} $\{e:-w} $\{none:-w}", "<a><b><w><w>")
+    check("$\{x+w} $\{e+w} $\{none+w}", "<w><w>")
+    check("$\{x:+w} $\{e:+w} $\{none:+w}", "<w>")
+    check("$\{none-a b} $\{none-'a b'} \"$\{none-a b}\" $\{none-\"a b\"c}", "<a><b><a b><a b><a bc>")
+    check("$\{none-$x} \"$\{none-$x}\" $\{none-\"$x\"}", "<a><b><a b><a b>")
+    check("$\{none-} \"$\{none-}\" $\{none-''}", "<><>")
+    check("$\{none-\"$@\"} \"$\{x+$@}\"", "<one><two three><><one><two three><>")
+    check("1$\{none- a }2", "<1><a><2>")
+    check("$\{none=v w}$none", "<v><wv><w>")
+    check("\"$\{none:=v w}\" $\{none=other} \"$none\"", "<v w><v><w><v w>")
+    check("$\{e=v}. $\{e:=v}. $e", "<.><v.><v>")
+    // What is not needed is not expanded.
+    check("$\{x-$\{none=1}} $\{x:+$n} $\{none+$\{n:=2}} $none", "<a><b><7>")
+    check("$\{1=v} $\{1:-w}", "<one><one>")
+    check("$\{9=v}", "error: 9: is no variable, so it can't be set")
+    check("$\{none?}", "error: none: is not set")
+    check("$\{none:?}", "error: none: is not set or empty")
+    check("$\{e?} $\{none?no $n here}", "error: none: no 7 here")
+    check("$\{e:?empty}", "error: e: empty")
+    check("$\{x?} $\{x:?y}", "<a><b><a><b>")
+    check("$\{x/a/b}", "error: $\{x/a/b}: bad substitution")
+    check_with(["-u"], "$x $\{none-w} $\{none+w} $@ \"$e\"", "<a><b><w><one><two><three><>")
+    check_with(["-u"], "$none", "error: none: is not set")
+    check_with(["-u"], "$\{#none}", "error: none: is not set")
+    check_with(["-u"], "$\{none%a}", "error: none: is not set")
+    check_with(["-u"], "$9", "error: 9: is not set")
+    check_with(["-u", "()"], "a \"$@\" $*", "<a>")
+}
+
+func lengths_and_cuts() {
+    check("$\{#x} $\{#e} $\{#none} $\{#wide} $\{#1} $\{#9}", "<3><0><0><4><3><0>")
+    check("$\{path##*/} $\{path#*/} $\{path%/*} $\{path%%.*} $\{path%.*}", "<a.b.c><usr/lib/a.b.c></usr/lib></usr/lib/a></usr/lib/a.b>")
+    check("$\{path#/usr}$\{path#x} $\{none#a} \"$\{none%a}\"", "</lib/a.b.c/usr/lib/a.b.c><>")
+    check("\"$\{x% *}\" \"$\{y#\" \"}\" \"$\{y##* }\"", "<a><c  d ><>")
+    check("$\{wide#a?} $\{wide%?} $\{wide%%[é]*}", "<b世><aéb><a>")
+    // A pattern may be a value. What is quoted in it stands for itself.
+    check("$\{back#$star} $\{back##$star} $\{back##\"$star\"} $\{back%'*'b} $\{back%\\*b}", "<a\\*b><a\\*b><a\\><a\\>")
+    check_with(["p=a*"], "$\{x#$p} $\{x##$p} \"$\{x##$p}\" $\{x#\"$p\"}", "<b><><a><b>")
+    check("$\{x#$\{x%b}} $\{x%$\{none-b}}", "<b><a>")
+}
+
+func splitting() {
+    check_with(["IFS=:"], "$colons", "<><a><><b>")
+    check_with(["IFS=:"], "\"$colons\" c$colons", "<:a::b:><c><a><><b>")
+    check_with(["IFS=: "], "$colons $y", "<><a><><b><c><d>")
+    check_with(["IFS=: ", "v= : a : : b "], "$v", "<><a><><b>")
+    check_with(["IFS= ", "v=a\tb"], "$v", "<a\tb>")
+    check_with(["IFS=é", "v=aébèc"], "$v", "<a><bèc>")
+    check_with(["IFS="], "$x$y $e", "<a b c  d >")
+    check_with(["IFS=x", "v=abx"], "$v \"$v\"", "<ab><abx>")
+    check_with(["IFS=0"], "$((100 + 1))", "<1><1>")
+    check_with(["v= a "], "\"\"$v\"\" \"x\"$v", "<><a><><x><a>")
+    var state = shell()
+    try! state.unset(as_name("IFS"))
+    try! state.set(as_name("v"), as_name("a\tb\n\nc"))
+    assert(words("$x \"$*\" $v", &var state) == "<a><b><one two three ><a><b><c>", "without IFS")
+    check_with(["IFS=\t", "v=a\t\tb c"], "$v", "<a><b c>")
+}
+
+func substitutions() {
+    check("$(a b) \"$(a b)\" $(a)b", "<a><b><a b><ab>")
+    check("\"$(a; ''; b; ''; '')\"", "<a\n\nb>")
+    check("$('') \"$('')\"", "<>")
+    check("`a b`c", "<a><bc>")
+    check("$(a \"$x\") \"$(a \"$(b  c)\")\"", "<a><a><b><a b c>")
+    check("$(status 9)$?", "<status><99>")
+    check("$(nul)x", "<nulx>")
+    check("$(a $\{none?})", "error: none: is not set")
+    // The output is not expanded again, but it is a pattern and is split.
+    check("$('$x') $('~')", "<$x><~>")
+}
+
+func arithmetic() {
+    let cases: Vector<(String, String)> = [
+        ("", "0"), (" ", "0"), ("1+2*3", "7"), ("(1+2)*3", "9"), ("10-4-3", "3"), ("100/7/2", "7"), ("-7/2", "-3"), ("-7%3", "-1"), ("7%-3", "1"),
+        ("2*3%4", "2"), ("1<<4>>2", "4"), ("-8>>1", "-4"), ("1<2", "1"), ("2<=1", "0"), ("2>1>1", "0"), ("3>=3", "1"), ("1==1!=1", "0"), ("6&3", "2"), ("6|3", "7"),
+        ("6^3", "5"), ("1|6&4", "5"), ("1^3&2", "3"), ("1|2^2", "1"), ("1&3==3", "1"), ("0||0", "0"), ("2||0", "1"), ("2&&3", "1"), ("0&&1||1", "1"), ("1||0&&0", "1"), ("2|4&&8", "1"),
+        ("!0", "1"), ("!5", "0"), ("!!5", "1"), ("~0", "-1"), ("-~3", "4"), ("- - 3", "3"), ("+3", "3"), ("1 - -1", "2"), ("1?2:3", "2"), ("0?2:3", "3"), ("0?1:0?2:3", "3"),
+        ("1?0?4:5:6", "5"), ("1+1?7:8", "7"), ("0x1F", "31"), ("0Xff", "255"), ("010", "8"), ("0", "0"), ("n", "7"), ("n+n", "14"), ("none+1", "1"), ("e+1", "1"),
+        ("neg*2", "-6"), ("hex", "16"), ("n=3", "3"), ("(n=3)+n", "6"), ("n+=3", "10"), ("n-=3", "4"), ("n*=3", "21"), ("n/=2", "3"), ("n%=4", "3"), ("n<<=1", "14"), ("n>>=1", "3"),
+        ("n&=3", "3"), ("n|=8", "15"), ("n^=1", "6"), ("n=q=5", "5"), ("n==7", "1"), ("n++", "7"), ("n++ + n", "15"), ("++n", "8"), ("n--", "7"), ("--n", "6"), ("n - -1", "8"), ("n--1", "error"),
+        ("--1", "1"), ("++1", "1"), ("+++n", "8"), ("x1=2", "2"), ("n+=n+=1", "16"), ("9223372036854775807", "9223372036854775807"), ("-9223372036854775808", "-9223372036854775808"), ("least", "-9223372036854775808"), ("least+1", "-9223372036854775807"), ("- 5 - -3", "-2"), ("-0x10", "-16"), ("-08", "$((-08)): unexpected \"08\""), ("-9223372036854775809", "$((-9223372036854775809)): unexpected \"9223372036854775809\""), ("9223372036854775807+1", "-9223372036854775808"),
+        ("(-9223372036854775807-1)/-1", "-9223372036854775808"), ("(-9223372036854775807-1)%-1", "0"), ("1<<64", "1"), ("1<<63", "-9223372036854775808"),
+        // What does not count sets nothing and fails at nothing.
+        ("0&&(n=1)", "0"), ("(0&&(n=1))+n", "7"), ("(1||(n=1))+n", "8"), ("0?n=1:n", "7"), ("(1?2:(n=1))+n", "9"), ("0&&1/0", "0"), ("1||1/0", "1"), ("1?2:1/0", "2"), ("0&&word", "0"), ("(0&&n++)+n", "7"),
+        ("1/0", "$((1/0)): divides by zero"), ("n%=0", "$((n%=0)): divides by zero"), ("1+", "$((1+)): ends too early"), ("(1", "$(((1)): has a \"(\" without a \")\""),
+        ("1 2", "$((1 2)): unexpected \"2\""), ("1?2", "$((1?2)): has a \"?\" without a \":\""), ("08", "$((08)): unexpected \"08\""), ("1a", "$((1a)): unexpected \"1a\""), ("1x", "$((1x)): unexpected \"1x\""), ("0x", "$((0x)): unexpected \"0x\""),
+        ("9223372036854775808", "$((9223372036854775808)): unexpected \"9223372036854775808\""), ("1=2", "$((1=2)): unexpected \"=2\""), ("(n)=2", "$(((n)=2)): unexpected \"=2\""),
+        ("1+n=2", "$((1+n=2)): unexpected \"=2\""), ("2**3", "$((2**3)): unexpected \"*3\""), ("word", "$((word)): word is \"1 a\", which is no number"), ("n $", "$((n $)): unexpected \"$\""), ("1,2", "$((1,2)): unexpected \",2\""),
+        ("fixed=1", "fixed: is read-only"), ("fixed", "5")
+    ]
+    let given: Vector<(String, String)> = [("neg", " -3 "), ("hex", "0x10"), ("word", "1 a"), ("fixed", "5"), ("least", "-9223372036854775808")]
+    for (text, want) in cases.iter() {
+        var state = shell()
+        for (name, value) in given.iter() { try! state.set(as_name(name), as_name(value)) }
+        state.fix(as_name("fixed"))
+        let got = match evaluate(bytes(text), &var state) { case Ok(value) -> "{value}", case Err(e) -> if want == "error" { want } else { "{e}" } }
+        assert(got == want, "$(({text})) is {got}, not {want}")
+    }
+    check("$((n + 1)) \"$(($n$n))\" $(($(a 3) * 2)) $n", "error: $((a 3 * 2)): unexpected \"3 * 2\"")
+    check("$((n + 1)) \"$(($n$n))\" $((n = 9))$n", "<8><77><99>")
+    check_with(["-u"], "$((none))", "error: none: is not set")
+    check_with(["-u"], "$((none = 1)) $none", "<1><1>")
+    let pairs: Vector<(String, String)> = [("(", ")"), ("-", ""), ("1?", ":1"), ("0?1:", ""), ("n=", "")]
+    for (open, close) in pairs.iter() {
+        var state = shell()
+        let over = try! open.repeat(count: 5000)
+        match evaluate(bytes("{over}1{try! close.repeat(count: 5000)}"), &var state) {
+            case Ok(value) -> panic("5000 times {} is {}", open, value),
+            case Err(e) -> assert("{e}".ends_with("is too deep"), "5000 times {open}")
+        }
+        let few = evaluate(bytes("{try! open.repeat(count: 20)}1{try! close.repeat(count: 20)}"), &var state)
+        assert(few.is_ok(), "20 times {open}")
+    }
+    // Side by side there may be any number.
+    var state = shell()
+    assert((try! evaluate(bytes("0{try! "+(1)*-1".repeat(count: 500)}"), &var state)) == -500, "many in a row")
+}
+
+func homes() {
+    check("$n~/a $n~ ''~", "<7~/a><7~><~>")
+    check("~ ~/a ~\"/a\" \"~\" \\~ a~ ~$n ~x/a", "</home/me></home/me/a><~/a><~><~><a~><~7><~x/a>")
+    check("$\{none-~} $\{none-~/a} \"$\{none-~}\" x=~", "</home/me></home/me/a><~><x=~>")
+    check_with(["HOME=/a b*"], "~ ~/c", "</a b*></a b*/c>")
+    check_with(["HOME=/"], "~ ~/c", "</></c>")
+    check_with(["HOME="], "~ ~/c", "<></c>")
+    var state = shell()
+    try! state.unset(as_name("HOME"))
+    assert(words("~ ~/a", &var state) == "<~><~/a>", "without a home")
+}
+
+// The value that `x=TEXT` gives, and the pattern and the text it is as a single word.
+func alone() {
+    let cases: Vector<(String, String)> = [
+        ("$x", "a b"), ("$y", " c  d "), ("\"$@\"", "one two three "), ("$@", "one two three "), ("$*", "one two three "), ("~", "/home/me"), ("~/a:~:b~:~/c", "/home/me/a:/home/me:b~:/home/me/c"),
+        ("a:~", "a:/home/me"), ("a:\"~\"", "a:~"), ("~$n:~", "~7:/home/me"), ("$star", "*"), ("*", "*"), ("", ""), ("$(a b)", "a b"), ("$\{none-a  b}", "a  b"), ("$\{none:-a:~}", "a:~")
+    ]
+    for (text, want) in cases.iter() {
+        var reader = Reader(text: bytes("v={text}"))
+        let script = try! reader.read_all()
+        var state = shell()
+        var echo = Echo(count: 0)
+        match script.items[0].parts[0].pipeline.commands[0].body {
+            case Simple(assignments, _) -> {
+                let got = try! (try! expand_assignment(&assignments[0].value, &var state, &var echo)).text()
+                assert(got == want, "v={text} is <{got}>, not <{want}>")
+            },
+            case _ -> panic("no assignment")
+        }
+    }
+    let patterns: Vector<(String, String, Bool)> = [
+        ("a*", "abc", true), ("'a*'", "abc", false), ("'a*'", "a*", true), ("$star", "abc", true), ("\"$star\"", "abc", false), ("\"$star\"", "*", true), ("\\*", "*", true), ("\\*", "a", false),
+        ("'[a]'", "[a]", true), ("'[a]'", "a", false), ("[a'-'c]", "b", false), ("[a'-'c]", "-", true), ("[a-c]", "b", true), ("'\\'", "\\", true), ("'é'?", "é世", true), ("$x", "a b", true), ("$back", "a*b", true),
+        ("$back", "axb", false), ("$end'*'", "a\\*", true), ("$end'*'", "a\\x", false), ("$end*", "a*", true), ("$end*", "ax", false), ("$end", "a\\", true), ("$end\"\"*", "a\\x", true), ("$two'*'", "a\\*", true), ("$two'*'", "a\\x", false), ("$two*", "a\\x", true), ("\"$back\"", "a\\*b", true), ("~", "/home/me", true), ("''", "", true), ("[\"!\"a]", "!", true), ("[\"]\"a]", "]", true)
+    ]
+    for (text, subject, want) in patterns.iter() {
+        var reader = Reader(text: bytes("echo {text}"))
+        let script = try! reader.read_all()
+        var state = shell()
+        var echo = Echo(count: 0)
+        match script.items[0].parts[0].pipeline.commands[0].body {
+            case Simple(_, list) -> {
+                let pattern = try! expand_pattern(&list[1], &var state, &var echo)
+                assert(matches(&pattern[..], &subject.as_bytes()) == want, "<{text}> as a pattern for <{subject}>: not {want}")
+                if text == "$star" { assert((try! expand_single(&list[1], &var state, &var echo)).is("*"), "a single field") }
+            },
+            case _ -> panic("no words")
+        }
+    }
+}
+
+func files() {
+    let base = Path(".build/test-expansion")
+    let _ = Directory.create_all(base)
+    let old = try! Directory.list(base)
+    for i in 0..old.len() {
+        if Directory.exists(old[i]) {
+            let inner = try! Directory.list(old[i])
+            for j in 0..inner.len() { try! File.remove(inner[j]) }
+            try! Directory.remove(old[i])
+        } else {
+            try! File.remove(old[i])
+        }
+    }
+    for name in try! "b.c a.c .hidden x*y é.t [z] q/c.c q/a.c r/b r/.dot -n".split(" ") {
+        if let at = name.index_of("/") { let _ = Directory.create(base.join(name.substring(0, at))) }
+        let _ = try! File.create(base.join(name))
+    }
+    let _ = Directory.create(base.join("empty"))
+    let here = try! Directory.current()
+    try! Directory.set_current(base)
+    check("*", "<-n><[z]><a.c><b.c><empty><q><r><x*y><é.t>")
+    check("*.c", "<a.c><b.c>")
+    check("?.c [!a].c [a-b].?", "<a.c><b.c><b.c><a.c><b.c>")
+    check("?.t", "<é.t>")
+    check("*.h *", "<*.h><-n><[z]><a.c><b.c><empty><q><r><x*y><é.t>")
+    check(".* .h* \".\"h* [.]h* ?hidden", "<.hidden><.hidden><.hidden><[.]h*><?hidden>")
+    check("*/*", "<q/a.c><q/c.c><r/b>")
+    check("*/", "<empty/><q/><r/>")
+    check("*/.* q//*.c", "<r/.dot><q//a.c><q//c.c>")
+    check("*/a.c */none* [qr]/b ./b*", "<q/a.c><*/none*><r/b><./b.c>")
+    check("a.c/* none/* a.c*/", "<a.c/*><none/*><a.c*/>")
+    check("'*'.c \\*.c \"*.c\"", "<*.c><*.c><*.c>")
+    check("x'*'y x\\** x'*'*", "<x*y><x*y><x*y>")
+    check("[z] '['*", "<[z]><[z]>")
+    check("\"q\"/*.c \\q/[a]* 'q'*/a.c", "<q/a.c><q/c.c><q/a.c><q/a.c>")
+    check("[ a[", "<[><a[>")
+    check("$star.c \"$star\".c", "<a.c><b.c><*.c>")
+    check("$(a '?.c')", "<a><a.c><b.c>")
+    check("$\{none-*.c} \"$\{none-*.c}\"", "<a.c><b.c><*.c>")
+    check_with(["v=*.c -n"], "$v \"$v\"", "<a.c><b.c><-n><*.c -n>")
+    check_with(["v=x\\**"], "$v", "<x*y>")
+    check_with(["v=x\\*"], "$v", "<x\\*>")
+    // A quoted one is no pattern, even if there is a file of that very name.
+    let _ = try! File.create(Path("x*"))
+    check_with(["v=x\\*", "w=x\\"], "$v $w'*' $v* $w* [x]$w*", "<x\\*><x\\*><x*><x*y><x\\*><[x]x\\*>")
+    // Two backslashes are one, and what follows them has its meaning.
+    let names: Vector<String> = ["x\\b", "\\"]
+    for name in names { let _ = try! File.create(Path(name)) }
+    check_with(["v=x\\\\*", "w=x"], "$v $w'\\'* $w\\\\*", "<x\\b><x\\b><x\\b>")
+    // One before a slash quotes that, and one at the end finds no file.
+    check_with(["v=q\\/*.c", "w=?\\", "u=*\\"], "$v $w $u $w\"/\"*", "<q/a.c><q/c.c><?\\><*\\><?\\/*>")
+    check_with(["w=*\\", "u=*\\\\"], "$w/a.c $w'' $u", "<q/a.c><*\\><\\>")
+    for name in names { try! File.remove(Path(name)) }
+    try! File.remove(Path("x*"))
+    check_with(["-f"], "* $star", "<*><*>")
+    check_with(["HOME=*"], "~", "<*>")
+    try! Directory.set_current(here)
+}
+
+func states() {
+    var state = shell()
+    state.line = 12
+    assert(words("$LINENO", &var state) == "<12>", "the line")
+    try! state.set(as_name("LINENO"), as_name("x"))
+    assert(words("$LINENO", &var state) == "<x>", "the line, once set")
+    state.set_option("e", true)
+    state.set_option("u", true)
+    state.set_option("e", true)
+    assert(words("$-", &var state) == "<ue>", "the options")
+    state.set_option("u", false)
+    assert(state.has_option("e") && not state.has_option("u"), "an option that is off")
+    state.background = 55
+    assert(words("$!", &var state) == "<55>", "the process in the background")
+    state.fix(as_name("x"))
+    match state.set(as_name("x"), as_name("1")) { case Ok(_) -> panic("a fixed variable is set"), case Err(e) -> assert("{e}" == "x: is read-only", "{e}") }
+    assert((state.unset(as_name("x"))).is_err(), "a fixed variable is unset")
+    assert(state.value(&as_name("x"))!.is("a b"), "a fixed variable keeps its value")
+    try! state.unset(as_name("n"))
+    assert(state.value(&as_name("n")).is_none(), "a variable that was unset")
+}
+
+func main() {
+    values()
+    lists()
+    instead()
+    lengths_and_cuts()
+    splitting()
+    substitutions()
+    arithmetic()
+    homes()
+    alone()
+    files()
+    states()
+}

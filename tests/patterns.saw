@@ -1,6 +1,6 @@
 //! The patterns of the shell.
 
-import sawbox.patterns.{matches}
+import sawbox.patterns.{cut, matches}
 import std.data.{Data}
 
 func holds(pattern: String, texts: Vector<String>, others: Vector<String>, folds: Bool = false) {
@@ -8,7 +8,49 @@ func holds(pattern: String, texts: Vector<String>, others: Vector<String>, folds
     for text in others.iter() { assert(not matches(&pattern.as_bytes(), &text.as_bytes(), folds: folds), "<{pattern}> matches <{text}>") }
 }
 
+// Holds the shortest and the longest cut of `text`, as what is left of it.
+func cuts(text: String, pattern: String, is_end: Bool, shortest: String, longest: String) {
+    let ways: Vector<Bool> = [false, true]
+    for is_longest in ways {
+        let place = cut(&text.as_bytes(), &pattern.as_bytes(), is_end, is_longest)
+        let left = if let place = place { if is_end { text.substring(0, place) } else { text.substring(place, text.len()) } } else { text }
+        let want = if is_longest { longest } else { shortest }
+        assert(left == want, "<{text}> without <{pattern}>, at the end {is_end}, longest {is_longest}: <{left}>, not <{want}>")
+    }
+}
+
+func test_cuts() {
+    cuts("a/b/c", "*/", false, "b/c", "c")
+    cuts("a/b/c", "/*", true, "a/b", "a")
+    cuts("a.b.c", ".*", true, "a.b", "a")
+    cuts("abc", "abc", false, "", "")
+    cuts("abc", "abc", true, "", "")
+    cuts("abc", "bc", false, "abc", "abc")
+    cuts("abc", "ab", true, "abc", "abc")
+    cuts("abc", "", false, "abc", "abc")
+    cuts("abc", "*", false, "abc", "")
+    cuts("abc", "*", true, "abc", "")
+    cuts("", "*", false, "", "")
+    cuts("", "a", true, "", "")
+    cuts("banana", "b*n", false, "ana", "a")
+    cuts("banana", "a*a", true, "ban", "b")
+    cuts("aébéc", "?é", false, "béc", "béc")
+    cuts("aéb", "é?", true, "a", "a")
+    cuts("aéb", "??", true, "a", "a")
+    cuts("abab", "**b", false, "ab", "")
+    cuts("aab", "[!b]*", false, "ab", "")
+    cuts("aab", "*[!b]", false, "ab", "b")
+    cuts("a*b", "a\\*", false, "b", "b")
+    cuts("aXb", "a\\*", false, "aXb", "aXb")
+    cuts("aaaa", "a?a", false, "a", "a")
+    // Long, and with a pattern that tries hard.
+    let long = try! "a".repeat(count: 20_000)
+    cuts("{long}b", "*a*a*a*a*c", false, "{long}b", "{long}b")
+    cuts("b{long}", "*a", true, "b{try! "a".repeat(count: 19_999)}", "")
+}
+
 func main() {
+    test_cuts()
     holds("abc", ["abc"], ["", "ab", "abcd", "Abc", "xabc"])
     holds("", [""], ["a"])
     holds("*", ["", "a", "a/b", ".a", "a\nb"], [])

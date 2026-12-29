@@ -1,0 +1,107 @@
+//! What a shell knows at one moment: its variables, its parameters and its options.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import names.{as_name}
+import tree.{begins_name}
+
+/// A variable. One without a value has only been marked, as by `readonly x`.
+@synthesize
+public struct Variable: Copy { value: SystemText?, is_fixed: Bool }
+
+/// The state of a shell, which an expansion reads and may change.
+public struct State: NoCopy {
+    private variables: Map<SystemText, Variable>,
+    // The letters of the options that are on, in the order they were set.
+    private options: Data,
+    /// `$1` and those after it.
+    parameters: Vector<SystemText>,
+    /// `$0`
+    name: SystemText,
+    /// `$?`
+    status: Int,
+    /// `$$`
+    process: Int,
+    /// `$!`, once something has been started with `&`.
+    background: Int?,
+    /// The line of the command that is run, which is `$LINENO`.
+    line: Int
+}
+
+/// Why a word can't be expanded, or a variable can't be set.
+public struct ExpansionError { what: String }
+
+extension ExpansionError: Error {
+    func format(&self, into: &var StringBuilder) { try! into.append(self.what) }
+}
+
+extension State {
+    /// The state of a shell called `name` with nothing in it but `IFS` and `LINENO`.
+    public init(name: SystemText) -> State {
+        var state = State(variables: {:}, options: Data(), parameters: [], name: name, status: 0, process: 0, background: None, line: 1)
+        try! state.set(as_name("IFS"), as_name(" \t\n"))
+        try! state.set(as_name("LINENO"), as_name(""))
+        move state
+    }
+
+    /// The value of a variable, or `None` when it is not set.
+    public func value(&self, name: &SystemText) -> SystemText? {
+        guard let variable = self.variables.get(name) else { return None }
+        // It follows the line for as long as nobody has given it another value.
+        if name.is("LINENO") && let value = variable.value && value.is_empty() { return as_name("{self.line}") }
+        variable.value
+    }
+
+    /// Gives a variable a value.
+    public func set(&var self, name: SystemText, value: SystemText) -> Result<Void, ExpansionError> {
+        var variable = self.variables.get(name) ?? Variable(value: None, is_fixed: false)
+        if variable.is_fixed { return ExpansionError(what: "{name.shown()}: is read-only") }
+        variable.value = value
+        self.variables[name] = variable
+    }
+
+    /// Takes a variable away.
+    public func unset(&var self, name: SystemText) -> Result<Void, ExpansionError> {
+        if let variable = self.variables.get(name) && variable.is_fixed { return ExpansionError(what: "{name.shown()}: is read-only") }
+        let _ = self.variables.remove(name)
+    }
+
+    /// Lets nothing change a variable any more.
+    public func fix(&var self, name: SystemText) {
+        var variable = self.variables.get(name) ?? Variable(value: None, is_fixed: true)
+        variable.is_fixed = true
+        self.variables[name] = variable
+    }
+
+    /// Whether the option with this letter is on.
+    public func has_option(&self, letter: String) -> Bool {
+        for byte in self.options.iter() { if byte == letter.byte_at(0) { return true } }
+        false
+    }
+
+    /// Turns an option on or off.
+    public func set_option(&var self, letter: String, is_on: Bool) {
+        var options = Data()
+        for byte in self.options.iter() { if byte != letter.byte_at(0) { try! options.push(byte as UInt8) } }
+        if is_on { try! options.push(letter.byte_at(0) as UInt8) }
+        self.options = options
+    }
+
+    /// The value of a parameter that is no list, or `None` when it is not set.
+    public func parameter(&self, name: &SystemText) -> SystemText? {
+        let first = name.byte_at(0) as Int
+        if begins_name(first as UInt8) { return self.value(&name) }
+        match first {
+            case 0x23 -> as_name("{self.parameters.len()}"),
+            case 0x3F -> as_name("{self.status}"),
+            case 0x24 -> as_name("{self.process}"),
+            case 0x2D -> try! SystemText(self.options),
+            case 0x21 -> if let process = self.background { as_name("{process}") } else { None },
+            case _ -> {
+                // A number that is too large is of a parameter that is not there.
+                guard let number = name.shown().to_int() else { return None }
+                if number == 0 { self.name } else { self.parameters.get(number - 1) }
+            }
+        }
+    }
+}

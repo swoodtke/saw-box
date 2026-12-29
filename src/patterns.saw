@@ -60,6 +60,70 @@ public func matches(pattern: &[UInt8], text: &[UInt8], folds: Bool = false) -> B
     true
 }
 
+/// Where to cut `text` so that what comes before is the shortest or the longest
+/// beginning that matches all of `pattern`, or `None` when none does. With `is_end`
+/// it is what comes after the cut that matches.
+public func cut(text: &[UInt8], pattern: &[UInt8], is_end: Bool, is_longest: Bool) -> Int? {
+    var parts: Vector<Part> = []
+    var at = 0
+    while at < pattern.len() {
+        let (part, next) = read_part(&pattern, at)
+        try! parts.push(part)
+        at = next
+    }
+    // Where each character begins, and the end of the last.
+    var places: Vector<Int> = [0]
+    at = 0
+    while at < text.len() {
+        let (_, length) = decode(&text, at, text.len())
+        at += length
+        try! places.push(at)
+    }
+    // Both are walked from the end that has to match.
+    if is_end { parts.reverse() }
+    let count = parts.len()
+    // The parts that may come next, one for each way to have matched so far.
+    var reached: Vector<Bool> = []
+    for i in 0..=count { try! reached.push(i == 0) }
+    var found: Int? = None
+    for step in 0..places.len() {
+        // `*` may also stand for nothing more.
+        for i in 0..count { if reached[i] && is_any(parts[i]) { reached[i + 1] = true } }
+        let place = if is_end { places.len() - 1 - step } else { step }
+        if reached[count] {
+            found = places[place]
+            if not is_longest { break }
+        }
+        if step == places.len() - 1 { break }
+        let (character, _) = decode(&text, places[if is_end { place - 1 } else { place }], text.len())
+        var goes_on = false
+        for i in 0..=count {
+            // From the back, so that a part is not reached twice by one character.
+            let part = count - i
+            var is_reached = part < count && reached[part] && is_any(parts[part])
+            if part > 0 && reached[part - 1] && not is_any(parts[part - 1]) {
+                is_reached = is_reached || is_one(parts[part - 1], &pattern, character)
+            }
+            reached[part] = is_reached
+            goes_on = goes_on || is_reached
+        }
+        if not goes_on { break }
+    }
+    found
+}
+
+func is_any(part: Part) -> Bool { match part { case Any -> true, case _ -> false } }
+
+// Whether `character` is one that a part other than `*` stands for.
+func is_one(part: Part, pattern: &[UInt8], character: Int) -> Bool {
+    match part {
+        case Any -> false,
+        case One -> true,
+        case Exact(wanted) -> wanted == character,
+        case Among(from, end, is_other) -> is_among(&pattern, from, end, character, false) != is_other
+    }
+}
+
 func folded(character: Int, folds: Bool) -> Int { if folds && character >= 0x41 && character <= 0x5A { character + 0x20 } else { character } }
 
 // The part of a pattern at `at`, and where the next one begins.

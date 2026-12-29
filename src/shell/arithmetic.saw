@@ -1,0 +1,313 @@
+//! `$((…))`: whole numbers of 64 bits, with the operators of C.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import escapes.{digit_value}
+import names.{as_name}
+import state.{ExpansionError, State}
+import tree.{begins_name, continues_name}
+
+// How deep brackets and the like may stand in one another.
+static DEEPEST: Int = 50
+
+// How tightly the operators bind. A larger number binds tighter.
+static CONDITIONAL: Int = 2
+static TIGHTEST: Int = 12
+
+/// The value of an expression whose own expansions are done. It may give variables
+/// other values.
+public func evaluate(text: Data, state: &var State) -> Result<Int, ExpansionError> {
+    var reading = Expression(text: text, at: 0, depth: 0, is_live: true)
+    reading.skip_blanks()
+    // Nothing at all is zero.
+    if reading.at == text.len() { return 0 }
+    let value = try reading.assignment(&var state)
+    if reading.at < text.len() { return reading.wrong("unexpected \"{reading.rest()}\"") }
+    value
+}
+
+/// The number that `text` is, as C writes them, with a sign before it and blanks
+/// around it, or `None`.
+public func constant(text: &SystemText) -> Int? {
+    var reading = Expression(text: text.bytes(), at: 0, depth: 0, is_live: true)
+    reading.skip_blanks()
+    if reading.at == text.len() { return 0 }
+    let is_negative = reading.peek(0) == 0x2D
+    if is_negative || reading.peek(0) == 0x2B { reading.at += 1 }
+    guard let value = reading.number(is_negative) else { return None }
+    reading.skip_blanks()
+    if reading.at < text.len() { return None }
+    value
+}
+
+// An expression that is being read, and worked out as it is.
+struct Expression: NoCopy {
+    text: Data,
+    at: Int,
+    depth: Int,
+    // Whether what is read counts. In `0 && x` the part after `&&` does not, so it
+    // sets nothing and divides by nothing.
+    is_live: Bool
+}
+
+// What stands on the left of an assignment, or just a value.
+@synthesize
+struct Operand: Copy { value: Int, name: SystemText? }
+
+extension Expression {
+    func wrong(&self, what: String) -> ExpansionError {
+        ExpansionError(what: "$(({(try! SystemText(self.text)).shown()})): {what}")
+    }
+
+    func rest(&self) -> String { (try! SystemText(self.text.slice(self.at, self.text.len())!)).shown() }
+
+    // The byte so many places on, or 0 at the end.
+    func peek(&self, ahead: Int) -> Int { if self.at + ahead < self.text.len() { self.text[self.at + ahead] as Int } else { 0 } }
+
+    func skip_blanks(&var self) {
+        while self.peek(0) == 0x20 || (self.peek(0) >= 0x09 && self.peek(0) <= 0x0D) { self.at += 1 }
+    }
+
+    // Passes over `mark` if it is next.
+    func accept(&var self, mark: String) -> Bool {
+        for i in 0..mark.len() { if self.peek(i) != mark.byte_at(i) as Int { return false } }
+        self.at += mark.len()
+        self.skip_blanks()
+        true
+    }
+
+    // An expression, whose loosest operators are assignments.
+    func assignment(&var self, state: &var State) -> Result<Int, ExpansionError> {
+        self.depth += 1
+        if self.depth > DEEPEST { return self.wrong("is too deep") }
+        let left = try self.unary(&var state)
+        if let name = left.name && let operator = self.assigning() {
+            let right = try self.assignment(&var state)
+            self.depth -= 1
+            if operator.is_empty() { return try self.store(name, right, &var state) }
+            // The variable as it is now, for the right side may have changed it.
+            let old = try self.load(name, &state)
+            return try self.store(name, try self.apply(operator, old, right), &var state)
+        }
+        let value = try self.binary(left, 0, &var state)
+        self.depth -= 1
+        value
+    }
+
+    // Passes over `=`, or `+=` and its like, and gives the operator before the `=`.
+    func assigning(&var self) -> String? {
+        if self.peek(0) == 0x3D && self.peek(1) != 0x3D && self.accept("=") { return "" }
+        let operators: Vector<String> = ["<<", ">>", "+", "-", "*", "/", "%", "&", "^", "|"]
+        for operator in operators.iter() { if self.accept("{operator}=") { return operator } }
+        None
+    }
+
+    // The binary operator that is next, and how tightly it binds.
+    func operator(&self) -> (String, Int)? {
+        let first = self.peek(0)
+        let second = self.peek(1)
+        let is_double = first == second
+        match first {
+            case 0x3F -> ("?", CONDITIONAL),
+            case 0x7C -> if is_double { ("||", 3) } else { ("|", 5) },
+            case 0x26 -> if is_double { ("&&", 4) } else { ("&", 7) },
+            case 0x5E -> ("^", 6),
+            case 0x3D if is_double -> ("==", 8),
+            case 0x21 if second == 0x3D -> ("!=", 8),
+            case 0x3C -> if is_double { ("<<", 10) } else if second == 0x3D { ("<=", 9) } else { ("<", 9) },
+            case 0x3E -> if is_double { (">>", 10) } else if second == 0x3D { (">=", 9) } else { (">", 9) },
+            case 0x2B -> ("+", 11),
+            case 0x2D -> ("-", 11),
+            case 0x2A -> ("*", TIGHTEST),
+            case 0x2F -> ("/", TIGHTEST),
+            case 0x25 -> ("%", TIGHTEST),
+            case _ -> None
+        }
+    }
+
+    // Goes on from `left` with all operators that bind tighter than `least`.
+    func binary(&var self, left: Operand, least: Int, state: &var State) -> Result<Int, ExpansionError> {
+        var value = left.value
+        while let (operator, strength) = self.operator() && strength > least {
+            let _ = self.accept(operator)
+            if operator == "?" {
+                value = try self.choice(value != 0, &var state)
+                continue
+            }
+            let was_live = self.is_live
+            // The right side of these counts only if the left does not decide.
+            if operator == "&&" && value == 0 || operator == "||" && value != 0 { self.is_live = false }
+            let next = try self.unary(&var state)
+            let right = try self.binary(next, strength, &var state)
+            self.is_live = was_live
+            value = try self.apply(operator, value, right)
+        }
+        value
+    }
+
+    // What is after a `?`.
+    func choice(&var self, is_first: Bool, state: &var State) -> Result<Int, ExpansionError> {
+        let was_live = self.is_live
+        self.is_live = was_live && is_first
+        let first = try self.assignment(&var state)
+        if not self.accept(":") { return self.wrong("has a \"?\" without a \":\"") }
+        self.is_live = was_live && not is_first
+        // It binds to the right, so another `?` belongs to the second part.
+        self.depth += 1
+        if self.depth > DEEPEST { return self.wrong("is too deep") }
+        let next = try self.unary(&var state)
+        let second = try self.binary(next, CONDITIONAL - 1, &var state)
+        self.depth -= 1
+        self.is_live = was_live
+        if is_first { first } else { second }
+    }
+
+    // A value with what stands before and after it.
+    func unary(&var self, state: &var State) -> Result<Operand, ExpansionError> {
+        let marks: Vector<String> = ["++", "--"]
+        for mark in marks.iter() {
+            // Before anything but a name these are two signs.
+            let start = self.at
+            if not self.accept(mark) { continue }
+            guard let name = self.name() else {
+                self.at = start
+                break
+            }
+            let old = try self.load(name, &state)
+            let new = if mark == "++" { old &+ 1 } else { old &- 1 }
+            return Operand(value: try self.store(name, new, &var state), name: None)
+        }
+        let sign = self.peek(0)
+        if sign == 0x2B || sign == 0x2D || sign == 0x7E || sign == 0x21 {
+            self.at += 1
+            self.skip_blanks()
+            // The smallest number has no positive one to be read from.
+            let digits = self.at
+            if sign == 0x2D && let value = self.number(is_negative: true) {
+                self.skip_blanks()
+                return Operand(value: value, name: None)
+            }
+            self.at = digits
+            self.depth += 1
+            if self.depth > DEEPEST { return self.wrong("is too deep") }
+            let value = (try self.unary(&var state)).value
+            self.depth -= 1
+            let result = match sign {
+                case 0x2B -> value,
+                case 0x2D -> 0 &- value,
+                case 0x7E -> value ^ -1,
+                case _ -> if value == 0 { 1 } else { 0 }
+            }
+            return Operand(value: result, name: None)
+        }
+        if self.accept("(") {
+            let value = try self.assignment(&var state)
+            if not self.accept(")") { return self.wrong("has a \"(\" without a \")\"") }
+            return Operand(value: value, name: None)
+        }
+        if let name = self.name() {
+            for mark in marks.iter() {
+                if not self.accept(mark) { continue }
+                let old = try self.load(name, &state)
+                let _ = try self.store(name, if mark == "++" { old &+ 1 } else { old &- 1 }, &var state)
+                return Operand(value: old, name: None)
+            }
+            // A variable that is about to get a value need not have one.
+            let start = self.at
+            let is_assigned = self.assigning() == ""
+            self.at = start
+            return Operand(value: if is_assigned { 0 } else { try self.load(name, &state) }, name: name)
+        }
+        if self.peek(0) == 0 { return self.wrong("ends too early") }
+        let start = self.at
+        guard let value = self.number(is_negative: false) else {
+            self.at = start
+            return self.wrong("unexpected \"{self.rest()}\"")
+        }
+        self.skip_blanks()
+        Operand(value: value, name: None)
+    }
+
+    // The name of a variable, if one is next.
+    func name(&var self) -> SystemText? {
+        if self.peek(0) == 0 || not begins_name(self.peek(0) as UInt8) { return None }
+        let start = self.at
+        while self.peek(0) != 0 && continues_name(self.peek(0) as UInt8) { self.at += 1 }
+        let name = try! SystemText(self.text.slice(start, self.at)!)
+        self.skip_blanks()
+        name
+    }
+
+    // A number in decimal, in octal after a `0` or in hexadecimal after `0x`, or
+    // `None` for what is none or does not fit. A minus before it has been read by now.
+    func number(&var self, is_negative: Bool) -> Int? {
+        var radix = 10
+        if self.peek(0) == 0x30 {
+            radix = 8
+            if (self.peek(1) | 0x20) == 0x78 {
+                radix = 16
+                self.at += 2
+            }
+        }
+        let start = self.at
+        var value = 0
+        while digit_value(Byte(self.peek(0) as UInt8)) < 16 {
+            let digit = digit_value(Byte(self.peek(0) as UInt8))
+            if digit >= radix { return None }
+            guard let larger = value.checked_multiply(radix) && let next = larger.checked_add(if is_negative { 0 - digit } else { digit }) else { return None }
+            value = next
+            self.at += 1
+        }
+        // A letter right after it makes it no number.
+        if self.at == start || (self.peek(0) != 0 && continues_name(self.peek(0) as UInt8)) { None } else { value }
+    }
+
+    // The value of a variable. Without one it is zero, and so is an empty one.
+    func load(&self, name: SystemText, state: &State) -> Result<Int, ExpansionError> {
+        if not self.is_live { return 0 }
+        guard let text = state.value(&name) else {
+            if state.has_option("u") { return ExpansionError(what: "{name.shown()}: is not set") }
+            return 0
+        }
+        guard let value = constant(&text) else { return self.wrong("{name.shown()} is \"{text.shown()}\", which is no number") }
+        value
+    }
+
+    func store(&self, name: SystemText, value: Int, state: &var State) -> Result<Int, ExpansionError> {
+        if self.is_live { try state.set(name, as_name("{value}")) }
+        value
+    }
+
+    // Overflow goes round, as in the shells there are.
+    func apply(&self, operator: String, left: Int, right: Int) -> Result<Int, ExpansionError> {
+        if (operator == "/" || operator == "%") && right == 0 {
+            if not self.is_live { return 0 }
+            return self.wrong("divides by zero")
+        }
+        // Of a shift the low six bits count.
+        let shift = right & 63
+        match operator {
+            case "||" -> as_number(left != 0 || right != 0),
+            case "&&" -> as_number(left != 0 && right != 0),
+            case "|" -> left | right,
+            case "^" -> left ^ right,
+            case "&" -> left & right,
+            case "==" -> as_number(left == right),
+            case "!=" -> as_number(left != right),
+            case "<" -> as_number(left < right),
+            case "<=" -> as_number(left <= right),
+            case ">" -> as_number(left > right),
+            case ">=" -> as_number(left >= right),
+            case "<<" -> left << shift,
+            case ">>" -> left >> shift,
+            case "+" -> left &+ right,
+            case "-" -> left &- right,
+            case "*" -> left &* right,
+            // The one quotient that does not fit.
+            case "/" -> if right == -1 { 0 &- left } else { left / right },
+            case _ -> if right == -1 { 0 } else { left % right }
+        }
+    }
+}
+
+func as_number(holds: Bool) -> Int { if holds { 1 } else { 0 } }
