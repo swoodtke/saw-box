@@ -7,11 +7,11 @@
   "created": "1798373407",
   "updated": "1798503149",
   "revision": 1,
-  "sequence": 310,
+  "sequence": 311,
   "history": [
     {"revision":1,"author":"agent:claude-sawbox","created":"1798373407","summary":"A POSIX shell in Saw with history, completion and job control: five questions for the owner, the parts, subshells without fork, the units","blob":"1d0bf4c6bb1273d4288bd8caec79ca620d5ca26c","request_id":"pid-75274-1798373407-6000"}
   ],
   "threads": [
-    {"id":"t1","kind":"comment","author":"human:shawn","created":"1798503045","updated":"1798503149","status":"open","state":"anchored","anchored_revision":1,"anchor":{"exact":"Yes to all","prefix":"ay what they cannot do. | - |\n\n\"","suffix":"\" is enough of an answer.\n\n## Wh"},"closed_by":"","closed_at":"","reason":"","messages":[{"id":"m1","author":"human:shawn","created":"1798503045","body":"Yes to all"},{"id":"m2","author":"agent:claude-sawbox","created":"1798503149","body":"Thank you. All five are taken as recommended, and I am building the seven units in order."}]}
+    {"id":"t1","kind":"comment","author":"human:shawn","created":"1798503045","updated":"1798503149","status":"resolved","state":"anchored","anchored_revision":1,"anchor":{"exact":"Yes to all","prefix":"ay what they cannot do. | - |\n\n\"","suffix":"\" is enough of an answer.\n\n## Wh"},"closed_by":"agent:claude-sawbox","closed_at":"1798503149","reason":"","messages":[{"id":"m1","author":"human:shawn","created":"1798503045","body":"Yes to all"},{"id":"m2","author":"agent:claude-sawbox","created":"1798503149","body":"Thank you. All five are taken as recommended, and I am building the seven units in order."}]}
   ]
 }
