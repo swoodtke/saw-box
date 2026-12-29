@@ -2,17 +2,19 @@
 //!
 //!     checks WORDS DIR
 //!
-//! It finds them on `PATH`. WORDS is a copy of `words.txt`, and DIR the full path
-//! of a directory that is not there yet, without links. It needs no shell, so it can
-//! be the first program of a system that has nothing else, and it ends with 0 when
-//! all is well.
+//! It finds them on `PATH`, which is their directory alone. WORDS is a copy of
+//! `words.txt`, and DIR the full path of a directory that is not there yet, without
+//! links. It needs no shell, so it can be the first program of a system that has
+//! nothing else, and it ends with 0 when all is well.
 
 import std.data.*
+import std.directory.{Directory}
 import std.env.{Env}
 import std.process.{Command}
 
 // A command line, what it reads, what it should write, and its status. `W` and `D`
-// alone or before a slash are the two paths.
+// alone or before a slash are the two paths, `B` the directory of the commands and
+// `H` the one that this was started in.
 struct Case { line: String, input: String, want: String, status: Int32 }
 
 func cases() -> Vector<Case> {
@@ -21,6 +23,12 @@ func cases() -> Vector<Case> {
         Case("printf %s-%03d\\n x 7", "", "x-007\n", 0),
         Case("true", "", "", 0),
         Case("false", "", "", 1),
+        Case("[ -f W ]", "", "", 0),
+        Case("[ a = b ]", "", "", 1),
+        Case("clear", "", "\u{1b}[H\u{1b}[2J\u{1b}[3J", 0),
+        Case("pwd -P", "", "H\n", 0),
+        Case("which cat no-such-command", "", "B/cat\n", 1),
+        Case("readlink W", "", "", 1),
         Case("sleep 0.01", "", "", 0),
         Case("seq 1 2 5", "", "1\n3\n5\n", 0),
         Case("cat W", "", "pear\napple\nfig\napple\n", 0),
@@ -36,6 +44,7 @@ func cases() -> Vector<Case> {
         Case("grep -n p[el] W", "", "1:pear\n2:apple\n4:apple\n", 0),
         Case("grep plum W", "", "", 1),
         Case("md5sum", "abc", "900150983cd24fb0d6963f7d28e17f72  -\n", 0),
+        Case("sha1sum", "abc", "a9993e364706816aba3e25717850c26c9cd0d89d  -\n", 0),
         Case("sha256sum", "abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\n", 0),
         Case("od -An -tx1", "az", " 61 7a\n", 0),
         Case("date -u -d @0 +%Y-%m-%d", "", "1970-01-01\n", 0),
@@ -45,6 +54,7 @@ func cases() -> Vector<Case> {
         Case("mkdir -p D/one/two", "", "", 0),
         Case("cp W D/one/words", "", "", 0),
         Case("cmp W D/one/words", "", "", 0),
+        Case("cmp W -", "pear\nbpple\n", "W - differ: char 6, line 2\n", 1),
         Case("mv D/one/words D/two", "", "", 0),
         Case("tee D/three", "x\n", "x\n", 0),
         Case("ls D", "", "one\nthree\ntwo\n", 0),
@@ -64,39 +74,49 @@ func cases() -> Vector<Case> {
     ]
 }
 
+// A letter that stands for a path in the cases.
+struct Place { letter: String, path: String }
+
 func main() -> Int {
     let args = try! Env.args()
     if args.len() != 3 {
         print_error("usage: checks WORDS DIR")
         return 2
     }
+    let places: Vector<Place> = [
+        Place("W", args[1]), Place("D", args[2]), Place("B", try! Env.get("PATH")), Place("H", (try! Directory.current()).shown())
+    ]
     let all = cases()
     var failed = 0
-    for i in 0..all.len() { if not holds(all[i], args[1], args[2]) { failed += 1 } }
+    for i in 0..all.len() { if not holds(all[i], &places) { failed += 1 } }
     print("checks: {all.len() - failed} of {all.len()} passed")
     if failed == 0 { 0 } else { 1 }
 }
 
 // Runs one, and says what is wrong with it.
-func holds(one: Case, words: String, directory: String) -> Bool {
+func holds(one: Case, places: &Vector<Place>) -> Bool {
     let parts = try! one.line.split(" ")
     var command = Command(program: parts[0])
-    for i in 1..parts.len() { if not parts[i].is_empty() { try! command.arg(placed(parts[i], words, directory)) } }
+    for i in 1..parts.len() { if not parts[i].is_empty() { try! command.arg(placed(parts[i], &places)) } }
     let got = try command.output(input: try! one.input.to_data()) catch {
         print("FAILED {one.line}: {error}")
         return false
     }
-    var want = ""
-    for line in one.want.lines() { want = "{want}{placed(line, words, directory)}\n" }
-    if one.want.is_empty() { want = "" }
+    var lines = try! one.want.split("\n")
+    for i in 0..lines.len() { lines[i] = placed(lines[i], &places) }
+    let want = lines.join("\n")
     if got.stdout == want && got.exit_code == one.status { return true }
     print("FAILED {one.line}: status {got.exit_code}, not {one.status}\n  wrote <{got.stdout}>\n  and not <{want}>\n  said  <{got.stderr}>")
     false
 }
 
-// `W` or `D` at the beginning of a path, with the path that it stands for.
-func placed(part: String, words: String, directory: String) -> String {
-    if part == "W" || part.starts_with("W/") { return "{words}{part.substring(1, part.len())}" }
-    if part == "D" || part.starts_with("D/") { return "{directory}{part.substring(1, part.len())}" }
+// A letter at the beginning of a word or a line, with the path that it stands for.
+func placed(part: String, places: &Vector<Place>) -> String {
+    for i in 0..places.len() {
+        let letter = places[i].letter
+        if part == letter || part.starts_with("{letter}/") || part.starts_with("{letter} ") {
+            return "{places[i].path}{part.substring(1, part.len())}"
+        }
+    }
     part
 }
