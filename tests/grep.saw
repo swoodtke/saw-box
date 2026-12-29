@@ -53,6 +53,11 @@ func patterns() {
     check(["-E", "-G", "a|b"], "a\na|b\n", "a|b\n")
     check(["-F", "a.*"], "abc\na.*b\n", "a.*b\n")
     check(["-F", "-e", "a", "-e", "b"], "a\nb\nc\n", "a\nb\n")
+    // The text that a group matched, again.
+    check(["\\(.\\)\\1"], "abba\nabab\n", "abba\n")
+    check(["-E", "-o", "(ab?)\\1"], "xababa\naab\n", "abab\naa\n")
+    check(["-i", "\\(a\\)\\1"], "aA\na\n", "aA\n")
+    check(["-e", "\\(a\\)\\1", "-e", "\\(b\\)\\1"], "ab\nbb\naa\n", "bb\naa\n")
     // Each line of an argument is a pattern.
     check(["a\nc"], "a\nb\nc\n", "a\nc\n")
     check(["a\n"], "a\nb\n", "a\nb\n")
@@ -256,7 +261,7 @@ func mistakes() {
     check(["-P", "a"], "", "", complaint: "grep: unknown option -P\n{usage}", status: 2)
     check(["a\\(b"], "", "", complaint: "grep: a\\(b: a group is not closed at byte 1\n", status: 2)
     check(["-E", "-e", "a", "-e", "b["], "", "", complaint: "grep: b[: a bracket expression is not closed at byte 1 of pattern 2\n", status: 2)
-    check(["\\(a\\)\\1"], "", "", complaint: "grep: \\(a\\)\\1: a back-reference is not supported yet at byte 5\n", status: 2)
+    check(["\\(a\\)\\2"], "", "", complaint: "grep: \\(a\\)\\2: no group is closed before this back-reference at byte 5\n", status: 2)
     check(["-A", "x", "a"], "", "", complaint: "grep: x: not a number of lines\n", status: 2)
     check(["-m", "-1", "a"], "", "", complaint: "grep: -1: not a number of lines\n", status: 2)
     check(["--color=red", "a"], "", "", complaint: "grep: --color=red: must be always, auto or never\n", status: 2)

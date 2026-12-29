@@ -46,7 +46,6 @@ Each of these waits for something in Saw's standard library:
 - `find` knows users and groups by their numbers alone, so it has no `-nouser` and
   no `-nogroup`, and it finds nothing in a path longer than the system takes.
 - `find -L` has no `-delete`, which could take files outside the tree.
-- `grep` has no back-references, such as `\(a\)\1`.
 - `ls -l` shows the numbers of a file's owner and group, since nothing gives their
   names. A terminal's width is what `COLUMNS` says, or else 80.
 - `cp -R` copies no pipe and no device, nor does `mv` take one to another file
