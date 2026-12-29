@@ -1,0 +1,85 @@
+//! `uname` and `tty`: what the system and the terminal are.
+
+import std.env.{Env}
+import std.file.{File}
+import std.path.{SystemText}
+import std.terminal.{Terminal}
+import input.{reason}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+
+/// `uname [-amnrsv]`: writes what the system says of itself: with `-s` its name,
+/// which is what it writes without options, with `-n` the machine's name on the
+/// network, with `-r` the release, with `-v` the version of that, and with `-m` the
+/// kind of machine. `-a` is all of them.
+public func run_uname(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    // The options, in the order that what they ask for is written in.
+    let letters = "snrvm"
+    var wanted: Vector<Bool> = [false, false, false, false, false]
+    var is_any = false
+    var reader = OptionReader("amnrsv", names: "all=a kernel-name=s kernel-release=r kernel-version=v machine=m nodename=n")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return uname_usage(&var streams)
+        }
+        guard let option = found else { break }
+        is_any = true
+        for i in 0..wanted.len() { if option.letter == 0x61 || letters.byte_at(i) == option.letter { wanted[i] = true } }
+    }
+    if reader.operands() < args.len() { return uname_usage(&var streams) }
+    if not is_any { wanted[0] = true }
+    let system = try Env.system() catch {
+        streams.complain(reason(error))
+        return 1
+    }
+    let words: Vector<String> = [system.name, system.host, system.release, system.version, system.machine]
+    var parts: Vector<String> = []
+    for i in 0..words.len() { if wanted[i] { try! parts.push(words[i]) } }
+    try streams.out.write("{parts.join(" ")}\n")
+    0
+}
+
+func uname_usage(streams: &var Streams) -> Int {
+    streams.show_usage("uname [-amnrsv]")
+    1
+}
+
+/// `tty [-s]`: writes the path of the terminal that is standard input, or `not a tty`,
+/// and then the status is 1. With `-s` the status alone says it.
+public func run_tty(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var is_silent = false
+    var reader = OptionReader("s", names: "quiet=s silent=s")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return tty_usage(&var streams)
+        }
+        if found.is_none() { break }
+        is_silent = true
+    }
+    if reader.operands() < args.len() { return tty_usage(&var streams) }
+    let opened = Terminal.of(&File.stdin())
+    let found = try move opened catch { return tty_failed(reason(error), &var streams) }
+    guard let terminal = move found else {
+        if not is_silent { try streams.out.write("not a tty\n") }
+        return 1
+    }
+    if is_silent { return 0 }
+    let path = try terminal.path() catch { return tty_failed(reason(error), &var streams) }
+    try streams.out.write("{path.shown()}\n")
+    0
+}
+
+func tty_usage(streams: &var Streams) -> Int {
+    streams.show_usage("tty [-s]")
+    TTY_FAILED
+}
+
+func tty_failed(problem: String, streams: &var Streams) -> Int {
+    streams.complain("standard input: {problem}")
+    TTY_FAILED
+}
+
+/// The status of `tty` when it can't say. 1 is an answer.
+public static TTY_FAILED: Int = 2

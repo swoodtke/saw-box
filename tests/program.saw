@@ -37,6 +37,7 @@ func main() {
     unreadable_input()
     output_file()
     editing()
+    system()
     line_by_line()
     copies()
     interrupted()
@@ -178,6 +179,16 @@ func editing() {
     check("({writer}) | $b/sed s/a/b/ >$b/out; cat $b/out $b/later 2>/dev/null; rm $b/out", "bb\n")
 }
 
+func system() {
+    let all = shell("uname -s; uname -n; uname -r; uname -v; uname -m").stdout
+    check("for o in s n r v m; do $b/uname -$o; done", all)
+    check("$b/uname", shell("uname -s").stdout)
+    check("$b/uname -a; $b/uname -mnrsv", shell("uname -mnrsv; uname -mnrsv").stdout)
+    check("$b/uname -ms", shell("uname -sm").stdout)
+    check("$b/uname x 2>&1", "usage: uname [-amnrsv]\n", status: 1)
+    check("$b/uname -x 2>&1", "uname: unknown option -x\nusage: uname [-amnrsv]\n", status: 1)
+}
+
 func line_by_line() {
     // A line goes out before the next one is waited for: the writer looks for
     // it for five seconds.
@@ -300,6 +311,12 @@ func on_terminal(line: String) -> String {
 
 // Which streams are a terminal.
 func terminals() {
+    check("{on_terminal("tty; $b/tty; $b/tty -s; echo $?")} | tr -d '\\r\\004\\010^D' | (read a; read b; read c; [ \"$a\" = \"$b\" ] && echo \"$a $c\" | sed 's,/dev/[^ ]*,T,')", "T 0\n")
+    check("$b/tty; $b/tty -s", "not a tty\n", status: 1)
+    check("$b/tty 2>&1 <&-", "not a tty\n", status: 1)
+    check("$b/tty x 2>&1", "usage: tty [-s]\n", status: 2)
+    check("$b/tty -x 2>&1", "tty: unknown option -x\nusage: tty [-s]\n", status: 2)
+    check("$b/tty 2>&1 >&-", "tty: standard output: Bad file descriptor\n", status: 2)
     let line = "for i in 0 1 2; do $b/test -t $i; printf %s $?; done; $b/test -t 0 </dev/null; printf %s $?; $b/test -t 1 >/dev/null; printf %s $?; $b/test -t 2 2>/dev/null; echo $?"
     check("{on_terminal(line)} | tr -dc 01", "000111")
     // `ls` writes columns to a terminal, and nothing that it would obey.

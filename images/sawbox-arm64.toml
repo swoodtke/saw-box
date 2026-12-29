@@ -62,6 +62,8 @@ files = [
   { path = "/bin/touch", link = "/bin/sawbox" },
   { path = "/bin/tr", link = "/bin/sawbox" },
   { path = "/bin/true", link = "/bin/sawbox" },
+  { path = "/bin/tty", link = "/bin/sawbox" },
+  { path = "/bin/uname", link = "/bin/sawbox" },
   { path = "/bin/uniq", link = "/bin/sawbox" },
   { path = "/bin/wc", link = "/bin/sawbox" },
   { path = "/bin/which", link = "/bin/sawbox" },

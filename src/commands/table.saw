@@ -32,6 +32,7 @@ import sleep.{run_sleep}
 import sort.{SORT_FAILED, run_sort}
 import streams.{OutputError, Streams}
 import stat.{run_stat}
+import system.{TTY_FAILED, run_tty, run_uname}
 import tail.{run_tail}
 import tee.{run_tee}
 import test.{run_bracket, run_test}
@@ -50,7 +51,7 @@ public func command_names() -> Vector<String> {
     ["[", "basename", "cat", "chmod", "clear", "cmp", "cp", "cut", "date", "dirname", "echo",
      "env", "false", "find", "grep", "head", "ln", "ls", "md5sum", "mkdir", "mv", "od", "printenv", "printf", "pwd", "readlink", "realpath", "rm",
      "rmdir", "sed", "seq", "sha1sum", "sha256sum", "sleep", "sort", "stat", "tail", "tee",
-     "test", "touch", "tr", "true", "uniq", "wc", "which", "xargs", "yes"]
+     "test", "touch", "tr", "true", "tty", "uname", "uniq", "wc", "which", "xargs", "yes"]
 }
 
 /// Whether there is a command called `name`.
@@ -80,7 +81,15 @@ public func run_command(args: &[String], streams: &var Streams) -> Int {
 // The status for output that can't be written. A command whose 1 is an answer
 // has another for it.
 func output_failed(name: String) -> Int {
-    match name { case "sort" -> SORT_FAILED, case "cmp" -> CMP_FAILED, case "grep" -> GREP_FAILED, case "env" -> ENV_FAILED, case "printenv" -> PRINTENV_FAILED, case _ -> 1 }
+    match name {
+        case "sort" -> SORT_FAILED,
+        case "cmp" -> CMP_FAILED,
+        case "grep" -> GREP_FAILED,
+        case "env" -> ENV_FAILED,
+        case "printenv" -> PRINTENV_FAILED,
+        case "tty" -> TTY_FAILED,
+        case _ -> 1
+    }
 }
 
 func start(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
@@ -127,6 +136,8 @@ func start(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputErro
         case "touch" -> run_touch(&args, &var streams),
         case "tr" -> run_tr(&args, &var streams),
         case "true" -> run_true(&args, &var streams),
+        case "tty" -> run_tty(&args, &var streams),
+        case "uname" -> run_uname(&args, &var streams),
         case "uniq" -> run_uniq(&args, &var streams),
         case "wc" -> run_wc(&args, &var streams),
         case "which" -> run_which(&args, &var streams),
