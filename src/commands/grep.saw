@@ -88,8 +88,10 @@ struct Search: NoCopy {
 /// Beside POSIX's options it has `-r` and `-R` for directories, `-w` for whole
 /// words, `-o`, `-A`, `-B`, `-C` and `-m`, `-H` and `-h`, `-L`, `-b`, `-a` and `-I`,
 /// `-z` and `-Z`, and `--include`, `--exclude`, `--exclude-dir` and `--color`.
+///
+/// `egrep` begins with `-E` and `fgrep` with `-F`. An option may still choose another.
 public func run_grep(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
-    var syntax = Syntax.Basic
+    var syntax = match streams.name { case "egrep" -> Syntax.Extended, case "fgrep" -> Syntax.Literal, case _ -> Syntax.Basic }
     var whole = Whole.Anything
     var ignores_case = false
     var shows_name: Bool? = None
@@ -203,7 +205,7 @@ public func run_grep(args: &[SystemText], streams: &var Streams) -> Result<Int, 
 }
 
 func grep_usage(streams: &var Streams) -> Int {
-    streams.show_usage("grep [-EFGHILRZabchilnoqrsvwxz] [-A N] [-B N] [-C N] [-m N] [-e PATTERN]... [-f FILE]... [PATTERN] [FILE...]")
+    streams.show_usage("{streams.name} [-EFGHILRZabchilnoqrsvwxz] [-A N] [-B N] [-C N] [-m N] [-e PATTERN]... [-f FILE]... [PATTERN] [FILE...]")
     GREP_FAILED
 }
 

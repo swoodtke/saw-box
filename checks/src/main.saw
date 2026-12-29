@@ -47,6 +47,8 @@ func cases() -> Vector<Case> {
         Case("tr a-z A-Z", "abc\n", "ABC\n", 0),
         Case("grep -n p[el] W", "", "1:pear\n2:apple\n4:apple\n", 0),
         Case("grep plum W", "", "", 1),
+        Case("egrep ^(pear|fig)$ W", "", "pear\nfig\n", 0),
+        Case("fgrep p[el] W", "", "", 1),
         Case("env -i A=1 B=2", "", "A=1\nB=2\n", 0),
         Case("env A=1 printenv A", "", "1\n", 0),
         Case("kill -l 9 TERM", "", "KILL\n15\n", 0),

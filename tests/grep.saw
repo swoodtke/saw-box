@@ -15,12 +15,12 @@ func shell(line: String) {
     assert((try! command.output()).success(), "{line} failed")
 }
 
-// Runs `grep` with `args`, and holds what it writes, on both streams, and its
+// Runs `grep`, or the `name` of it that is given, with `args`, and holds what it writes, on both streams, and its
 // status to what is wanted.
-func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0) {
-    var streams = Streams.memory("grep", input: try! input.to_data())
+func check(args: Vector<String>, input: String, want: String, complaint: String = "", status: Int = 0, name: String = "grep") {
+    var streams = Streams.memory(name, input: try! input.to_data())
     let got = run_command(&args[..], &var streams)
-    let line = "grep {args.join(" ")}"
+    let line = "{name} {args.join(" ")}"
     assert(streams.out.text() == want, "{line}: wrote <{streams.out.text()}>, not <{want}>")
     assert(streams.err.text() == complaint, "{line}: complained <{streams.err.text()}>, not <{complaint}>")
     assert(got == status, "{line}: status {got}, not {status}")
@@ -31,6 +31,7 @@ func main() {
     try! Directory.set_current(Path(".build/test-grep"))
     shell("printf 'one\\ntwo\\nthree\\n' >f; printf 'two\\ntoo\\n' >g; : >empty; mkdir d; ln -s f link")
     patterns()
+    other_names()
     lines()
     reports()
     fronts()
@@ -41,6 +42,32 @@ func main() {
     binary()
     large()
     mistakes()
+}
+
+// `egrep` and `fgrep`, which begin with another kind of pattern.
+func other_names() {
+    let input = "a+b\naab\n"
+    check(["a+b"], input, "a+b\n")
+    check(["a+b"], input, "aab\n", name: "egrep")
+    check(["a.b"], input, "", status: 1, name: "fgrep")
+    check(["a+b"], input, "a+b\n", name: "fgrep")
+    check(["-F", "a+b"], input, "a+b\n", name: "egrep")
+    check(["-E", "a+b"], input, "aab\n", name: "fgrep")
+    check(["-G", "a+b"], input, "a+b\n", name: "egrep")
+    check(["-G", "a.b"], input, input, name: "fgrep")
+    check(["-n", "b", "g", "f"], "", "", status: 1, name: "egrep")
+    check(["a", "none"], "", "", complaint: "fgrep: none: No such file or directory\n", status: 2, name: "fgrep")
+    let names: Vector<String> = ["egrep", "fgrep"]
+    for name in names {
+        var streams = Streams(name: name, out: Output.limited(1), err: Output.memory(), given: None)
+        let args: Vector<String> = ["o", "f"]
+        let status = run_command(&args[..], &var streams)
+        assert(status == 2, "{name} on a full disk: status {status}")
+        var plain = Streams.memory(name, input: Data())
+        let none: Vector<String> = []
+        assert(run_command(&none[..], &var plain) == 2, "{name} with no pattern")
+        assert(plain.err.text().starts_with("usage: {name} ["), "{name}: {plain.err.text()}")
+    }
 }
 
 func patterns() {
