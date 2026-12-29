@@ -171,6 +171,21 @@ and, on sawos, SO-366. The rest of this section does not.
 **Left out at first:** vi keys (`set -o vi` is an error), `!!`, which would break
 `echo "done!"`, and completion that knows a program's options.
 
+**Later, perhaps: a request in plain words** (the owner's idea, Dec 28; not
+decided, and no unit holds it). At the prompt, `!list all hidden files` would go
+to a helper program, and the command it answers with would come back for approval.
+So that nothing stands in its way:
+
+- **`!` at the start of a line at the prompt stays free.** No history shortcut
+  takes it. `! command`, with a space, is POSIX's "not" and stays so.
+- **The editor would catch the line, before the reader sees it,** because plain
+  words do not keep to the shell's quoting. A script never gets there.
+- **The answer would be put on the prompt as a line to edit.** Enter runs it, and
+  nothing else does.
+- **A variable would name the helper program,** as `EDITOR` does. Without it, `!`
+  does nothing new. The shell holds no key and knows no provider. It hands over
+  the request, the directory and the system's name, and no history or output.
+
 ## 7. What it needs of others
 
 **Planned already, in `SL:posix-std`:** the standard streams (unit 1),
