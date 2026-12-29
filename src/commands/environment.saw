@@ -1,0 +1,161 @@
+//! `env` and `printenv`.
+
+import std.env.{Env}
+import std.path.{SystemText}
+import std.process.{ExitStatus}
+import std.signal.{Signal, SignalWatch, SystemSignal}
+import std.systemerror.{SystemErrorKind}
+import input.{reason}
+import launching.{launch}
+import names.{as_name, joined}
+import options.{OptionReader}
+import streams.{OutputError, Streams}
+import which.{is_program}
+
+/// The status of `env` when it fails before it starts anything.
+public static ENV_FAILED: Int = 125
+/// The status of `printenv` when it fails, since its 1 is for a name that isn't set.
+public static PRINTENV_FAILED: Int = 2
+static NOT_RUN: Int = 126
+static NOT_FOUND: Int = 127
+
+/// `env [-i] [-0] [-u NAME]... [NAME=VALUE]... [COMMAND [ARGUMENT...]]`: runs a
+/// command with a changed environment, or writes that environment.
+///
+/// It stays until the command ends, whose status is its own, and 128 and a
+/// signal's number for one that a signal ended. Ctrl-C is the command's to take: `env`
+/// ends by it when the command did, and a shell then ends its script too.
+public func run_env(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var is_empty = false
+    var ending: UInt8 = 0x0A
+    var dropped: Vector<SystemText> = []
+    var reader = OptionReader("0iu:", names: "ignore-environment=i null=0 unset=u")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            return env_usage(&var streams)
+        }
+        guard let option = found else { break }
+        match option.letter as UInt8 {
+            case 0x30 -> { ending = 0 },
+            case 0x69 -> { is_empty = true },
+            case _ -> { try! dropped.push(option.raw) }
+        }
+    }
+    var at = reader.operands()
+    // An old way to write `-i`.
+    if at < args.len() && args[at].is("-") {
+        is_empty = true
+        at += 1
+    }
+    // The command is looked for where the caller has its programs, but for a `PATH`
+    // among the arguments.
+    let old_path = try? Env.get("PATH")
+    if is_empty {
+        let all = try Env.variables() catch { return env_failed("the environment", reason(error), &var streams) }
+        for variable in all.iter() { try! dropped.push(variable.name) }
+    }
+    for name in dropped.iter() {
+        try Env.unset(name) catch { return env_failed(name.shown(), reason(error), &var streams) }
+    }
+    while at < args.len() && let equals = args[at].index_of("=") {
+        let word = args[at]
+        try Env.set(word.substring(0, equals), word.substring(equals + 1, word.len())) catch {
+            return env_failed(word.shown(), reason(error), &var streams)
+        }
+        at += 1
+    }
+    if at == args.len() { return write_all(ending, ENV_FAILED, &var streams) }
+    if ending == 0 {
+        streams.complain("-0 is for writing the environment, and not for a command")
+        return ENV_FAILED
+    }
+    var command: Vector<SystemText> = []
+    for i in at..args.len() { try! command.push(args[i]) }
+    if not Env.contains("PATH") && let path = old_path && let place = on_path(command[0], path) { command[0] = place }
+    let interrupt = held(Signal.Interrupt)
+    let quit = held(Signal.Quit)
+    let child = try launch(&command, true) catch {
+        streams.complain("{args[at].shown()}: {reason(error)}")
+        return if error.kind() == SystemErrorKind.NotFound { NOT_FOUND } else { NOT_RUN }
+    }
+    let status = try child.wait() catch { return env_failed(args[at].shown(), reason(error), &var streams) }
+    let _ = move interrupt
+    let _ = move quit
+    if let by = SystemSignal.named("INT") && status == ExitStatus.Signaled(number: by.number() as Int32) { let _ = Signal.Interrupt.send_to_self() }
+    status.shell_code() as Int
+}
+
+// Keeps a signal from ending this program for as long as the answer is kept, unless
+// it is ignored already.
+func held(which: Signal) -> SignalWatch? { if which.is_ignored() { None } else { try? SignalWatch.watch(which) } }
+
+func env_usage(streams: &var Streams) -> Int {
+    streams.show_usage("env [-i] [-0] [-u NAME]... [NAME=VALUE]... [COMMAND [ARGUMENT...]]")
+    ENV_FAILED
+}
+
+func env_failed(what: String, problem: String, streams: &var Streams) -> Int {
+    streams.complain("{what}: {problem}")
+    ENV_FAILED
+}
+
+// The program that `name` starts by a `path`, or `None` when that says nothing new.
+func on_path(name: SystemText, path: String) -> SystemText? {
+    if name.index_of("/").is_some() { return None }
+    let places = try! path.split(":")
+    for place in places.iter() {
+        let candidate = joined(as_name(if place.is_empty() { "./" } else { "{place}/" }), name)
+        if is_program(candidate) { return candidate }
+    }
+    None
+}
+
+// Writes each variable with its value. The status is `failed` when there is no list.
+func write_all(ending: UInt8, failed: Int, streams: &var Streams) -> Result<Int, OutputError> {
+    let all = try Env.variables() catch {
+        streams.complain("the environment: {reason(error)}")
+        return failed
+    }
+    for variable in all.iter() {
+        try streams.out.write(variable.name)
+        try streams.out.write("=")
+        try streams.out.write(variable.value)
+        try streams.out.write_byte(ending)
+    }
+    0
+}
+
+/// `printenv [-0] [NAME...]`: writes the value of each variable, or all of them with
+/// their names. The status is 1 when one isn't set.
+public func run_printenv(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
+    var ending: UInt8 = 0x0A
+    var reader = OptionReader("0", names: "null=0")
+    while {
+        let found = try reader.next(&args) catch {
+            streams.complain("{error}")
+            streams.show_usage("printenv [-0] [NAME...]")
+            return PRINTENV_FAILED
+        }
+        if found.is_none() { break }
+        ending = 0
+    }
+    if reader.operands() == args.len() { return write_all(ending, PRINTENV_FAILED, &var streams) }
+    let all = try Env.variables() catch {
+        streams.complain("the environment: {reason(error)}")
+        return PRINTENV_FAILED
+    }
+    var status = 0
+    for i in reader.operands()..args.len() {
+        var is_set = false
+        for variable in all.iter() {
+            if variable.name != args[i] { continue }
+            try streams.out.write(variable.value)
+            try streams.out.write_byte(ending)
+            is_set = true
+            break
+        }
+        if not is_set { status = 1 }
+    }
+    status
+}

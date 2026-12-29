@@ -1,0 +1,126 @@
+//! `env` and `printenv`, as programs, since they are about the environment that a
+//! program is started with. It runs what `blade build` made last.
+
+import sawbox.commands.table.{run_command}
+import sawbox.streams.{Output, Streams}
+import std.process.{Command, ExitStatus}
+
+func check(line: String, want: String, status: Int = 0) {
+    var command = Command(program: "/bin/sh")
+    try! command.arg("-c")
+    try! command.arg("b=.build/test-environment/bin; exec </dev/null 2>&1; {line}")
+    let got = try command.output() catch { panic("{line}: {error}") }
+    assert(got.stdout == want, "{line}: wrote <{got.stdout}>, not <{want}>")
+    assert(got.exit_code as Int == status, "{line}: status {got.exit_code}, not {status}")
+}
+
+func main() {
+    check("rm -rf .build/test-environment && mkdir -p .build/test-environment && tools/links.sh $b >/dev/null", "")
+    writing()
+    running()
+    finding()
+    asking()
+    ignored_signals()
+    keys()
+    full_disk()
+    check("rm -r .build/test-environment", "")
+}
+
+func writing() {
+    check("$b/env -i A=1 B= C=x=y", "A=1\nB=\nC=x=y\n")
+    check("env -i A=1 B=2 $b/env", "A=1\nB=2\n")
+    check("env -i A=1 $b/env A=2 B=3", "A=2\nB=3\n")
+    check("env -i A=1 B=2 $b/env -u A -u none", "B=2\n")
+    check("env -i A=1 $b/env -u A A=2", "A=2\n")
+    check("env -i A=1 $b/env --unset=A --ignore-environment", "")
+    check("env -i A=1 $b/env - B=2", "B=2\n")
+    check("$b/env -i A=1 B=2 -0 2>/dev/null", "", status: 127)
+    check("$b/env -i -0 A=1 B=2 | od -An -c | tr -d ' \\n'", "A=1\\0B=2\\0")
+    // A value need not be text.
+    check("env -i A=$(printf 'a\\377') $b/env B=$(printf '\\376') | od -An -tx1 | tr -d ' \\n'", "413d61ff0a423dfe0a")
+    check("$b/env >&-", "env: standard output: Bad file descriptor\n", status: 125)
+}
+
+func running() {
+    check("A=1 $b/env -u A B=2 sh -c 'echo $A,$B,$1' x -u", ",2,-u\n")
+    check("$b/env -i A=1 $b/env", "A=1\n")
+    check("$b/env -- sh -c 'exit 7'", "", status: 7)
+    check("$b/env sh -c 'kill -9 $$'", "", status: 137)
+    check("echo in | $b/env cat", "in\n")
+    // A script that doesn't say what runs it.
+    check("d=.build/test-environment; echo 'echo got $1' >$d/script; chmod +x $d/script; $b/env $d/script x", "got x\n")
+    check("PATH=$PWD/.build/test-environment:$PATH $b/env script y", "got y\n")
+}
+
+func finding() {
+    // By the `PATH` it is given, and else by the one it was started with.
+    let two = "d=.build/test-environment; mkdir -p $d/1 $d/2; for i in 1 2; do printf '#!/bin/sh\\necho %s $PATH.\\n' $i >$d/$i/prog; chmod +x $d/$i/prog; done;"
+    check("{two} PATH=$d/1 $b/env prog | cut -c1", "1\n")
+    check("{two} PATH=$d/1 $b/env PATH=$d/2 prog", "2 .build/test-environment/2.\n")
+    check("{two} PATH=$d/1:$d/2 $b/env -i prog | cut -c1", "1\n")
+    check("{two} PATH=none:$d/2:$d/1 $b/env -u PATH prog | cut -c1", "2\n")
+    check("{two} cd $d/2; PATH=:/bin $OLDPWD/$b/env -i prog | cut -c1", "2\n")
+    check("PATH=/bin $b/env PATH= ls", "env: ls: No such file or directory\n", status: 127)
+    check("$b/env -i nosuch", "env: nosuch: No such file or directory\n", status: 127)
+    check("$b/env /", "env: /: Permission denied\n", status: 126)
+    // A path is itself.
+    check("$b/env -i ./nosuch", "env: ./nosuch: No such file or directory\n", status: 127)
+    let usage = "usage: env [-i] [-0] [-u NAME]... [NAME=VALUE]... [COMMAND [ARGUMENT...]]\n"
+    check("$b/env -x", "env: unknown option -x\n{usage}", status: 125)
+    check("$b/env -u", "env: option -u needs a value\n{usage}", status: 125)
+    check("$b/env -u a=b true", "env: a=b: Invalid argument\n", status: 125)
+    check("$b/env =a true", "env: =a: Invalid argument\n", status: 125)
+    check("$b/env -0 true", "env: -0 is for writing the environment, and not for a command\n", status: 125)
+}
+
+func asking() {
+    check("env -i A=1 B= $b/printenv", "A=1\nB=\n")
+    check("env -i A=1 B= $b/printenv B A", "\n1\n")
+    check("env -i A=1 $b/printenv A", "1\n")
+    check("env -i A=1 AB=2 $b/printenv C AB", "2\n", status: 1)
+    check("env -i A=1 B=2 $b/printenv --null B A | tr '\\0' .", "2.1.")
+    check("$b/printenv -x", "printenv: unknown option -x\nusage: printenv [-0] [NAME...]\n", status: 2)
+}
+
+// What the caller ignores, the command ignores.
+func ignored_signals() {
+    let kill = "'kill -$0 $$; echo $0'"
+    let each = "for s in HUP INT QUIT TERM USR1 USR2; do trap '' $s"
+    let all = "HUP\nINT\nQUIT\nTERM\nUSR1\nUSR2\n"
+    check("{each}; $b/env sh -c {kill} $s; done", all)
+    check("{each}; echo $s | $b/xargs sh -c {kill}; done", all)
+    check("{each}; $b/find .build/test-environment -prune -exec sh -c {kill} $s \\;; done", all)
+    check("$b/env sh -c {kill} HUP", "", status: 129)
+    check("echo HUP | $b/xargs sh -c {kill} 2>/dev/null", "", status: 125)
+}
+
+// Ctrl-C and its like go to `env` and the command, and are the command's to take.
+func keys() {
+    let names: Vector<String> = ["INT", "QUIT"]
+    for name in names.iter() {
+        let command = "trap got=1 {name}; : >$0; for i in $(seq 200); do [ \"$got\" ] && break; sleep 0.05; done; echo caught $got; exit 7"
+        check("exec 2>/dev/null; set -m; $b/env sh -c '{command}' $b/ready & for i in $(seq 1000); do [ -e $b/ready ] && break; sleep 0.01; done; kill -{name} -$!; wait $!; s=$?; rm $b/ready; exit $s",
+              "caught 1\n", status: 7)
+    }
+    // A shell ends its script when a command ends by Ctrl-C, and has to see that it did.
+    assert(end_of("INT") == ExitStatus.Signaled(number: 2), "INT")
+    assert(end_of("TERM") == ExitStatus.Exited(code: 143), "TERM")
+}
+
+func end_of(name: String) -> ExitStatus {
+    var command = Command(program: ".build/test-environment/bin/env")
+    let words: Vector<String> = ["sh", "-c", "kill -$0 $$", name]
+    try! command.args(move words)
+    let child = try! command.spawn()
+    try! child.wait()
+}
+
+func full_disk() {
+    let failures: Vector<(String, Int)> = [("env", 125), ("printenv", 2)]
+    for (name, wanted) in failures.iter() {
+        var streams = Streams(name: name, out: Output.limited(1), err: Output.memory(), given: None)
+        let none: Vector<String> = []
+        let status = run_command(&none[..], &var streams)
+        assert(status == wanted, "{name} on a full disk: status {status}")
+    }
+}

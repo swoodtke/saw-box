@@ -74,8 +74,8 @@ func write_line(path: SystemText, streams: &var Streams) -> Result<Void, OutputE
     streams.out.write("\n")
 }
 
-// Whether a path leads to a file that may be run.
-func is_program(path: SystemText) -> Bool {
+/// Whether a path leads to a file that may be run.
+public func is_program(path: SystemText) -> Bool {
     guard let data = try? File.metadata(Path(path), follow_links: true) else { return false }
     data.kind == FileKind.File && ((try? File.permits(Path(path), FileAccess.Execute)) ?? false)
 }

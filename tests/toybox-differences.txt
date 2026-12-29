@@ -3,6 +3,7 @@
 # A `?` before the name says that it may pass too, depending on the system.
 ?test -u	A sandbox on a Mac may take the bit from a file without a word.
 ?test -g	A sandbox on a Mac may take the bit from a file without a word.
+env why is this allowed	It sets a variable with no name, which `std` refuses, and so do macOS's `env` and POSIX's `setenv`.
 find -type f -user -exec	It names a user, and `std` can't tell the number of one.
 find -printf	`-printf` is refused.
 find -printf .N	`-printf` is refused.

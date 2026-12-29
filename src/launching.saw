@@ -1,8 +1,9 @@
-//! Starting other programs, for `xargs` and `find`.
+//! Starting other programs, for `env`, `find` and `xargs`.
 
 import std.env.{Env}
 import std.path.{SystemText}
 import std.process.{Child, Command}
+import std.signal.{Signal, SystemSignal}
 import std.systemerror.{SystemError, SystemErrorKind}
 import names.{as_name, joined}
 
@@ -41,5 +42,15 @@ func spawn(program: SystemText, script: SystemText?, command: &Vector<SystemText
     if let path = script { try! process.arg(path) }
     for i in 1..command.len() { try! process.arg(command[i]) }
     if not lends_input { process.discard_stdin() }
+    try pass_ignored(&var process)
     process.spawn()
+}
+
+// Has a command ignore what its caller ignores, as under `nohup`. It would start
+// with nothing ignored.
+func pass_ignored(process: &var Command) -> Result<Void, SystemError> {
+    let kinds: Vector<(Signal, String)> = [(Signal.Hangup, "HUP"), (Signal.Interrupt, "INT"), (Signal.Quit, "QUIT"), (Signal.Terminate, "TERM"),
+                                           (Signal.User1, "USR1"), (Signal.User2, "USR2")]
+    for (kind, name) in kinds.iter() { if kind.is_ignored() && let which = SystemSignal.named(name) { try process.ignore_signal(which) } }
+    return
 }
