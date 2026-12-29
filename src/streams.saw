@@ -9,6 +9,7 @@ import std.directory.{Directory}
 import std.file.{File, FileKind, FileMetadata}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
+import std.terminal.{Terminal}
 import input.{Input, reason, title}
 import showing.{tame}
 
@@ -78,6 +79,16 @@ extension Output {
 
     /// Whether it goes to a terminal.
     public func is_terminal(&self) -> Bool { if let file = self.file { file.is_terminal() } else { false } }
+
+    /// How wide the terminal it goes to is, or `None` for what is no terminal or
+    /// doesn't know.
+    public func columns(&self) -> Int? {
+        if let file = self.file {
+            let opened = try Terminal.of(&file) catch { return None }
+            if let terminal = opened && let size = try? terminal.size() && size.columns > 0 { return size.columns }
+        }
+        None
+    }
 
     /// Adds `text`.
     public func write(&var self, text: String) -> Result<Void, OutputError> {

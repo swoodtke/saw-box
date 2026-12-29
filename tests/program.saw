@@ -322,6 +322,14 @@ func terminals() {
     // `ls` writes columns to a terminal, and nothing that it would obey.
     check("mkdir $b/look; touch $b/look/a \"$b/look/$(printf 'b\\033c')\"; {on_terminal("$b/ls $b/look")} | tr -d '\\r\\004\\010^D'; $b/ls $b/look | $b/od -An -c; rm -r $b/look",
           "a  b?c\n   a  \\n   b 033   c  \\n\n")
+    // As many columns as the terminal has place for, or `COLUMNS` says.
+    let wide = "mkdir $b/look; (cd $b/look; touch aaaaaaaa bbbbbbbb cccccccc);"
+    let tidy = "| tr -d '\\r\\004\\010^D'"
+    check("{wide} {on_terminal("stty cols 30; $b/ls $b/look")} {tidy}", "aaaaaaaa  bbbbbbbb  cccccccc\n")
+    check("{on_terminal("stty cols 20; $b/ls $b/look")} {tidy}", "aaaaaaaa  cccccccc\nbbbbbbbb\n")
+    check("{on_terminal("stty cols 9; COLUMNS=30 $b/ls $b/look")} {tidy}", "aaaaaaaa  bbbbbbbb  cccccccc\n")
+    check("{on_terminal("stty cols 9; COLUMNS=x $b/ls $b/look")} {tidy}", "aaaaaaaa\nbbbbbbbb\ncccccccc\n")
+    check("{on_terminal("stty cols 0; $b/ls $b/look")} {tidy}; rm -r $b/look", "aaaaaaaa  bbbbbbbb  cccccccc\n")
     check("for i in 0 1 2; do $b/test -t $i 2>/dev/null </dev/null | cat; $b/test -t $i 2>/dev/null >/dev/null </dev/null; printf %s $?; done", "111")
 }
 

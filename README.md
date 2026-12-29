@@ -51,7 +51,6 @@ Each of these waits for something in Saw's standard library:
 - `find` finds nothing in a path longer than the system takes.
 - `find -L` has no `-delete`, which could take files outside the tree.
 - `sed` has no `\U`, `\L`, `\u`, `\l` and `\E` in a replacement.
-- `ls` takes a terminal's width from `COLUMNS`, or else as 80.
 - `cp -R` copies no pipe and no device, nor does `mv` take one to another file
   system, since `std` can't make one.
 - `cp -a` and `cp -p` leave out extended attributes and access lists, such as a

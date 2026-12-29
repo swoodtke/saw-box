@@ -17,7 +17,7 @@ import names.{as_name}
 import options.{OptionReader}
 import showing.{Quoting, quoted, width_of_text}
 import sizes.{short_size}
-import streams.{OutputError, Streams}
+import streams.{Output, OutputError, Streams}
 import zones.{Zone}
 
 // What `OptionReader` answers for `--full-time`, which has no letter.
@@ -120,7 +120,7 @@ public func run_ls(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
                           is_reversed: false, directories_first: false, shows_hidden: false, shows_dots: false, is_flat: false, is_deep: false,
                           follows_named: false, follows_all: false, marks_kinds: false, marks_directories: false, shows_inode: false,
                           shows_blocks: false, block: 512, short_sizes: false, shows_numbers: false, hides_owner: false, hides_group: false, full_time: false,
-                          quoting: if to_terminal { Quoting.Marked } else { Quoting.Plain }, width: line_width())
+                          quoting: if to_terminal { Quoting.Marked } else { Quoting.Plain }, width: line_width(&streams.out))
     var reader = OptionReader("1ACFHLNRSUXabcdfghiklmnopqrstuw:x", names: "all=a almost-all=A escape=b classify=F dereference=L dereference-command-line=H directory=d full-time=\u{1} group-directories-first=\u{2} hide-control-chars=q human-readable=h inode=i literal=N no-group=o numeric-uid-gid=n recursive=R reverse=r size=s width=w")
     while {
         let found = try reader.next(&args) catch {
@@ -146,10 +146,10 @@ func ls_usage(streams: &var Streams) -> Int {
     1
 }
 
-func line_width() -> Int {
-    guard let text = try? Env.get("COLUMNS") else { return USUAL_WIDTH }
-    let width = read_count(text) ?? 0
-    if width == 0 { USUAL_WIDTH } else { width }
+// What `COLUMNS` says goes before what the terminal does.
+func line_width(output: &Output) -> Int {
+    if let text = try? Env.get("COLUMNS") && let width = read_count(text) && width > 0 { return width }
+    output.columns() ?? USUAL_WIDTH
 }
 
 extension Request {
