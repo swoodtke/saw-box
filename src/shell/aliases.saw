@@ -1,0 +1,27 @@
+//! The aliases of a shell. Its readers share them.
+
+import std.data.{Data}
+import std.mutex.{Mutex}
+import std.path.{SystemText}
+
+/// Names that stand for text at the place of a command. A copy is the same list.
+@synthesize
+public struct Aliases: Copy { private values: Arc<Mutex<Map<SystemText, Data>>> }
+
+extension Aliases {
+    /// No aliases yet.
+    public init() -> Aliases {
+        let values: Map<SystemText, Data> = {:}
+        Aliases(values: try! Arc(value: Mutex(value: move values)))
+    }
+
+    /// What `name` stands for, if anything.
+    public func value(&self, name: &SystemText) -> Data? {
+        borrow var values = self.values.value().lock() { values.get(name) }
+    }
+
+    /// Lets `name` stand for `value`.
+    public func set(&self, name: SystemText, value: Data) {
+        borrow var values = self.values.value().lock() { values[name] = value }
+    }
+}

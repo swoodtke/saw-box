@@ -1,0 +1,629 @@
+//! The shell's reader, and its printer, whose text has to be read as the same tree.
+//!
+//! A tree is shown in a notation of its own. Quoted text is in `'…'`, a quoted
+//! expansion in `"…"`, a parameter is `[x]`, a command substitution `[[…]]`,
+//! arithmetic `[=…]` and an unknown expansion `[?…]`. A command is its assignments,
+//! its words and its redirections. Each one of a script ends with `;` or `&`.
+
+import sawbox.shell.aliases.{Aliases}
+import sawbox.shell.printer.{printed}
+import sawbox.shell.reader.{DEEPEST, Reader}
+import sawbox.shell.source.{LineSource}
+import sawbox.shell.tree.{Change, Command, Piece, Script, Word}
+import std.data.{Data}
+import std.mutex.{Mutex}
+import std.path.{SystemText}
+import std.systemerror.{SystemError}
+
+func bytes(text: String) -> Data { try! text.to_data() }
+
+// Bytes as text, with `^` for a newline and `~` for the byte 255.
+func text_of(bytes: Data) -> String {
+    var shown = Data()
+    for byte in bytes.iter() { try! shown.push(if byte == 0x0A { 0x5E } else if byte == 0xFF { 0x7E } else { byte as UInt8 }) }
+    try! shown.to_string()
+}
+
+func quoted(text: String, is_quoted: Bool) -> String { if is_quoted { "\"{text}\"" } else { text } }
+
+func show_word(word: &Word) -> String {
+    var shown = ""
+    for i in 0..word.pieces.len() { shown = "{shown}{show_piece(&word.pieces[i])}" }
+    shown
+}
+
+func show_piece(piece: &Piece) -> String {
+    match piece {
+        case Text(bytes, is_quoted) -> if is_quoted { "'{text_of(bytes)}'" } else { text_of(bytes) },
+        case Parameter(name, change, is_quoted) -> quoted("[{show_change(name.shown(), &change)}]", is_quoted),
+        case Output(script, is_quoted) -> quoted("[[{show_script(&script)}]]", is_quoted),
+        case Arithmetic(expression, is_quoted) -> quoted("[={show_word(&expression)}]", is_quoted),
+        case Unknown(bytes, is_quoted) -> quoted("[?{text_of(bytes)}]", is_quoted)
+    }
+}
+
+func show_change(name: String, change: &Change) -> String {
+    match change {
+        case Plain -> name,
+        case Length -> "#{name}",
+        case Otherwise(kind, has_colon, word) -> {
+            let mark = match kind { case Use -> "-", case Assign -> "=", case Fail -> "?", case Instead -> "+" }
+            "{name}{if has_colon { ":" } else { "" }}{mark}{show_word(&word)}"
+        },
+        case Cut(is_end, is_longest, pattern) -> {
+            let mark = if is_end { "%" } else { "#" }
+            "{name}{mark}{if is_longest { mark } else { "" }}{show_word(&pattern)}"
+        }
+    }
+}
+
+func show_script(script: &Script) -> String {
+    var shown = ""
+    for i in 0..script.items.len() {
+        if i > 0 { shown = "{shown} " }
+        for j in 0..script.items[i].parts.len() {
+            let mark = match script.items[i].parts[j].condition {
+                case Always -> "",
+                case AfterSuccess -> " && ",
+                case AfterFailure -> " || "
+            }
+            shown = "{shown}{mark}{if script.items[i].parts[j].pipeline.is_negated { "! " } else { "" }}"
+            for k in 0..script.items[i].parts[j].pipeline.commands.len() {
+                if k > 0 { shown = "{shown} | " }
+                shown = "{shown}{show_command(&script.items[i].parts[j].pipeline.commands[k])}"
+            }
+        }
+        shown = "{shown}{if script.items[i].is_background { "&" } else { ";" }}"
+    }
+    shown
+}
+
+func show_command(command: &Command) -> String {
+    var parts: Vector<String> = []
+    match command.body {
+        case Simple(assignments, words) -> {
+            for i in 0..assignments.len() { try! parts.push("{assignments[i].name.shown()}:={show_word(&assignments[i].value)}") }
+            for i in 0..words.len() { try! parts.push(show_word(&words[i])) }
+        },
+        case Group(script) -> { try! parts.push("\{{show_script(&script)}\}") },
+        case Subshell(script) -> { try! parts.push("({show_script(&script)})") },
+        case If(arms, otherwise) -> {
+            for i in 0..arms.len() { try! parts.push("if {show_script(&arms[i].condition)} then {show_script(&arms[i].script)}") }
+            if let script = otherwise { try! parts.push("else {show_script(&script)}") }
+        },
+        case Loop(is_until, condition, script) -> {
+            try! parts.push("{if is_until { "until" } else { "while" }} {show_script(&condition)} do {show_script(&script)}")
+        },
+        case For(name, words, script) -> {
+            var list = "all"
+            if let words = words {
+                list = "of"
+                for i in 0..words.len() { list = "{list} {show_word(&words[i])}" }
+            }
+            try! parts.push("for {name.shown()} {list} do {show_script(&script)}")
+        },
+        case Case(subject, choices) -> {
+            try! parts.push("case {show_word(&subject)}")
+            for i in 0..choices.len() {
+                var patterns: Vector<String> = []
+                for j in 0..choices[i].patterns.len() { try! patterns.push(show_word(&choices[i].patterns[j])) }
+                let end = if choices[i].falls_through { "+" } else { "" }
+                try! parts.push("({patterns.join("|")}: {show_script(&choices[i].script)}){end}")
+            }
+        },
+        case Function(name, body) -> { try! parts.push("{name.shown()}() = {show_command(&body.value())}") }
+    }
+    for i in 0..command.redirections.len() {
+        let number = if let number = command.redirections[i].number { "{number}" } else { "" }
+        let target = match command.redirections[i].target {
+            case Read(path) -> "<{show_word(&path)}",
+            case Write(path, is_forced) -> "{if is_forced { ">|" } else { ">" }}{show_word(&path)}",
+            case Append(path) -> ">>{show_word(&path)}",
+            case ReadWrite(path) -> "<>{show_word(&path)}",
+            case Same(source, is_output) -> "{if is_output { ">&" } else { "<&" }}{show_word(&source)}",
+            case Document(body) -> "<<{show_word(&body)}"
+        }
+        try! parts.push("{number}{target}")
+    }
+    parts.join(" ")
+}
+
+// Everything in `text`, line by line as a shell reads it, or the error.
+func read(text: Data, aliases: Aliases? = None) -> String {
+    var reader = Reader(text: text, aliases: aliases)
+    var lines: Vector<String> = []
+    while {
+        let next = try reader.next() catch {
+            try! lines.push("{error}")
+            break
+        }
+        guard let script = move next else { break }
+        if script.items.is_empty() { continue }
+        let shown = show_script(&script)
+        // Its own text is read as the same.
+        var again = Reader(text: printed(&script))
+        match again.read_all() {
+            case Ok(copy) -> {
+                let second = show_script(&copy)
+                assert(second == shown, "<{shown}>\nis printed as\n{text_of(printed(&script))}\nwhich is\n<{second}>")
+            },
+            case Err(e) -> panic("printed as what can't be read: {}\n{}", e, text_of(printed(&script)))
+        }
+        try! lines.push(shown)
+    }
+    lines.join("\n")
+}
+
+func check(text: String, want: String) {
+    let got = read(bytes(text))
+    assert(got == want, "of <{text}>\ngot  <{got}>\nwant <{want}>")
+}
+
+func words_and_quotes() {
+    check("", "")
+    check("\n\n  \n# a comment\n", "")
+    check("echo hi", "echo hi;")
+    check("echo  a\tb   c \n", "echo a b c;")
+    check("a\nb\n\nc\n", "a;\nb;\nc;")
+    check("echo a#b #c\nd", "echo a#b;\nd;")
+    check("echo \\#a", "echo '#'a;")
+    check("# it's \\\necho a", "echo a;")
+    check("echo 'a  b'\"c  d\"e", "echo 'a  bc  d'e;")
+    check("echo '' \"\" a''", "echo '' '' a'';")
+    check("echo 'a\nb'\nc", "echo 'a^b';\nc;")
+    check("echo 'a\\'", "echo 'a\\';")
+    check("echo \\  \\a \\' \\\" \\\\", "echo ' ' 'a' ''' '\"' '\\';")
+    check("echo \"\\a \\\\ \\\" \\$ \\` '\"", "echo '\\a \\ \" $ ` '';")
+    check("echo \"\\} \\'\"", "echo '\\} \\'';")
+    // A backslash joins lines, everywhere but in single quotes and comments.
+    check("ec\\\nho a\\\n b", "echo a b;")
+    check("echo \"a\\\nb\" 'c\\\nd'", "echo 'ab' 'c\\^d';")
+    check("a &\\\n& b |\\\n| c", "a && b || c;")
+    check("echo $\\\n\\\nx $\\\n\{x\\\n}", "echo [x] [x];")
+    check("echo a\\", "echo a'\\';")
+    check("a\\\n#b", "a#b;")
+    check("a \\\n#b\nc", "a;\nc;")
+    check("echo é 世 \\éa \\世\\世b", "echo é 世 'é'a '世世'b;")
+    // Bytes that are no text go through.
+    var odd = bytes("echo a")
+    try! odd.push(0xFF)
+    assert(read(odd) == "echo a~;", "a stray byte is lost")
+    check("echo ~ * ? [a] \{a} = a=b !", "echo ~ * ? [a] \{a} = a=b !;")
+}
+
+func escapes_in_quotes() {
+    check("echo $'a\\tb\\n'", "echo 'a\tb^';")
+    check("echo $'it\\'s' $'\\\"' $'\\\\'", "echo 'it's' '\"' '\\';")
+    check("echo $'\\x41\\102\\1018' $'\\cA\\cb'", "echo 'ABA8' '\u{1}\u{2}';")
+    check("echo $'\\c\\\\x' $'\\c?'", "echo '\u{1c}x' '\u{7f}';")
+    check("echo $'\\q'", "echo '\\q';")
+    check("echo $'a\\0b'c", "echo 'a'c;")
+    check("echo $''", "echo '';")
+    check("echo \"$'a'\"", "echo '$'a'';")
+    check("echo $\"a\"", "echo 'a';")
+    check("echo $'a", "line 1: the script ends too early, in \"$'\" of line 1")
+}
+
+func parameters() {
+    check("echo $x$yy $1$12 $a-b", "echo [x][yy] [1][1]2 [a]-b;")
+    check("echo $@ $* $# $? $- $$ $! $0", "echo [@] [*] [#] [?] [-] [$] [!] [0];")
+    check("echo \"$x\" \"a$x\" \"$x b\"", "echo \"[x]\" 'a'\"[x]\" \"[x]\"' b';")
+    check("echo $ $% \"$\" a$", "echo '$' '$'% '$' a'$';")
+    check("echo $\{x} $\{x}y $\{12} $\{#} $\{?}", "echo [x] [x]y [12] [#] [?];")
+    check("echo $\{#x} $\{#12} $\{##} $\{#?} $\{#-} $\{#$} $\{#@}", "echo [#x] [#12] [##] [#?] [#-] [#$] [#@];")
+    check("echo $\{#-a} $\{#%b} $\{##c} $\{###d} $\{#?e}", "echo [#-a] [#%b] [##c] [###d] [#?e];")
+    check("echo $\{x-a} $\{x:-a} $\{x=a} $\{x:=a} $\{x?a} $\{x:?a} $\{x+a} $\{x:+a}",
+          "echo [x-a] [x:-a] [x=a] [x:=a] [x?a] [x:?a] [x+a] [x:+a];")
+    check("echo $\{x-} $\{x:-} $\{x#} $\{x%%}", "echo [x-] [x:-] [x#] [x%%];")
+    check("echo $\{x#a} $\{x##a*} $\{x%a} $\{x%%*a}", "echo [x#a] [x##a*] [x%a] [x%%*a];")
+    check("echo $\{x:-a b;c&(d)|#} e", "echo [x:-a b;c&(d)|#] e;")
+    check("echo $\{x:-$\{y:-z}}", "echo [x:-[y:-z]];")
+    check("echo $\{x:-'}'\"}\"\\}}", "echo [x:-'}}}'];")
+    check("echo $\{x:-a\nb}", "echo [x:-a^b];")
+    // In double quotes the word is quoted too, and single quotes mean nothing.
+    check("echo \"$\{x:-a 'b' }\"", "echo \"[x:-'a 'b' ']\";")
+    check("echo \"$\{x:-a \"b\" c}\"", "echo \"[x:-'a b c']\";")
+    check("echo \"$\{x:-\\}\\a\\\"\\$}\"", "echo \"[x:-'}\\a\"$']\";")
+    check("echo \"$\{x:-$y}\"", "echo \"[x:-\"[y]\"]\";")
+    check("echo \"$\{x:-a\\\\}\" \"$\{x:-\\\\$y}\"", "echo \"[x:-'a\\']\" \"[x:-'\\'\"[y]\"]\";")
+    // A pattern is not.
+    check("echo \"$\{x%'*'*}\"", "echo \"[x%'*'*]\";")
+    check("echo \"$\{x:-\"}\"}\" \"$\{x:-a\"b}\"c}\"", "echo \"[x:-'}']\" \"[x:-'ab}c']\";")
+    check("echo \"$\{x#\"$y\"}\"", "echo \"[x#\"[y]\"]\";")
+    // What means nothing is an error only when it is expanded.
+    check("echo $\{} $\{x!} \"$\{x/a/\"}\"b}\"c $\{x[1]}", "echo [?] [?x!] \"[?x/a/\"}\"b]\"c [?x[1]];")
+    check("echo $\{x:1:$\{y}} $\{x/a/'}'}", "echo [?x:1:$\{y}] [?x/a/'}'];")
+    check("echo \"$\{x/'}\" $\{x/\\}}", "echo \"[?x/']\" [?x/\\}];")
+    check("echo $\{ x}", "echo [? x];")
+    check("echo $\{x@$\{y@a}} \"$\{x@$\{y@$\{z@}}}b\"", "echo [?x@$\{y@a}] \"[?x@$\{y@$\{z@}}]\"'b';")
+    check("echo $\{x@$((a) )}c", "echo [?x@$((a) )]c;")
+    check("echo $\{x", "line 1: the script ends too early, in \"$\{\" of line 1")
+    check("echo \"$\{x-a\n", "line 2: the script ends too early, in \"$\{\" of line 1")
+}
+
+func substitutions() {
+    check("echo $(ls -l) \"$(ls)\"x", "echo [[ls -l;]] \"[[ls;]]\"x;")
+    check("echo $() $( ) $(\n)", "echo [[]] [[]] [[]];")
+    check("echo $(a; b\nc &)", "echo [[a; b; c&]];")
+    check("echo $(echo ')' \")\" \\) # )\n)", "echo [[echo ')' ')' ')';]];")
+    check("echo $(case a in a) b;; esac)", "echo [[case a (a: b;);]];")
+    check("echo $(case a in (a) b;; esac)", "echo [[case a (a: b;);]];")
+    check("echo \"$(echo \"a $(echo \"b\")\")\"", "echo \"[[echo 'a '\"[[echo 'b';]]\";]]\";")
+    check("echo $( (a) ) $((a) )", "echo [[(a;);]] [[(a;);]];")
+    check("x=$(a)$(b)c", "x:=[[a;]][[b;]]c;")
+    check("echo $(cat <<E\na)\nE\n) b", "echo [[cat <<'a)^';]] b;")
+    check("echo `ls -l` \"`ls`\"x", "echo [[ls -l;]] \"[[ls;]]\"x;")
+    check("echo `echo \\`echo a\\``", "echo [[echo [[echo a;]];]];")
+    check("echo `echo \\$x \\\\\\$x '\\a'`", "echo [[echo [x] '$'x '\\a';]];")
+    check("echo \"`echo \\\"a b\\\"`\" `echo \\\"a`", "echo \"[[echo 'a b';]]\" [[echo '\"'a;]];")
+    check("echo `echo a # b`c", "echo [[echo a;]]c;")
+    check("echo $(a", "line 1: the script ends too early, in \"$(\" of line 1")
+    check("echo\necho `a", "echo;\nline 2: the script ends too early, in \"`\" of line 2")
+    check("echo $(a;;)", "line 1: unexpected \";;\", in \"$(\" of line 1")
+    check("echo `fi`", "line 1: unexpected \"fi\"")
+    check("a\necho `b\nfi`", "a;\nline 3: unexpected \"fi\"")
+}
+
+func arithmetic() {
+    check("echo $((1+2)) $(( (1 + x) * $y ))", "echo [='1+2'] [=' (1 + x) * '\"[y]\"' '];")
+    check("echo \"$((1))\"$(())", "echo \"[='1']\"[=];")
+    check("echo $((a<<2|b>1))", "echo [='a<<2|b>1'];")
+    check("echo $(($(echo 1)+`echo 2`))", "echo [=\"[[echo 1;]]\"'+'\"[[echo 2;]]\"];")
+    check("echo $(($(echo \")\")))", "echo [=\"[[echo ')';]]\"];")
+    check("echo $((\"1\" + \\$x))", "echo [='1 + $x'];")
+    check("echo $((1\n+2)) $LINENO", "echo [='1^+2'] [LINENO];")
+    // A subshell that comes first is found out by its end.
+    check("echo $((echo a) | cat)", "echo [[(echo a;) | cat;]];")
+    check("echo $((echo a); (echo b))", "echo [[(echo a;); (echo b;);]];")
+    check("echo $((echo $((echo a) ) ) )", "echo [[(echo [[(echo a;);]];);]];")
+    check("echo $((cat <<E\na\nE\n) )", "echo [[(cat <<'a^';);]];")
+    check("echo $((1)", "line 1: the script ends too early, in \"$(\" of line 1")
+    // One in another is not read twice as often with each step inwards, which would
+    // take hours here.
+    let inwards = read(bytes("{repeated("echo $((", DEEPEST / 2 - 1)}{repeated("a", 10_000)}{repeated(") )", DEEPEST / 2 - 1)}"))
+    assert(inwards.starts_with("echo [[(echo [[(echo"), "commands in commands: {inwards}")
+    check("echo $((echo $((1+$((2)))) $((b) ) ) )", "echo [[(echo [='1+'\"[='2']\"] [[(b;);]];);]];")
+    check("echo $((a\n) ;; )", "line 2: unexpected \";;\", in \"$(\" of line 1")
+    check("echo $((1", "line 1: the script ends too early, in \"$((\" of line 1")
+}
+
+func lists() {
+    check("a; b & c", "a; b& c;")
+    check("a && b || c\nd", "a && b || c;\nd;")
+    check("a &&\n\n# c\nb ||\nc", "a && b || c;")
+    check("a | b |\n c", "a | b | c;")
+    check("! a | b", "! a | b;")
+    check("! ! a && ! b", "a && ! b;")
+    check("a&&b||c;d&e|f", "a && b || c; d& e | f;")
+    check("; a", "line 1: unexpected \";\"")
+    check("a ;; b", "line 1: unexpected \";;\"")
+    check("a & & b", "line 1: unexpected \"&\"")
+    check("a\nb && ;", "a;\nline 2: unexpected \";\"")
+    check("a |", "line 1: the script ends too early")
+    check("a &&\n\n", "line 3: the script ends too early")
+    check("!", "line 1: the script ends too early")
+    check("!\na", "line 1: unexpected end of line")
+    check("a )", "line 1: unexpected \")\"")
+    check("a (b)", "line 1: unexpected \"b\", in \"a()\" of line 1")
+    check("a b ()", "line 1: unexpected \"(\"")
+}
+
+func simple_commands() {
+    check("x=1", "x:=1;")
+    check("x=1 y= z='a b' cmd x=2", "x:=1 y:= z:='a b' cmd x=2;")
+    check("x=~:~/a", "x:=~:~/a;")
+    check("x=$y$z", "x:=[y][z];")
+    check("'x'=1 x'=1' 1x=2", "'x'=1 x'=1' 1x=2;")
+    check("x-y=1", "x-y=1;")
+    check("1x=2", "1x=2;")
+    check("=a", "=a;")
+    check("x= ;y=", "x:=; y:=;")
+    check("x=a=b", "x:=a=b;")
+    check("x=1 if", "x:=1 if;")
+    check("echo if then \{ }", "echo if then \{ };")
+    check("'if' a", "'if' a;")
+    check("\\if a", "'i'f a;")
+}
+
+func redirections() {
+    check("a <b >c >>d <>e >|f", "a <b >c >>d <>e >|f;")
+    check("a 2>b 10<c", "a 2>b 10<c;")
+    check("a 2 >b a2>c \\2>d", "a 2 a2 '2' >b >c >d;")
+    check("a <&3 2>&1 3<&-", "a <&3 2>&1 3<&-;")
+    check("a>b c<d", "a c >b <d;")
+    check(">a", ">a;")
+    check(">a b", "b >a;")
+    check(">a if", "if >a;")
+    check(">a x=1 b", "x:=1 b >a;")
+    check("\{ a; } >b 2>&1", "\{a;} >b 2>&1;")
+    check("(a) <b | (c) >d", "(a;) <b | (c;) >d;")
+    check("a > $x\"y z\"", "a >[x]'y z';")
+    check("a >", "line 1: the script ends too early")
+    check("a > ;", "line 1: unexpected \";\"")
+    check("a >\nb", "line 1: unexpected end of line")
+    check("a 99999999999999999999>b", "line 1: the number before a redirection is too large")
+}
+
+func compound_commands() {
+    check("\{ a; b; }", "\{a; b;};")
+    check("\{ a\n}", "\{a;};")
+    check("\{ a & }", "\{a&};")
+    check("(a)", "(a;);")
+    check("(a;b)&", "(a; b;)&")
+    check("( (a); (b) )", "((a;); (b;););")
+    check("((a) )", "((a;););")
+    check("if a; then b; fi", "if a; then b;;")
+    check("if a\nthen b\nelif c; then\n d; else e; fi", "if a; then b; if c; then d; else e;;")
+    check("if a; b; then c; fi | d", "if a; b; then c; | d;")
+    check("while a; do b; done", "while a; do b;;")
+    check("until a\ndo\nb\ndone >c", "until a; do b; >c;")
+    check("for x in a $b 'c'; do d; done", "for x of a [b] 'c' do d;;")
+    check("for x in a if do; do d; done", "for x of a if do do d;;")
+    check("for x; do d; done", "for x all do d;;")
+    check("for x do d; done", "for x all do d;;")
+    check("for x\ndo d; done", "for x all do d;;")
+    check("for x\n\nin a\n\ndo d; done", "for x of a do d;;")
+    check("for x in\ndo d; done", "for x of do d;;")
+    check("for x in; do d; done", "for x of do d;;")
+    check("for in in in; do d; done", "for in of in do d;;")
+    check("case a in esac", "case a;")
+    check("case $a in\n b) c;;\n (d|e) f; g ;;\n *) h\nesac", "case [a] (b: c;) (d|e: f; g;) (*: h;);")
+    check("case a in b) ;; c) esac", "case a (b: ) (c: );")
+    check("case a in b) c ;& d) e;; esac", "case a (b: c;)+ (d: e;);")
+    check("case a\n\nin\n\nb)\n\nc\n\n;;\n\nesac", "case a (b: c;);")
+    check("case a in (esac) b;; esac", "case a (esac: b;);")
+    check("case a in \"b c\"*) d;; esac", "case a ('b c'*: d;);")
+    check("case in in in) a;; esac; <a in", "case in (in: a;); in <a;")
+    check("in <a", "line 1: unexpected \"in\"")
+
+    check("\{ }", "line 1: unexpected \"}\", in \"\{\" of line 1")
+    check("()", "line 1: unexpected \")\", in \"(\" of line 1")
+    check("if; then a; fi", "line 1: unexpected \";\"")
+    check("if a; then fi", "line 1: unexpected \"fi\", in \"if\" of line 1")
+    check("if a; fi", "line 1: unexpected \"fi\", in \"if\" of line 1")
+    check("if a; then b; done", "line 1: unexpected \"done\", in \"if\" of line 1")
+    check("while a\ndo b", "line 2: the script ends too early, in \"while\" of line 1")
+    check("\n(a\nb\n", "line 4: the script ends too early, in \"(\" of line 2")
+    check("(a }", "line 1: the script ends too early, in \"(\" of line 1")
+    check("for 1 in a; do b; done", "line 1: unexpected \"1\", in \"for\" of line 1")
+    check("for x in a | b; do c; done", "line 1: unexpected \"|\", in \"for\" of line 1")
+    check("for x-y in a; do b; done", "line 1: unexpected \"x-y\", in \"for\" of line 1")
+    check("for x in a do b; done", "line 1: unexpected \"done\", in \"for\" of line 1")
+    check("case a b) c;; esac", "line 1: unexpected \"b\", in \"case\" of line 1")
+    check("case a in b c) d;; esac", "line 1: unexpected \"c\", in \"case\" of line 1")
+    check("then", "line 1: unexpected \"then\"")
+    check("a; }", "line 1: unexpected \"}\"")
+    check("if a; then b; fi c", "line 1: unexpected \"c\"")
+}
+
+func functions() {
+    check("f() \{ a; }", "f() = \{a;};")
+    check("f ( ) \n\n(a)", "f() = (a;);")
+    check("f() if a; then b; fi >c", "f() = if a; then b; >c;")
+    check("f() \{ a; }; f x | f", "f() = \{a;}; f x | f;")
+    check("f() \{ g() \{ a; }; }", "f() = \{g() = \{a;};};")
+    check("f-g() \{ a; }", "f-g() = \{a;};")
+    check("f() a", "line 1: unexpected \"a\", in \"f()\" of line 1")
+    check("f(a)", "line 1: unexpected \"a\", in \"f()\" of line 1")
+    check("f()", "line 1: the script ends too early, in \"f()\" of line 1")
+    check("'f'() \{ a; }", "line 1: unexpected \"(\"")
+    check(">x f() \{ a; }", "line 1: unexpected \"(\"")
+}
+
+func documents() {
+    check("cat <<E\na\n b\nE\nc", "cat <<'a^ b^';\nc;")
+    check("cat <<E; b\na\nE\nc", "cat <<'a^'; b;\nc;")
+    check("cat <<E", "line 1: no line \"E\" ends the here-document of line 1")
+    check("cat <<E\na", "line 2: no line \"E\" ends the here-document of line 1")
+    check("cat <<E\na\nE", "cat <<'a^';")
+    check("cat <<E\nE", "cat <<;")
+    check("cat <<E\n$x \\\" \\} \\\\$x\nE\n", "cat <<\"[x]\"' \\\" \\} \\'\"[x]\"'^';")
+    check("cat <<E\n$x \\$x \\\\ \\a \"b\" $(c) $((1)) `d`\nE\n",
+          "cat <<\"[x]\"' $x \\ \\a \"b\" '\"[[c;]]\"' '\"[='1']\"' '\"[[d;]]\"'^';")
+    check("cat <<'E'\n$x \\$x\nE\n", "cat <<'$x \\$x^';")
+    check("cat <<E''\n$x\nE\n", "cat <<'$x^';")
+    check("cat <<\\E\na\\\nE\n", "cat <<'a\\^';")
+    check("cat <<\"a b\"\n$x\na b\n", "cat <<'$x^';")
+    check("cat <<\"\"\na\n\nb", "cat <<'a^';\nb;")
+    check("cat << 'E'\"F\"\na\nEF\n", "cat <<'a^';")
+    check("cat <<$(a b)\nx\n$(a b)\n", "cat <<'x^';")
+    check("cat <<$(a $(b) (c)) d\nx\n$(a $(b) (c))\n", "cat d <<'x^';")
+    // Lines that a backslash joins are one, also for the delimiter.
+    check("cat <<E\na\\\nE\nE\n", "cat <<'aE^';")
+    check("cat <<E\na\nE\\\n\nb", "cat <<'a^';\nb;")
+    check("cat <<E\na\\\\\nE\nb", "cat <<'a\\^';\nb;")
+    check("cat <<-E\n\t\ta\n\t b\tc\n\tE\nd", "cat <<'a^ b\tc^';\nd;")
+    check("cat <<E\n\ta\n\tE\nE\n", "cat <<'\ta^\tE^';")
+    // Two on a line, and one whose command goes on after it.
+    check("a <<A 3<<B\n1\nA\n2\nB\nc", "a <<'1^' 3<<'2^';\nc;")
+    check("if a <<A\n1\nA\nthen b <<B; fi <<C\n2\nB\n3\nC\n", "if a <<'1^'; then b <<'2^'; <<'3^';")
+    check("a <<A &&\n1\nA\nb <<B\n2\nB\n", "a <<'1^' && b <<'2^';")
+    check("f() \{ a <<A\n1\nA\n} <<B\n2\nB\n", "f() = \{a <<'1^';} <<'2^';")
+    check("while a <<A; do b <<B; done\n1\nA\n2\nB\n", "while a <<'1^'; do b <<'2^';;")
+    check("until (a <<A); do \{ b <<B; }; done\n1\nA\n2\nB\n", "until (a <<'1^';); do \{b <<'2^';};;")
+    check("for i in a; do a <<A; done\n1\nA\n", "for i of a do a <<'1^';;")
+    check("if a; then b; elif c <<A; then d; else e <<B; fi\n1\nA\n2\nB\n", "if a; then b; if c <<'1^'; then d; else e <<'2^';;")
+    check("case a in b) c <<A;; d) e <<B;; esac\n1\nA\n2\nB\n", "case a (b: c <<'1^';) (d: e <<'2^';);")
+    check("a <<A \"$(b <<B\n2\nB\n)\"\n1\nA\n", "a \"[[b <<'2^';]]\" <<'1^';")
+    check("\{ a <<A\n1\nA\nb $(c <<B\n2\nB\n) <<C\n3\nC\n}", "\{a <<'1^'; b [[c <<'2^';]] <<'3^';};")
+    // A command in one has quotes, and lines, of its own.
+    check("cat <<E\n$(echo \"a\" 'b\\\nc')\nE\n", "cat <<\"[[echo 'a' 'b\\^c';]]\"'^';")
+    check("cat <<E\n$\{x-\"a\"}\nE\n", "cat <<\"[x-'a']\"'^';")
+    // The printer has to find a delimiter that is no line of the text.
+    check("cat <<'E'\nEOF\nEOF1\nE\n", "cat <<'EOF^EOF1^';")
+    check("cat <<E\n$x\nEOF\nE\n", "cat <<\"[x]\"'^EOF^';")
+    check("cat <<\na", "line 1: unexpected end of line")
+    check("echo $(cat <<E)", "line 1: no line \"E\" ends the here-document of line 1")
+    check("echo $(cat <<E)\na\nE\n", "line 1: no line \"E\" ends the here-document of line 1")
+    check("cat <<''\na\n", "cat <<'a^';")
+    check("cat <<E\n$(a\nE\n", "line 3: the script ends too early, in \"$(\" of line 2")
+}
+
+func aliases() {
+    let list = Aliases()
+    let given: Vector<(String, String)> = [
+        ("ls", "ls -l"), ("e", "echo "), ("two", "a; b"), ("x", "y 1"), ("y", "x 2"), ("open", "\{"), ("w", "while"),
+        ("same", "same"), ("half", "echo 'a"), ("if", "no"), ("none", ""), ("esac", "no"), ("com", "a #"), ("redir", ">f ls"),
+        ("lines", "a\nb"), ("p", "q"), ("q", "r"), ("r", "p"), ("ll", "ls -l"), ("l", "ll"), ("join", "echo a\\"), ("ee", "e"), ("t", "echo\t")
+    ]
+    for (name, value) in given.iter() { list.set(try! SystemText(name), bytes(value)) }
+    let cases: Vector<(String, String)> = [
+        ("ls a", "ls -l a;"), ("echo ls", "echo ls;"), ("'ls' \\ls l\"s\"", "'ls' 'l's l's';"),
+        ("a; ls | ls && ls", "a; ls -l | ls -l && ls -l;"), ("e ls ls", "echo ls -l ls;"), ("e e ls", "echo echo ls -l;"),
+        ("two c", "a; b c;"), ("x", "x 2 1;"), ("open ls; }", "\{ls -l;};"), ("w a; do ls; done", "while a; do ls -l;;"),
+        ("same", "same;"), ("half b' c", "echo 'a b' c;"), ("if a; then ls; fi", "if a; then ls -l;;"),
+        ("v=1 ls", "v:=1 ls -l;"), (">f ls", "ls -l >f;"), ("none ls", "ls -l;"), ("$(ls)", "[[ls -l;]];"),
+        ("`ls`", "[[ls -l;]];"), ("for i in ls; do ls; done", "for i of ls do ls -l;;"),
+        ("case ls in ls) ls;; esac", "case ls (ls: ls -l;);"), ("com b\nc", "a;\nc;"),
+        ("ls() \{ a; }", "line 1: unexpected \"(\""), ("redir", "ls -l >f;"), ("! ls", "! ls -l;"), ("lines; )", "a;\nline 1: unexpected \")\""),
+        ("$((ls) )", "[[(ls -l;);]];"), ("$((x) )", "[[(x 2 1;);]];"), ("cat <<E\n$(ls)\nE\n", "cat <<\"[[ls -l;]]\"'^';")
+    ]
+    for (text, want) in cases.iter() {
+        let got = read(bytes(text), list)
+        assert(got == want, "with aliases, of <{text}>\ngot  <{got}>\nwant <{want}>")
+    }
+    // The names a token came from stay with it when they have ended.
+    let more: Vector<(String, String)> = [
+        ("p", "p;"), ("q 1", "q 1;"), ("p; q; r", "p; q; r;"), ("l", "ls -l -l;"), ("l; l", "ls -l -l; ls -l -l;"), ("ee ls", "echo ls -l;"), ("e l b", "echo ls -l -l b;"), ("e none l", "echo ls -l -l;"), ("t l", "echo ls -l -l;"),
+        // One for nothing leaves only its line end.
+        ("\{ none\necho a; }", "\{echo a;};"), ("if a; then b\nnone\nfi", "if a; then b;;"), ("$(none\na)", "[[a;]];"), ("a &&\nnone\n\nnone\nb", "a && b;"),
+        ("a |\nnone\nb", "a | b;"), ("for i in a\nnone\ndo b; done", "for i of a do b;;"), ("f()\nnone\n(a)", "f() = (a;);"), ("none\na", "a;"), ("a; none\nb", "a;\nb;"),
+        ("(none\n)", "line 2: unexpected \")\", in \"(\" of line 1"),
+        // A backslash at the end of one joins the lines after it.
+        ("join\nb", "echo ab;"), ("join", "echo a'\\';"), ("join b", "echo a' 'b;")
+    ]
+    for (text, want) in more.iter() {
+        let got = read(bytes(text), list)
+        assert(got == want, "with aliases, of <{text}>\ngot  <{got}>\nwant <{want}>")
+    }
+    check("ls a", "ls a;")
+}
+
+// Lines, each with what a prompt would have shown for it.
+struct Prompted: NoCopy { lines: Vector<String>, at: Int, asked: Arc<Mutex<String>> }
+
+extension Prompted: LineSource {
+    func next_line(&var self, continues: Bool) -> Result<Data, SystemError> {
+        borrow var asked = self.asked.value().lock() { asked = "{asked}{if continues { ">" } else { "$" }}" }
+        if self.at == self.lines.len() { return Data() }
+        let line = self.lines[self.at]
+        self.at += 1
+        if line == "fail" { return broken() }
+        bytes("{line}\n")
+    }
+}
+
+// Some error of the system.
+func broken() -> SystemError {
+    match SystemText("a\0b") { case Ok(_) -> panic("a NUL is let through"), case Err(e) -> e }
+}
+
+// Reads one command after another, and holds what each was and what had been asked
+// for by then to `want`.
+func prompt(lines: Vector<String>, want: Vector<String>) {
+    let asked = try! Arc(value: Mutex(value: ""))
+    let what = lines.join("/")
+    var reader = Reader(source: Box<any LineSource>.make(Prompted(lines: move lines, at: 0, asked: asked)))
+    for expected in want.iter() {
+        let shown = match reader.next() {
+            case Ok(script) -> if let script = script { show_script(&script) } else { "end" },
+            case Err(e) -> {
+                reader.drop_line()
+                if "{e}" == "{broken()}" { "broken" } else { "{e}" }
+            }
+        }
+        let got = "{asked.value().get()} {shown}"
+        assert(got == expected, "at a prompt, of <{what}>\ngot  <{got}>\nwant <{expected}>")
+    }
+}
+
+func lines_asked_for() {
+    prompt(["a", "", "b"], ["$ a;", "$$ ", "$$$ b;", "$$$$ end"])
+    prompt(["if a", "then b", "fi", "c"], ["$>> if a; then b;;", "$>>$ c;"])
+    prompt(["echo 'a", "b'"], ["$> echo 'a^b';"])
+    prompt(["a \\", "b"], ["$> a b;"])
+    prompt(["a |", "", "b"], ["$>> a | b;"])
+    prompt(["cat <<E", "a", "E", "b"], ["$>> cat <<'a^';", "$>>$ b;"])
+    prompt(["f()", "\{ a", "}"], ["$>> f() = \{a;};"])
+    prompt(["echo $((1", "))"], ["$> echo [='1^'];"])
+    prompt(["a; b &"], ["$ a; b&", "$$ end"])
+    // After an error the line is gone, and the next one is read as new.
+    prompt(["a ) b", "c"], ["$ line 1: unexpected \")\"", "$$ c;"])
+    prompt(["(a; <<E ;;", "c", "cat <<E", "d", "E"], ["$ line 1: unexpected \";;\", in \"(\" of line 1", "$$ c;", "$$$>> cat <<'d^';"])
+    // Errors inside of something don't add up.
+    var lines: Vector<String> = []
+    var reader = Reader(text: bytes("{repeated("( ;\n", 2 * DEEPEST)}(a)\n"))
+    while {
+        let next = try reader.next() catch {
+            reader.drop_line()
+            continue
+        }
+        guard let script = move next else { break }
+        try! lines.push(show_script(&script))
+    }
+    assert(lines.join("/") == "(a;);", "after many errors: {lines.join("/")}")
+    // A line that can't be read is an error, and what came before it isn't run.
+    prompt(["fail"], ["$ broken"])
+    prompt(["a |", "fail"], ["$> broken"])
+    prompt(["echo \"a", "fail"], ["$> broken"])
+    prompt(["cat <<E", "a", "fail"], ["$>> broken"])
+    prompt(["a \\", "fail"], ["$> broken"])
+}
+
+func repeated(text: String, count: Int) -> String { try! text.repeat(count: count) }
+
+func depth() {
+    let pairs: Vector<(String, String)> = [
+        ("(", ")"), ("$(", ")"), ("\{ ", ";}"), ("$\{x-", "}"), ("\"$\{x-", "}\""), ("if a; then ", "; fi"),
+        ("while ", "; do b; done"), ("case a in b) ", "\nesac"), ("$((", "))"), ("f() \{ ", "; }")
+    ]
+    for (open, close) in pairs.iter() {
+        let most = read(bytes("{repeated(open, DEEPEST)}a{repeated(close, DEEPEST)}"))
+        assert(not most.starts_with("line "), "{DEEPEST} deep in <{open}>: {most}")
+        let over = read(bytes("{repeated(open, 5000)}a"))
+        assert(over == "line 1: more than {DEEPEST} commands or expansions in one another", "5000 deep in <{open}>: {over}")
+    }
+    // Side by side there may be any number.
+    // A backquote counts too, and so does what is inside.
+    let inner = read(bytes("{repeated("(", DEEPEST - 1)}`(a)`"))
+    assert(inner == "line 1: more than {DEEPEST} commands or expansions in one another", "deep in backquotes: {inner}")
+    let many = read(bytes("echo {repeated("$(a) $\{x-b} $((1)) `a` ", 3 * DEEPEST)}\n{repeated("(a);", 3 * DEEPEST)}"))
+    assert(not many.contains("line "), "many side by side")
+    // A backquote inside another needs more backslashes each time.
+    check("echo `a \\`b \\\\\\`c\\\\\\`\\``", "echo [[a [[b [[c;]];]];]];")
+}
+
+// The text that the printer makes, which is what a user sees of a function.
+func layout() {
+    let script = "f() \{ a \"$x\" 'b c' >d 2>&1 & if e; then g | h; fi; <i if; x=1 \{ $( (a) ) <<E; }; for i in a; do b; done; case a in b|c) d;; esac\n$y\nE\n"
+    let want = "f() \{\na \"$\{x}\" 'b c' >d 2>&1 &\nif\ne\nthen\ng | h\nfi\n<i if\nx=1 \{ $( (\na\n)\n) <<EOF\n$\{y}\nEOF\n}\nfor i in a; do\nb\ndone\ncase a in\n(b | c)\nd\n;;\nesac\n"
+    var reader = Reader(text: bytes(script))
+    let got = try! printed(&(try! reader.read_all())).to_string()
+    assert(got == want, "printed as\n{got}\nand not\n{want}")
+    var literal = Reader(text: bytes("cat <<'E'\n$x\nE\n"))
+    let text = try! printed(&(try! literal.read_all())).to_string()
+    assert(text == "cat <<'EOF'\n$x\nEOF\n", "a literal here-document is printed as\n{text}")
+}
+
+func main() {
+    words_and_quotes()
+    escapes_in_quotes()
+    parameters()
+    substitutions()
+    arithmetic()
+    lists()
+    simple_commands()
+    redirections()
+    compound_commands()
+    functions()
+    documents()
+    aliases()
+    lines_asked_for()
+    depth()
+    layout()
+    // A NUL is no text, and what came before its line has been run by then.
+    var binary = bytes("a\nb")
+    try! binary.push(0)
+    let got = read(binary)
+    assert(got == "a;\nline 2: a NUL byte, so this is no script", "with a NUL: {got}")
+}

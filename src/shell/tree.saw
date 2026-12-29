@@ -1,0 +1,156 @@
+//! What the shell's reader makes of a script, before anything is expanded.
+
+import std.data.{Data}
+import std.path.{SystemText}
+
+/// A word, before any expansion. One without pieces is empty and unquoted, as in
+/// `x=`.
+public struct Word: NoCopy { pieces: Vector<Piece> }
+
+/// A part of a word. `is_quoted` says that it stood in quotes, so that nothing in
+/// it or in its value is a pattern or is split.
+public enum Piece: NoCopy {
+    /// Bytes as they are, with the quotes and backslashes gone.
+    case Text(bytes: Data, is_quoted: Bool),
+    /// `$x` and `${x…}`.
+    case Parameter(name: SystemText, change: Change, is_quoted: Bool),
+    /// `$(…)`, and the same in backquotes.
+    case Output(script: Script, is_quoted: Bool),
+    /// `$((…))`. All pieces of the word are quoted.
+    case Arithmetic(expression: Word, is_quoted: Bool),
+    /// `${…}` with something between the braces that means nothing. It is an error
+    /// only if it comes to be expanded.
+    case Unknown(bytes: Data, is_quoted: Bool)
+}
+
+/// What is done to the value of a parameter.
+public enum Change: NoCopy {
+    case Plain,
+    /// `${#x}`
+    case Length,
+    /// `${x-word}` and its like. With a colon, an empty value is as good as none.
+    case Otherwise(kind: Otherwise, has_colon: Bool, word: Word),
+    /// `${x#pattern}` and its like.
+    case Cut(is_end: Bool, is_longest: Bool, pattern: Word)
+}
+
+/// What to do about a parameter that is not set.
+public enum Otherwise: UInt8 {
+    /// `-`: the word stands for it.
+    case Use = 0x2D,
+    /// `=`: it is given the word.
+    case Assign = 0x3D,
+    /// `?`: the word is an error message.
+    case Fail = 0x3F,
+    /// `+`: the word stands for one that *is* set.
+    case Instead = 0x2B
+}
+
+/// Commands, one after the other.
+public struct Script: NoCopy { items: Vector<Item> }
+
+/// What a `;`, a `&` or the end of a line comes after.
+public struct Item: NoCopy { parts: Vector<Part>, is_background: Bool }
+
+/// One pipeline of `a && b || c`.
+public struct Part: NoCopy { condition: Condition, pipeline: Pipeline }
+
+/// When a part is run, by the status of what ran before it.
+public enum Condition { case Always, case AfterSuccess, case AfterFailure }
+
+/// `a | b`, or `! a | b`.
+public struct Pipeline: NoCopy { is_negated: Bool, commands: Vector<Command> }
+
+/// One command, with the number of the line that it begins in.
+public struct Command: NoCopy { line: Int, body: Body, redirections: Vector<Redirection> }
+
+/// What a command does.
+public enum Body: NoCopy {
+    /// Assignments, then the command's name and its arguments. Either may be
+    /// missing.
+    case Simple(assignments: Vector<Assignment>, words: Vector<Word>),
+    /// `{ …; }`
+    case Group(script: Script),
+    /// `( … )`
+    case Subshell(script: Script),
+    /// `if`, with an arm for each `elif`.
+    case If(arms: Vector<Arm>, otherwise: Script?),
+    /// `while`, and `until` with `is_until`.
+    case Loop(is_until: Bool, condition: Script, script: Script),
+    /// `for`. Without `in` there are no words, and it goes over `"$@"`.
+    case For(name: SystemText, words: Vector<Word>?, script: Script),
+    case Case(subject: Word, choices: Vector<Choice>),
+    /// A definition. The body outlives the script it was read in.
+    case Function(name: SystemText, body: Arc<Command>)
+}
+
+/// `x=word`
+public struct Assignment: NoCopy { name: SystemText, value: Word }
+
+/// A condition of an `if`, and what is run when it holds.
+public struct Arm: NoCopy { condition: Script, script: Script }
+
+/// One choice of a `case`. With `falls_through`, which is `;&`, the next one's
+/// script is run after this one's.
+public struct Choice: NoCopy { patterns: Vector<Word>, script: Script, falls_through: Bool }
+
+/// One redirection, with the number that stood before it, if any.
+public struct Redirection: NoCopy { number: Int?, target: Target }
+
+/// Where a redirection leads.
+public enum Target: NoCopy {
+    /// `<`
+    case Read(path: Word),
+    /// `>`, and `>|` with `is_forced`, which writes over a file whatever `set -C`
+    /// says.
+    case Write(path: Word, is_forced: Bool),
+    /// `>>`
+    case Append(path: Word),
+    /// `<>`
+    case ReadWrite(path: Word),
+    /// `<&` and `>&`
+    case Same(number: Word, is_output: Bool),
+    /// A here-document. All its pieces are quoted, and the text of one with a quoted
+    /// delimiter is a single piece.
+    case Document(body: Word)
+}
+
+extension Word {
+    /// The text of a word that has no quotes and no expansions, or `None`.
+    public func plain(&self) -> Data? {
+        if self.pieces.len() != 1 { return None }
+        match self.pieces[0] {
+            case Text(bytes, is_quoted) if not is_quoted -> bytes,
+            case _ -> None
+        }
+    }
+}
+
+/// Whether `bytes` could name a variable.
+public func is_name(bytes: &[UInt8]) -> Bool {
+    if bytes.len() == 0 || not begins_name(bytes[0]) { return false }
+    for i in 1..bytes.len() { if not continues_name(bytes[i]) { return false } }
+    true
+}
+
+/// Whether a name can begin with `byte`.
+public func begins_name(byte: UInt8) -> Bool {
+    let letter = byte | 0x20
+    (letter >= 0x61 && letter <= 0x7A) || byte == 0x5F
+}
+
+/// Whether `byte` can be in a name after its first one.
+public func continues_name(byte: UInt8) -> Bool { begins_name(byte) || (byte >= 0x30 && byte <= 0x39) }
+
+/// The reserved word that `bytes` are, if any.
+public func reserved_word(bytes: &Data) -> String? {
+    if bytes.len() > "until".len() { return None }
+    guard let name = try? bytes.to_string() else { return None }
+    let is_known = match name {
+        case "!" -> true, case "\{" -> true, case "}" -> true, case "case" -> true, case "do" -> true, case "done" -> true,
+        case "elif" -> true, case "else" -> true, case "esac" -> true, case "fi" -> true, case "for" -> true,
+        case "if" -> true, case "in" -> true, case "then" -> true, case "until" -> true, case "while" -> true,
+        case _ -> false
+    }
+    if is_known { name } else { None }
+}

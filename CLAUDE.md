@@ -47,6 +47,10 @@ In the repository's root: `blade build`, `blade run ARGS`, `blade test`,
 - `Streams.complain` writes `NAME: what: why`, and `Streams.show_usage` the usage.
 - What a command can't do for want of something in `std` is an error that says so
   and never a wrong answer.
+- `src/shell/` is the shell, by the design `SB:shell` on the tracker. `reader.saw`
+  makes the tree of `tree.saw` from the bytes of `source.saw`, and `printer.saw`
+  text from a tree, which has to be read as the same tree again. A new kind of
+  node goes into all of them, and into the notation of `tests/reader.saw`.
 
 ## Writing Saw
 

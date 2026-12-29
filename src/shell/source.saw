@@ -1,0 +1,231 @@
+//! Where the shell's reader gets its bytes: the lines of a script, with the values
+//! of aliases put in where their names stood.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import std.systemerror.{SystemError}
+
+/// What gives a script, a line at a time.
+public trait LineSource {
+    /// The next line with its newline, which only the last may lack, and nothing at
+    /// the end. `continues` says that a command is not finished yet, which a prompt
+    /// shows.
+    func next_line(&var self, continues: Bool) -> Result<Data, SystemError>
+}
+
+/// A script that is all there.
+public struct Text: NoCopy { bytes: Data, at: Int }
+
+extension Text: LineSource {
+    func next_line(&var self, continues: Bool) -> Result<Data, SystemError> {
+        let start = self.at
+        var end = start
+        while end < self.bytes.len() && (end == start || self.bytes[end - 1] != 0x0A) { end += 1 }
+        self.at = end
+        self.bytes.slice(start, end)!
+    }
+}
+
+/// Why a script could not be read.
+public enum ReadError {
+    /// It is no script: what is wrong, and the number of the line.
+    case Syntax(line: Int, what: String),
+    /// It ends too early.
+    case Unfinished(line: Int, what: String),
+    case Source(error: SystemError)
+}
+
+extension ReadError: Error {
+    func format(&self, into: &var StringBuilder) {
+        match self {
+            case Syntax(line, what) -> { try! into.append("line {line}: {what}") },
+            case Unfinished(line, what) -> { try! into.append("line {line}: {what}") },
+            case Source(error) -> { error.format(&var into) }
+        }
+    }
+}
+
+/// What stands for a byte where there are no more.
+public static END: Int = -1
+
+// Bytes that are being read. The last of them comes first.
+struct Layer: NoCopy {
+    bytes: Data,
+    at: Int,
+    // The alias that these are the value of, and before it those that its name came
+    // from. None for text of the script.
+    aliases: Vector<SystemText>,
+    // Places in text that is read again where commands are known to begin.
+    commands: Vector<Int>
+}
+
+// What has been read since a place, to be read again.
+struct Log: NoCopy {
+    bytes: Data,
+    // How many layers hold text of the script. What an alias has put above them would
+    // be put there again.
+    depth: Int,
+    line: Int,
+    // Where this one begins in each log that was open before it, or -1 where that one
+    // does not take these bytes.
+    starts: Vector<Int>,
+    // Places in it where commands are known to begin.
+    commands: Vector<Int>
+}
+
+/// The bytes of a script, one at a time.
+public struct Bytes: NoCopy {
+    private source: Box<any LineSource>,
+    private layers: Vector<Layer>,
+    private logs: Vector<Log>,
+    /// The number of the line that the next byte is in.
+    line: Int,
+    /// Whether a line that is asked for goes on with a command.
+    continues: Bool,
+    /// Why there are no more bytes, when that is not the end.
+    failure: ReadError?,
+    /// Whether an alias has ended with a blank since this was last cleared.
+    saw_open_alias: Bool,
+    // The aliases that have ended since `begin_token`.
+    private ended: Vector<SystemText>
+}
+
+extension Bytes {
+    /// The bytes of `source`, whose first line has the number `line`.
+    public init(source: Box<any LineSource>, line: Int) -> Bytes {
+        Bytes(source: move source, layers: [], logs: [], line: line, continues: false, failure: None,
+              saw_open_alias: false, ended: [])
+    }
+
+    /// The next byte, or `END`.
+    public func peek_raw(&var self) -> Int {
+        while {
+            let depth = self.layers.len()
+            if depth == 0 {
+                if not self.fill() { return END }
+                continue
+            }
+            let at = self.layers[depth - 1].at
+            if at < self.layers[depth - 1].bytes.len() { return self.layers[depth - 1].bytes[at] as Int }
+            let top = self.layers.pop()!
+            // What comes now is of the script again. A new line takes the lowest place.
+            for i in 0..self.logs.len() { self.logs[i].depth = self.logs[i].depth.min((depth - 1).max(1)) }
+            if top.aliases.is_empty() { continue }
+            try! self.ended.append(&top.aliases)
+            if at > 0 && (top.bytes[at - 1] == 0x20 || top.bytes[at - 1] == 0x09) { self.saw_open_alias = true }
+        }
+    }
+
+    /// The next byte, after any backslashes that each join a line to the next.
+    public func peek(&var self) -> Int {
+        while {
+            let byte = self.peek_raw()
+            if byte != 0x5C || self.second() != 0x0A { return byte }
+            self.advance()
+            // It may end an alias, and the newline come after that.
+            let _ = self.peek_raw()
+            self.advance()
+        }
+    }
+
+    // The byte after the next one, if it is there without asking for a line.
+    func second(&self) -> Int {
+        var depth = self.layers.len() - 1
+        var at = self.layers[depth].at + 1
+        while at == self.layers[depth].bytes.len() {
+            if depth == 0 { return END }
+            depth -= 1
+            at = self.layers[depth].at
+        }
+        self.layers[depth].bytes[at] as Int
+    }
+
+    /// Passes over the byte that `peek` or `peek_raw` gave.
+    public func advance(&var self) {
+        let depth = self.layers.len()
+        let byte = self.layers[depth - 1].bytes[self.layers[depth - 1].at]
+        self.layers[depth - 1].at += 1
+        if byte == 0x0A && self.layers[depth - 1].aliases.is_empty() { self.line += 1 }
+        for i in 0..self.logs.len() { if depth <= self.logs[i].depth { try! self.logs[i].bytes.push(byte) } }
+    }
+
+    // Gets another line, and tells whether there is one.
+    func fill(&var self) -> Bool {
+        if self.failure.is_some() { return false }
+        let line = try self.source.next_line(self.continues) catch {
+            self.failure = ReadError.Source(error: error)
+            return false
+        }
+        if line.is_empty() { return false }
+        for byte in line.iter() {
+            if byte == 0 {
+                self.failure = ReadError.Syntax(line: self.line, what: "a NUL byte, so this is no script")
+                return false
+            }
+        }
+        self.continues = true
+        try! self.layers.push(Layer(bytes: line, at: 0, aliases: [], commands: []))
+        true
+    }
+
+    /// Notes that a token begins here.
+    public func begin_token(&var self) { self.ended.clear() }
+
+    /// Whether the token that was just read comes, even in part, from the alias
+    /// `name`.
+    public func is_within(&self, name: &SystemText) -> Bool {
+        for i in 0..self.layers.len() { if self.layers[i].aliases.contains(&name) { return true } }
+        self.ended.contains(&name)
+    }
+
+    /// Has the value of an alias read next, in the place of the token that named it.
+    public func insert(&var self, alias: SystemText, value: Data) {
+        // Where the name came from aliases that have ended by now, these go on here, or
+        // two that name each other would never end.
+        var aliases = self.ended.copy()
+        try! aliases.push(alias)
+        try! self.layers.push(Layer(bytes: value, at: 0, aliases: move aliases, commands: []))
+    }
+
+    /// From here on keeps what is read.
+    public func keep(&var self) {
+        let depth = self.layers.len()
+        var starts: Vector<Int> = []
+        for i in 0..self.logs.len() { try! starts.push(if depth <= self.logs[i].depth { self.logs[i].bytes.len() } else { -1 }) }
+        try! self.logs.push(Log(bytes: Data(), depth: depth, line: self.line, starts: move starts, commands: []))
+    }
+
+    /// What was read since the last `keep`, which is then read for good.
+    public func kept(&var self) -> Data { self.logs.pop()!.bytes }
+
+    /// Goes back to the place of the last `keep`.
+    public func go_back(&var self) {
+        let log = self.logs.pop()!
+        self.line = log.line
+        try! self.layers.push(Layer(bytes: log.bytes, at: 0, aliases: [], commands: log.commands.copy()))
+    }
+
+    /// Goes back to the place of the last `keep`, where a command turned out to begin.
+    /// If that is read once more, `is_command` knows it, or commands inside commands
+    /// would be read twice as often with each step inwards.
+    public func go_back_to_command(&var self) {
+        let count = self.logs.len() - 1
+        for i in 0..count {
+            let start = self.logs[count].starts[i]
+            if start >= 0 { try! self.logs[i].commands.push(start) }
+        }
+        self.go_back()
+    }
+
+    /// Whether the next byte is known to begin a command.
+    public func is_command(&self) -> Bool {
+        let depth = self.layers.len()
+        depth > 0 && self.layers[depth - 1].commands.contains(&self.layers[depth - 1].at)
+    }
+
+    /// Drops what is left of the line, after an error in it.
+    public func drop_line(&var self) {
+        self.layers.clear()
+        self.logs.clear()
+    }
+}
