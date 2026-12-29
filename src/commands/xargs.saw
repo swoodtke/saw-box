@@ -315,27 +315,15 @@ func is_too_long(error: SystemError) -> Bool { error.kind() == SystemErrorKind.U
 
 // Waits until one of the runs that go on has ended, and takes in how it did.
 func wait_for_one(request: &Request, runs: &var Runs, streams: &var Streams) {
-    var i = 0
-    while {
-        // `std` can't wait for whichever ends first, so each is asked in turn, and
-        // only the first of them is waited for a little.
-        let limit = Duration.ms(if runs.going.len() == 1 { 60_000 } else if i == 0 { 5 } else { 0 })
-        var ended: ExitStatus? = None
-        match runs.going[i].wait(timeout: limit) {
-            case Ok(Value(status)) -> { ended = status },
-            case Ok(TimedOut) -> {},
-            case Err(error) -> {
-                streams.complain("{request.command[0].shown()}: {reason(error)}")
-                ended = ExitStatus.Exited(code: 1)
-            }
-        }
-        if let status = ended {
-            let _ = runs.going.remove(i)
-            take_in(status, request.command[0].shown(), &var runs, &var streams)
-            return
-        }
-        i = (i + 1) % runs.going.len()
+    let ended = try Child.wait_first(&runs.going[..]) catch {
+        streams.complain("{request.command[0].shown()}: {reason(error)}")
+        runs.status = NOT_RUN
+        runs.is_over = true
+        runs.going = []
+        return
     }
+    let _ = runs.going.remove(at: ended.index)
+    take_in(ended.status, request.command[0].shown(), &var runs, &var streams)
 }
 
 func take_in(status: ExitStatus, name: String, runs: &var Runs, streams: &var Streams) {
