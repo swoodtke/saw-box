@@ -104,7 +104,8 @@ Never declare C functions to get round `std`: such a program won't run on sawos.
   `python3 tools/sawos.py test sawbox-arm64`, after `. tools/env.sh`, boots
   sawos with it. The gate does not, so run that before a patch that changes how a
   command reaches the system, and when a pin moves. A new command gets its link in
-  `images/sawbox-arm64.toml`, which the gate checks, and its case.
+  `images/sawbox.toml`, which the gate checks and other projects include, and its
+  case.
 - No test asserts how long something takes.
 - Broken code may loop for ever and take memory as it goes, and `blade test` has
   no time limit. Stopping `blade` leaves the test it started running. So a script

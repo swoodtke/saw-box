@@ -1,11 +1,11 @@
 #!/bin/bash
-# Runs the cases of `checks/` on this machine, and sees that the image for sawos,
-# which runs the same ones there, has a link for every command:
+# Runs the cases of `checks/` on this machine, and sees that images/sawbox.toml, which
+# puts sawbox into images for sawos, has a link for every command:
 #
 #     tools/checks.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-image=images/sawbox-arm64.toml
+image=images/sawbox.toml
 missing=$(.build/host/sawbox | while IFS= read -r name; do
     grep -qF "{ path = \"/bin/$name\", link = \"/bin/sawbox\" }," "$image" || echo "$name"
 done)

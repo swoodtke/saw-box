@@ -10,66 +10,9 @@ extends = "sawos:images/std-arm64.toml"
 args = ["/bin/checks", "/etc/words", "/tmp/checks"]
 env = ["PATH=/bin", "HOME=/"]
 
-# The archive's files. The base has 1 MiB for them, which sawbox alone will fill.
-[[pool]]
-name = "images"
-len = 0x400000
-
 [archive]
+include = [ { file = "images/sawbox.toml" } ]
 files = [
   { path = "/bin/checks", package = "checks", std = true },
   { path = "/etc/words", file = "checks/words.txt" },
-  { path = "/bin/sawbox", package = ".", std = true },
-  { path = "/bin/[", link = "/bin/sawbox" },
-  { path = "/bin/basename", link = "/bin/sawbox" },
-  { path = "/bin/cat", link = "/bin/sawbox" },
-  { path = "/bin/chmod", link = "/bin/sawbox" },
-  { path = "/bin/clear", link = "/bin/sawbox" },
-  { path = "/bin/cmp", link = "/bin/sawbox" },
-  { path = "/bin/cp", link = "/bin/sawbox" },
-  { path = "/bin/cut", link = "/bin/sawbox" },
-  { path = "/bin/date", link = "/bin/sawbox" },
-  { path = "/bin/dirname", link = "/bin/sawbox" },
-  { path = "/bin/echo", link = "/bin/sawbox" },
-  { path = "/bin/egrep", link = "/bin/sawbox" },
-  { path = "/bin/env", link = "/bin/sawbox" },
-  { path = "/bin/false", link = "/bin/sawbox" },
-  { path = "/bin/fgrep", link = "/bin/sawbox" },
-  { path = "/bin/find", link = "/bin/sawbox" },
-  { path = "/bin/grep", link = "/bin/sawbox" },
-  { path = "/bin/head", link = "/bin/sawbox" },
-  { path = "/bin/kill", link = "/bin/sawbox" },
-  { path = "/bin/ln", link = "/bin/sawbox" },
-  { path = "/bin/ls", link = "/bin/sawbox" },
-  { path = "/bin/md5sum", link = "/bin/sawbox" },
-  { path = "/bin/mkdir", link = "/bin/sawbox" },
-  { path = "/bin/mv", link = "/bin/sawbox" },
-  { path = "/bin/od", link = "/bin/sawbox" },
-  { path = "/bin/printenv", link = "/bin/sawbox" },
-  { path = "/bin/printf", link = "/bin/sawbox" },
-  { path = "/bin/pwd", link = "/bin/sawbox" },
-  { path = "/bin/readlink", link = "/bin/sawbox" },
-  { path = "/bin/realpath", link = "/bin/sawbox" },
-  { path = "/bin/rm", link = "/bin/sawbox" },
-  { path = "/bin/rmdir", link = "/bin/sawbox" },
-  { path = "/bin/sed", link = "/bin/sawbox" },
-  { path = "/bin/seq", link = "/bin/sawbox" },
-  { path = "/bin/sha1sum", link = "/bin/sawbox" },
-  { path = "/bin/sha256sum", link = "/bin/sawbox" },
-  { path = "/bin/sleep", link = "/bin/sawbox" },
-  { path = "/bin/sort", link = "/bin/sawbox" },
-  { path = "/bin/stat", link = "/bin/sawbox" },
-  { path = "/bin/tail", link = "/bin/sawbox" },
-  { path = "/bin/tee", link = "/bin/sawbox" },
-  { path = "/bin/test", link = "/bin/sawbox" },
-  { path = "/bin/touch", link = "/bin/sawbox" },
-  { path = "/bin/tr", link = "/bin/sawbox" },
-  { path = "/bin/true", link = "/bin/sawbox" },
-  { path = "/bin/tty", link = "/bin/sawbox" },
-  { path = "/bin/uname", link = "/bin/sawbox" },
-  { path = "/bin/uniq", link = "/bin/sawbox" },
-  { path = "/bin/wc", link = "/bin/sawbox" },
-  { path = "/bin/which", link = "/bin/sawbox" },
-  { path = "/bin/xargs", link = "/bin/sawbox" },
-  { path = "/bin/yes", link = "/bin/sawbox" },
 ]

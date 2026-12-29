@@ -31,6 +31,25 @@ That fetches the sawos of `sawos.pin`, starts it with every command in `/bin`, a
 runs the cases of `checks/` there. It needs Python 3.11 and `qemu-system-aarch64`.
 There are no symbolic links on sawos, so `ln -s` says that it can't.
 
+Another project gets sawbox into an image of its own by naming it in
+`products.toml`, beside its `sawos.pin`:
+
+```toml
+[sawbox]
+url = "https://github.com/swoodtke/saw-box.git"
+sha = "<the commit to use>"
+```
+
+and including `images/sawbox.toml`, which has the program and its links. `skip`
+leaves out what the image has of its own:
+
+```toml
+[archive]
+include = [ { file = "sawbox:images/sawbox.toml", skip = ["/bin/kill"] } ]
+```
+
+sawbox's `sawlang.pin` and that of the project's sawos have to name one release.
+
 ## Text
 
 Text is UTF-8, whatever `LANG` says. Its order is that of the characters'
