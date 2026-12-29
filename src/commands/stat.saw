@@ -64,6 +64,7 @@ public func run_stat(args: &[SystemText], streams: &var Streams) -> Result<Int, 
         streams.complain(error)
         return 1
     }
+    var accounts = Accounts()
     var status = 0
     for i in first..args.len() {
         let data = try File.metadata(Path(args[i]), follow_links: follows) catch {
@@ -73,14 +74,14 @@ public func run_stat(args: &[SystemText], streams: &var Streams) -> Result<Int, 
         }
         let subject = Subject(name: args[i], data: data)
         if let format = given {
-            let line = try subject.expand(&format.bytes()[..], reads_escapes, &zone) catch {
+            let line = try subject.expand(&format.bytes()[..], reads_escapes, &zone, &var accounts) catch {
                 streams.complain(error)
                 return 1
             }
             try streams.out.write_bytes(line)
             if not reads_escapes { try streams.out.write("\n") }
         } else {
-            try streams.out.write(subject.description(&zone))
+            try streams.out.write(subject.description(&zone, &var accounts))
         }
     }
     status
@@ -98,7 +99,7 @@ struct Subject: NoCopy {
 
 extension Subject {
     // `format` with its fields filled in, or what is wrong with it.
-    func expand(&self, format: &[UInt8], reads_escapes: Bool, zone: &Zone) -> Result<Data, String> {
+    func expand(&self, format: &[UInt8], reads_escapes: Bool, zone: &Zone, accounts: &var Accounts) -> Result<Data, String> {
         var line = Data()
         var i = 0
         while i < format.len() {
@@ -125,7 +126,7 @@ extension Subject {
             i += 1
             let shape = try read_shape(&format, &var i)
             if i == format.len() { return .Err(error: "{shown_part(&format, start, i)}: the field is not complete") }
-            guard let text = self.field(format[i], &shape, &zone) else {
+            guard let text = self.field(format[i], &shape, &zone, &var accounts) else {
                 return .Err(error: "{shown_part(&format, start, i + 1)}: no such field, or not supported")
             }
             // Zeros go before a number alone.
@@ -136,7 +137,7 @@ extension Subject {
     }
 
     // What a letter stands for, or `None` for one that is not known.
-    func field(&self, letter: UInt8, shape: &Shape, zone: &Zone) -> Data? {
+    func field(&self, letter: UInt8, shape: &Shape, zone: &Zone, accounts: &var Accounts) -> Data? {
         let data = self.data
         let created = data.created
         // Only what is told in seconds has parts of them.
@@ -152,7 +153,7 @@ extension Subject {
             case 0x66 -> marked((kind_bits(data.kind) | data.mode).to_string(radix: 16), "0x", &shape),
             case 0x46 -> kind_name(&data),
             case 0x67 -> data.group.to_string(),
-            case 0x47 -> Accounts().text(Party.Group, data.group),
+            case 0x47 -> accounts.text(Party.Group, data.group),
             case 0x68 -> data.links.to_string(),
             case 0x69 -> data.inode.to_string(),
             case 0x6E -> { return self.name.bytes() },
@@ -161,7 +162,7 @@ extension Subject {
             case 0x74 -> marked(data.device_major.to_string(radix: 16), "0x", &shape),
             case 0x54 -> marked(data.device_minor.to_string(radix: 16), "0x", &shape),
             case 0x75 -> data.owner.to_string(),
-            case 0x55 -> Accounts().text(Party.User, data.owner),
+            case 0x55 -> accounts.text(Party.User, data.owner),
             case 0x77 -> if let time = created { moment(time, &zone) } else { "-" },
             case 0x57 -> seconds(created ?? Timestamp(seconds: 0, nanoseconds: 0), shape.places),
             case 0x78 -> moment(data.accessed, &zone),
@@ -185,7 +186,7 @@ extension Subject {
     }
 
     // What is written without a format.
-    func description(&self, zone: &Zone) -> String {
+    func description(&self, zone: &Zone, accounts: &var Accounts) -> String {
         let data = self.data
         var text = StringBuilder()
         var name = tame(self.name.shown())
@@ -199,7 +200,7 @@ extension Subject {
             try! text.append("  Device type: {data.device_major},{data.device_minor}")
         }
         let octal = (0o10000 + data.mode).to_string(radix: 8)
-        try! text.append("\nAccess: ({octal.substring(1, 5)}/{letter_of(data.kind)}{letters_of(data.mode)})  Uid: {data.owner} {Accounts().text(Party.User, data.owner)}  Gid: {data.group} {Accounts().text(Party.Group, data.group)}\n")
+        try! text.append("\nAccess: ({octal.substring(1, 5)}/{letter_of(data.kind)}{letters_of(data.mode)})  Uid: {data.owner} {accounts.text(Party.User, data.owner)}  Gid: {data.group} {accounts.text(Party.Group, data.group)}\n")
         try! text.append("Access: {moment(data.accessed, &zone)}\n")
         try! text.append("Modify: {moment(data.modified, &zone)}\n")
         try! text.append("Change: {moment(data.changed, &zone)}\n")
