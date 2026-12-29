@@ -7,6 +7,7 @@
 //! links. It needs no shell, so it can be the first program of a system that has
 //! nothing else, and it ends with 0 when all is well.
 
+import std.account.{Account}
 import std.data.*
 import std.directory.{Directory}
 import std.env.{Env}
@@ -18,6 +19,9 @@ import std.process.{Command}
 struct Case { line: String, input: String, want: String, status: Int32 }
 
 func cases() -> Vector<Case> {
+    // A system without accounts can't say who has no name.
+    let has_accounts = match Account.user_name(0) { case Ok(_) -> true, case Err(_) -> false }
+    let named = if has_accounts { Case("find D/one/new ! -nouser", "", "D/one/new\n", 0) } else { Case("find D/one/new ! -nouser", "", "", 1) }
     [
         Case("echo a  b", "", "a b\n", 0),
         Case("printf %s-%03d\\n x 7", "", "x-007\n", 0),
@@ -56,6 +60,7 @@ func cases() -> Vector<Case> {
         Case("basename /a/b.c .c", "", "b\n", 0),
         Case("dirname /a/b.c", "", "/a\n", 0),
         Case("xargs -n 2 echo", "a b c\n", "a b\nc\n", 0),
+        Case("xargs -P 2 -n 1 test -n", "a b c\n", "", 0),
         Case("mkdir -p D/one/two", "", "", 0),
         Case("cp W D/one/words", "", "", 0),
         Case("cmp W D/one/words", "", "", 0),
@@ -71,6 +76,8 @@ func cases() -> Vector<Case> {
         Case("touch D/one/new", "", "", 0),
         Case("find D/one -type f", "", "D/one/new\n", 0),
         Case("find D/one -name new -exec cat W ;", "", "pear\napple\nfig\napple\n", 0),
+        Case("find D/one -user 99999", "", "", 0),
+        named,
         Case("cp -R D/one D/five", "", "", 0),
         Case("rmdir D/five", "", "", 1),
         Case("realpath D/five/two/../new", "", "D/five/new\n", 0),

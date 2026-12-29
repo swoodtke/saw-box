@@ -1,0 +1,71 @@
+//! The names of users and groups, which files have by number.
+
+import std.account.{Account}
+import std.path.{SystemText}
+import std.systemerror.{SystemError, SystemErrorKind}
+
+/// Whose names are asked for.
+public enum Party { case User, case Group }
+
+struct Known: NoCopy {
+    id: Int
+    name: SystemText?
+    // Why there was no answer, which is not the answer that nobody has the number.
+    problem: SystemError?
+}
+
+/// Names that were asked for already. A question may go to a server far away, so
+/// each is asked once.
+public struct Accounts: NoCopy {
+    private users: Vector<Known>
+    private groups: Vector<Known>
+}
+
+extension Accounts {
+    /// None yet.
+    public init() -> Accounts { Accounts(users: [], groups: []) }
+
+    /// The name of a user or a group, or `None` where nobody has the number. A
+    /// system that has no accounts is an error of kind `Unsupported`.
+    public func name(&var self, party: Party, id: Int) -> Result<SystemText?, SystemError> {
+        match party { case User -> find(&var self.users, party, id), case Group -> find(&var self.groups, party, id) }
+    }
+
+    /// The name, or the number where none is to be had, for a person to read.
+    public func text(&var self, party: Party, id: Int) -> String {
+        let found = try self.name(party, id) catch { None }
+        if let name = found { name.shown() } else { id.to_string() }
+    }
+}
+
+func find(known: &var Vector<Known>, party: Party, id: Int) -> Result<SystemText?, SystemError> {
+    for i in 0..known.len() {
+        if known[i].id == id {
+            if let problem = known[i].problem { return problem }
+            return known[i].name
+        }
+    }
+    let asked = match party { case User -> Account.user_name(id), case Group -> Account.group_name(id) }
+    let name = try asked catch {
+        try! known.push(Known(id: id, name: None, problem: error))
+        return error
+    }
+    try! known.push(Known(id: id, name: name, problem: None))
+    name
+}
+
+/// The number that a name stands for, or that it is where nobody has the name.
+/// `None` when it is neither. A number needs no accounts to stand for itself, so
+/// a system without them is no error.
+public func account_number(party: Party, name: SystemText) -> Result<Int?, SystemError> {
+    let asked = match party { case User -> Account.user_id(name), case Group -> Account.group_id(name) }
+    let found = try asked catch {
+        if error.kind() != SystemErrorKind.Unsupported { return error }
+        None
+    }
+    if found.is_some() { return found }
+    // A number is digits alone: no sign, and no space.
+    if name.is_empty() { return None }
+    for i in 0..name.len() { if name.byte_at(i) < 0x30 || name.byte_at(i) > 0x39 { return None } }
+    name.shown().to_int()
+}

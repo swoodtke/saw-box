@@ -1,5 +1,6 @@
 //! `stat`.
 
+import sawbox.accounts.{Accounts, Party}
 import sawbox.commands.table.{run_command}
 import sawbox.streams.{Streams}
 import std.directory.{Directory}
@@ -119,10 +120,13 @@ func escapes() {
 
 func whole() {
     let data = known("f")
+    var accounts = Accounts()
+    let group = accounts.text(Party.Group, data.group)
+    run(["-c", "%U:%-30G:", "f"], "{accounts.text(Party.User, data.owner)}:{group}{try! " ".repeat(30 - group.len())}:\n")
     var want = StringBuilder()
     try! want.append("  File: f\n  Size: 5  Blocks: {data.allocated / 512}  regular file\n")
     try! want.append("Device: {data.device}  Inode: {data.inode}  Links: 2\n")
-    try! want.append("Access: (0640/-rw-r-----)  Uid: {data.owner}  Gid: {data.group}\n")
+    try! want.append("Access: (0640/-rw-r-----)  Uid: {data.owner} {accounts.text(Party.User, data.owner)}  Gid: {data.group} {accounts.text(Party.Group, data.group)}\n")
     try! want.append("Access: 1969-12-31 19:00:05.120000000 -0500\nModify: 2009-02-13 18:31:30.123456789 -0500\nChange: ")
     var streams = Streams.memory("stat")
     let args: Vector<String> = ["f", "link", "/dev/null"]
@@ -153,8 +157,7 @@ func mistakes() {
     run(["-c", "%s"], "", complaint: usage, status: 1)
     run(["-f", "f"], "", complaint: "stat: unknown option -f\n{usage}", status: 1)
     run(["-c", "%s", "nothing", "f"], "5\n", complaint: "stat: nothing: No such file or directory\n", status: 1)
-    // The names of an owner and a group are nothing that can be told.
-    let wrong: Vector<(String, String)> = [("%q", "%q"), ("%U", "%U"), ("a%-5Gb", "%-5G"), ("%.2s", "%.2s"), ("%é", "%\\xC3")]
+    let wrong: Vector<(String, String)> = [("%q", "%q"), ("a%-5Cb", "%-5C"), ("%.2s", "%.2s"), ("%é", "%\\xC3")]
     for (format, part) in wrong.iter() { run(["-c", format, "f"], "", complaint: "stat: {part}: no such field, or not supported\n", status: 1) }
     run(["-c", "x%-5", "f"], "", complaint: "stat: %-5: the field is not complete\n", status: 1)
     run(["-c", "%9999s", "f"], "", complaint: "stat: a field of more than 4096 characters: not supported\n", status: 1)

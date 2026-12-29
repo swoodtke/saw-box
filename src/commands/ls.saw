@@ -7,6 +7,7 @@ import std.file.{File, FileKind, FileMetadata}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
 import std.time.{Timestamp, unix_timestamp}
+import accounts.{Accounts, Party}
 import arguments.{read_count}
 import columns.{arrange}
 import date.{format_time}
@@ -69,6 +70,7 @@ struct Request {
     shows_blocks: Bool
     block: Int
     short_sizes: Bool
+    shows_numbers: Bool
     hides_owner: Bool
     hides_group: Bool
     full_time: Bool
@@ -117,7 +119,7 @@ public func run_ls(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
     var request = Request(layout: if to_terminal { Layout.Down } else { Layout.Lines }, is_long: false, key: Key.Name, moment: Moment.Modified,
                           is_reversed: false, directories_first: false, shows_hidden: false, shows_dots: false, is_flat: false, is_deep: false,
                           follows_named: false, follows_all: false, marks_kinds: false, marks_directories: false, shows_inode: false,
-                          shows_blocks: false, block: 512, short_sizes: false, hides_owner: false, hides_group: false, full_time: false,
+                          shows_blocks: false, block: 512, short_sizes: false, shows_numbers: false, hides_owner: false, hides_group: false, full_time: false,
                           quoting: if to_terminal { Quoting.Marked } else { Quoting.Plain }, width: line_width())
     var reader = OptionReader("1ACFHLNRSUXabcdfghiklmnopqrstuw:x", names: "all=a almost-all=A escape=b classify=F dereference=L dereference-command-line=H directory=d full-time=\u{1} group-directories-first=\u{2} hide-control-chars=q human-readable=h inode=i literal=N no-group=o numeric-uid-gid=n recursive=R reverse=r size=s width=w")
     while {
@@ -160,7 +162,10 @@ extension Request {
             case 0x78 -> { self.arrange_as(Layout.Across) },
             case 0x6D -> { self.arrange_as(Layout.Commas) },
             case 0x6C -> { self.is_long = true },
-            case 0x6E -> { self.is_long = true },
+            case 0x6E -> {
+                self.is_long = true
+                self.shows_numbers = true
+            },
             case 0x67 -> {
                 self.is_long = true
                 self.hides_owner = true
@@ -532,11 +537,12 @@ extension Listing {
         var owners = 0
         var groups = 0
         var sizes = 0
+        var accounts = Accounts()
         for i in 0..entries.len() {
             guard let data = entries[i].data else { continue }
             links = links.max(data.links.to_string().len())
-            owners = owners.max(data.owner.to_string().len())
-            groups = groups.max(data.group.to_string().len())
+            owners = owners.max(self.party_text(&var accounts, Party.User, data.owner).len())
+            groups = groups.max(self.party_text(&var accounts, Party.Group, data.group).len())
             sizes = sizes.max(self.size_of(&data).len())
         }
         for i in 0..entries.len() {
@@ -544,9 +550,8 @@ extension Listing {
             var line = items[i].text.slice(0, before)!
             push_text(&var line, "{letter_of(data.kind)}{letters_of(data.mode)} ")
             push_right(&var line, data.links.to_string(), links)
-            // `std` can't tell who has a number, and POSIX then has the number.
-            if not self.request.hides_owner { push_left(&var line, data.owner.to_string(), owners) }
-            if not self.request.hides_group { push_left(&var line, data.group.to_string(), groups) }
+            if not self.request.hides_owner { push_left(&var line, self.party_text(&var accounts, Party.User, data.owner), owners) }
+            if not self.request.hides_group { push_left(&var line, self.party_text(&var accounts, Party.Group, data.group), groups) }
             push_right(&var line, self.size_of(&data), sizes)
             push_text(&var line, "{self.time_text(self.request.time_of(&data))} ")
             try! line.append(items[i].text.slice(before, items[i].text.len())!)
@@ -563,6 +568,11 @@ extension Listing {
             try streams.out.write("\n")
         }
         return
+    }
+
+    // Who has a file.
+    func party_text(&self, accounts: &var Accounts, party: Party, id: Int) -> String {
+        if self.request.shows_numbers { id.to_string() } else { accounts.text(party, id) }
     }
 
     // The size of a file, or the two numbers of a device.

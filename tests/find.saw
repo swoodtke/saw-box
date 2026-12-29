@@ -1,5 +1,6 @@
 //! `find`. What it runs writes for itself, so that is tested on the built program.
 
+import sawbox.accounts.{Accounts, Party}
 import sawbox.commands.table.{run_command}
 import sawbox.streams.{Streams}
 import std.directory.{Directory}
@@ -146,6 +147,12 @@ func numbers() {
     let data = try! File.metadata(Path("t/a.c"))
     check("t -inum {data.inode}", "t/a.c t/d/twin")
     check("t/a.c -user {data.owner} -group {data.group}", "t/a.c")
+    var accounts = Accounts()
+    check("t/a.c -user {accounts.text(Party.User, data.owner)} -group {accounts.text(Party.Group, data.group)}", "t/a.c")
+    check("t/a.c -user {data.owner + 1}", "")
+    check("/dev/null -user root", "/dev/null")
+    check("t/a.c ( -nouser -o -nogroup )", "")
+    check("t/a.c ! -nouser ! -nogroup", "t/a.c")
     check("t/a.c -uid +{data.owner}", "")
     check("t/a.c -gid {data.group}", "t/a.c")
 }
@@ -252,7 +259,7 @@ func mistakes() {
         ("-type fd", "-type fd: must be of b, c, d, f, l, p and s"), ("-type f,", "-type f,: must be of b, c, d, f, l, p and s"), ("-perm 9", "-perm 9: not a mode"), ("-size x", "-size x: not a number"),
         ("-size 1x", "-size 1x: not a number"), ("-size c", "-size : not a number"), ("-mtime +", "-mtime +: not a number"), ("-links 1.5", "-links 1.5: not a number"), ("-maxdepth -1", "-maxdepth -1: not a number"),
         ("-newer none", "-newer none: No such file or directory"), ("-newermt never", "-newermt never: not a date"), ("-newerxy t", "-newerxy: no such primary, or not supported"),
-        ("-user root", "-user root: only a number is supported"), ("-exec echo", "-exec: a ; is missing at its end"), ("-exec echo x +", "-exec: a ; is missing at its end"), ("-exec ;", "-exec: a command is missing"),
+        ("-user no-one", "-user no-one: no such user"), ("-group no-one", "-group no-one: no such group"), ("-user +0", "-user +0: no such user"), ("-exec echo", "-exec: a ; is missing at its end"), ("-exec echo x +", "-exec: a ; is missing at its end"), ("-exec ;", "-exec: a command is missing"),
         ("( -name x", ") is missing"), ("-name x )", "): not expected here"), ("-name x -o", "an expression is missing at the end"), ("!", "an expression is missing at the end"),
         ("-o -name x", "-o: no such primary, or not supported"), ("-name x y", "y: no such primary, or not supported"), ("-ok echo \{} +", "-ok: a ; is missing at its end")
     ]

@@ -4,6 +4,7 @@ import std.data.{Data}
 import std.file.{File, FileKind, FileMetadata}
 import std.path.{Path, SystemText}
 import std.time.{Timestamp}
+import accounts.{Accounts, Party}
 import date.{format_time}
 import escapes.{EscapeStyle, read_escape}
 import input.{reason}
@@ -35,7 +36,7 @@ struct Shape {
 /// `--printf` none, but it reads escapes. `-L` follows links.
 ///
 /// `%n` is the name, `%s` the size, `%a` and `%A` the mode, `%F` the kind, `%u` and
-/// `%g` the owner and the group, `%h` how many names it has, `%i` and `%d` its
+/// `%g` the owner and the group, `%U` and `%G` their names, `%h` how many names it has, `%i` and `%d` its
 /// number and its disk's, `%b` how many blocks it takes and `%B` of what size.
 /// `%x`, `%y`, `%z` and `%w` say when it was read, written, changed and made, and
 /// `%X` to `%W` the same in seconds.
@@ -151,6 +152,7 @@ extension Subject {
             case 0x66 -> marked((kind_bits(data.kind) | data.mode).to_string(radix: 16), "0x", &shape),
             case 0x46 -> kind_name(&data),
             case 0x67 -> data.group.to_string(),
+            case 0x47 -> Accounts().text(Party.Group, data.group),
             case 0x68 -> data.links.to_string(),
             case 0x69 -> data.inode.to_string(),
             case 0x6E -> { return self.name.bytes() },
@@ -159,6 +161,7 @@ extension Subject {
             case 0x74 -> marked(data.device_major.to_string(radix: 16), "0x", &shape),
             case 0x54 -> marked(data.device_minor.to_string(radix: 16), "0x", &shape),
             case 0x75 -> data.owner.to_string(),
+            case 0x55 -> Accounts().text(Party.User, data.owner),
             case 0x77 -> if let time = created { moment(time, &zone) } else { "-" },
             case 0x57 -> seconds(created ?? Timestamp(seconds: 0, nanoseconds: 0), shape.places),
             case 0x78 -> moment(data.accessed, &zone),
@@ -196,7 +199,7 @@ extension Subject {
             try! text.append("  Device type: {data.device_major},{data.device_minor}")
         }
         let octal = (0o10000 + data.mode).to_string(radix: 8)
-        try! text.append("\nAccess: ({octal.substring(1, 5)}/{letter_of(data.kind)}{letters_of(data.mode)})  Uid: {data.owner}  Gid: {data.group}\n")
+        try! text.append("\nAccess: ({octal.substring(1, 5)}/{letter_of(data.kind)}{letters_of(data.mode)})  Uid: {data.owner} {Accounts().text(Party.User, data.owner)}  Gid: {data.group} {Accounts().text(Party.Group, data.group)}\n")
         try! text.append("Access: {moment(data.accessed, &zone)}\n")
         try! text.append("Modify: {moment(data.modified, &zone)}\n")
         try! text.append("Change: {moment(data.changed, &zone)}\n")

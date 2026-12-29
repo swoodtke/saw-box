@@ -1,5 +1,6 @@
 //! `ls`, its columns, its sizes, and how it shows a name.
 
+import sawbox.accounts.{Accounts, Party}
 import sawbox.columns.{arrange}
 import sawbox.commands.table.{run_command}
 import sawbox.names.{as_name}
@@ -198,12 +199,22 @@ func layouts() {
 
 func long() {
     let data = try! File.metadata(Path("a"))
-    let who = "{data.owner} {data.group}"
+    var accounts = Accounts()
+    let owner = accounts.text(Party.User, data.owner)
+    let group = accounts.text(Party.Group, data.group)
+    let who = "{owner} {group}"
     check("-l a", "-rwxr-xr-x 1 {who} 1 Sep 13  2020 a\n")
-    check("-g a", "-rwxr-xr-x 1 {data.group} 1 Sep 13  2020 a\n")
-    check("-o a", "-rwxr-xr-x 1 {data.owner} 1 Sep 13  2020 a\n")
+    check("-g a", "-rwxr-xr-x 1 {group} 1 Sep 13  2020 a\n")
+    check("-o a", "-rwxr-xr-x 1 {owner} 1 Sep 13  2020 a\n")
     check("-go a", "-rwxr-xr-x 1 1 Sep 13  2020 a\n")
-    check("-n a", "-rwxr-xr-x 1 {who} 1 Sep 13  2020 a\n")
+    let numbered: Vector<String> = ["-n a", "-nl a", "-ln a"]
+    for numbers in numbered { check(numbers, "-rwxr-xr-x 1 {data.owner} {data.group} 1 Sep 13  2020 a\n") }
+    check("-ng a", "-rwxr-xr-x 1 {data.group} 1 Sep 13  2020 a\n")
+    // Names stand at the left of their columns.
+    let two = try! listing("-l a /dev/null").trim().split("\n")
+    let first = two[0].index_of(" {if two[0].ends_with("null") { "root" } else { owner }} ")
+    let second = two[1].index_of(" {if two[1].ends_with("null") { "root" } else { owner }} ")
+    assert(first.is_some() && first == second, "ls -l a /dev/null: {two[0]}, {two[1]}")
     check("-lF a", "-rwxr-xr-x 1 {who} 1 Sep 13  2020 a*\n")
     check("-lu a", "-rwxr-xr-x 1 {who} 1 Nov 14  2023 a\n")
     check("-i -l a", "{data.inode} -rwxr-xr-x 1 {who} 1 Sep 13  2020 a\n")

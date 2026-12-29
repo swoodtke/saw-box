@@ -1,0 +1,36 @@
+//! The names of users and groups.
+
+import sawbox.accounts.{Accounts, Party, account_number}
+import sawbox.names.{as_name}
+import std.process.{Command}
+
+func ask(option: String) -> String {
+    var command = Command(program: "id")
+    try! command.arg(option)
+    (try! command.output()).stdout.trim()
+}
+
+// A number that nobody has.
+static NOBODY: Int = 3_999_999_999
+
+func main() {
+    let user = ask("-u").to_int()!
+    let group = ask("-g").to_int()!
+    var accounts = Accounts()
+    // Twice, since the second answer is kept from the first.
+    for _ in 0..2 {
+        assert(accounts.text(Party.User, 0) == "root", "user 0")
+        assert(accounts.text(Party.User, user) == ask("-un"), "user {user}")
+        assert(accounts.text(Party.Group, group) == ask("-gn"), "group {group}")
+        assert((try! accounts.name(Party.User, NOBODY)).is_none(), "a user that isn't")
+        assert((try! accounts.name(Party.Group, NOBODY)).is_none(), "a group that isn't")
+        assert(accounts.text(Party.User, NOBODY) == "3999999999", "its text")
+    }
+    let wanted: Vector<(String, Int?)> = [("root", 0), ("17", 17), ("0017", 17), ("4000059", 4_000_059), ("", None), ("no such user", None), ("+5", None), ("-5", None), ("5x", None), (" 5", None),
+                                          ("99999999999999999999", None)]
+    for (name, number) in wanted.iter() {
+        assert((try! account_number(Party.User, as_name(name))) == number, "user <{name}>")
+    }
+    assert((try! account_number(Party.Group, as_name(ask("-gn")))) == group, "group {ask("-gn")}")
+    assert((try! account_number(Party.Group, as_name("no such group"))).is_none(), "no group")
+}

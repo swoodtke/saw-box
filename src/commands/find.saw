@@ -5,6 +5,7 @@ import std.file.{File, FileAccess, FileKind, FileMetadata}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemError}
 import std.time.{Timestamp}
+import accounts.{Accounts, Party, account_number}
 import arguments.{read_count}
 import input.{is_loop, reason}
 import launching.{launch}
@@ -29,7 +30,7 @@ enum Kind {
     case True, case False,
     case Name, case WholePath, case Link,
     case Type, case Mode, case Permits,
-    case Links, case Inode, case User, case Group, case Size,
+    case Links, case Inode, case User, case Group, case NoUser, case NoGroup, case Size,
     case Accessed, case Changed, case Modified, case Newer, case Same, case Empty,
     case Print, case Delete, case Run, case RunMany, case Ask, case Prune, case Quit
 }
@@ -108,6 +109,7 @@ struct Finder: NoCopy {
     follows_all: Bool
     now: Timestamp
     prompter: Prompter
+    accounts: Accounts
     to_terminal: Bool
     // What the part in hand has said: not to go into this one, and to end.
     prunes: Bool
@@ -119,8 +121,7 @@ struct Finder: NoCopy {
 /// expression for each file, and writes its name when that is true and has done
 /// nothing by itself.
 ///
-/// It has POSIX's primaries, but for the names of users and groups, and of the
-/// rest `-delete`, `-empty`, `-executable`, `-false`, `-inum`, `-lname`,
+/// It has POSIX's primaries, and of the rest `-delete`, `-empty`, `-executable`, `-false`, `-inum`, `-lname`,
 /// `-maxdepth`, `-mindepth`, `-mmin` and its like, `-newerXY`, `-not`, `-quit`,
 /// `-readable`, `-samefile`, `-true`, `-writable`, and those of them with an `i`.
 ///
@@ -157,7 +158,7 @@ public func run_find(args: &[SystemText], streams: &var Streams) -> Result<Int, 
         return 1
     }
     let to_terminal = streams.out.is_terminal()
-    var finder = Finder(expression: move expression, follows_named: follows_named, follows_all: follows_all, now: Timestamp.now(), prompter: Prompter(),
+    var finder = Finder(expression: move expression, follows_named: follows_named, follows_all: follows_all, now: Timestamp.now(), prompter: Prompter(), accounts: Accounts(),
                         to_terminal: to_terminal, prunes: false, is_over: false, status: 0)
     if end == first { try finder.search(as_name("."), &var streams) }
     for i in first..end { if not finder.is_over { try finder.search(args[i], &var streams) } }
@@ -297,8 +298,10 @@ extension Expression {
             case "-inum" -> { found = try counts(Kind.Inode, name, try self.value(name, &args)) },
             case "-uid" -> { found = try counts(Kind.User, name, try self.value(name, &args)) },
             case "-gid" -> { found = try counts(Kind.Group, name, try self.value(name, &args)) },
-            case "-user" -> { found = try owned(Kind.User, name, try self.value(name, &args)) },
-            case "-group" -> { found = try owned(Kind.Group, name, try self.value(name, &args)) },
+            case "-user" -> { found = try owned(Kind.User, Party.User, name, try self.value(name, &args)) },
+            case "-group" -> { found = try owned(Kind.Group, Party.Group, name, try self.value(name, &args)) },
+            case "-nouser" -> { found.kind = Kind.NoUser },
+            case "-nogroup" -> { found.kind = Kind.NoGroup },
             case "-size" -> { found = try read_size(try self.value(name, &args)) },
             case "-atime" -> { found = try aged(Moment.Accessed, DAY, name, try self.value(name, &args)) },
             case "-ctime" -> { found = try aged(Moment.Changed, DAY, name, try self.value(name, &args)) },
@@ -449,9 +452,10 @@ func counts(kind: Kind, name: String, value: SystemText) -> Result<Primary, Stri
     .Ok(value: move found)
 }
 
-func owned(kind: Kind, name: String, value: SystemText) -> Result<Primary, String> {
-    if read_count(value.shown()).is_none() { return "{name} {value.shown()}: only a number is supported" }
-    counts(kind, name, value)
+func owned(kind: Kind, party: Party, name: String, value: SystemText) -> Result<Primary, String> {
+    let found = try account_number(party, value) catch { return "{name} {value.shown()}: {reason(error)}" }
+    guard let id = found else { return "{name} {value.shown()}: no such {match party { case User -> "user", case Group -> "group" }}" }
+    counts(kind, name, as_name(id.to_string()))
 }
 
 func aged(moment: Moment, unit: Int, name: String, value: SystemText) -> Result<Primary, String> {
@@ -613,6 +617,17 @@ extension Finder {
         }
     }
 
+    // Whether nobody has the number. Without an answer the search ends, since either
+    // guess could have a file removed that should stay.
+    func has_no_name(&var self, party: Party, id: Int, name: String, streams: &var Streams) -> Bool {
+        let found = try self.accounts.name(party, id) catch {
+            self.fail("{name}: {reason(error)}", &var streams)
+            self.is_over = true
+            return false
+        }
+        found.is_none()
+    }
+
     func holds_one(&var self, place: Int, subject: &Subject, streams: &var Streams) -> Result<Bool, OutputError> {
         let data = subject.data
         match self.expression.primaries[place].kind {
@@ -640,6 +655,8 @@ extension Finder {
             case Inode -> data.inode <= Int.max as UInt64 && self.is_so_many(place, data.inode as Int),
             case User -> self.is_so_many(place, data.owner),
             case Group -> self.is_so_many(place, data.group),
+            case NoUser -> self.has_no_name(Party.User, data.owner, "-nouser", &var streams),
+            case NoGroup -> self.has_no_name(Party.Group, data.group, "-nogroup", &var streams),
             case Size -> {
                 let unit = self.expression.primaries[place].unit
                 self.is_so_many(place, data.size / unit + (if data.size % unit > 0 { 1 } else { 0 }))
