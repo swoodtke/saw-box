@@ -247,6 +247,8 @@ func follow(options: String, steps: String, want: String, complaints: String = "
 func following() {
     // What is added comes at once, whole line or not.
     follow("-f f", "see 1; echo 3 >>f; see '1\n3'; printf 4 >>f; see '1\n3\n4'; echo 5 >>f; see '1\n3\n45'", "1\n3\n45\n")
+    // The system tells of it: the next look is long after `see` gives up.
+    follow("-s 30 -f f", "see 1; echo 3 >>f; see '1\n3'; echo 4 >>f; see '1\n3\n4'", "1\n3\n4\n")
     // Or a whole character.
     follow("-f f", "see 1; printf '\\342\\202' >>f; see \"$(printf '1\\n\\342\\202')\"; printf '\\254\\n' >>f; see '1\n€'", "1\n€\n")
     // A file that was written anew is read from its beginning.

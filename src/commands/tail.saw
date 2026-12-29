@@ -1,6 +1,6 @@
 //! `tail`.
 
-import std.file.{File}
+import std.file.{File, FileWatch}
 import std.path.{Path, SystemText}
 import std.data.{Data}
 import std.systemerror.{SystemError}
@@ -14,8 +14,8 @@ import streams.{OutputError, Streams}
 
 // How much is read at once on the way back from the end of a file.
 static BLOCK: Int = 1 << 16
-// How long `-f` waits before it looks again, in nanoseconds, and the least it
-// may be told to: `std` has nothing that wakes a program when a file grows.
+// How long `-f` waits before it looks again at several files or at names, in
+// nanoseconds, and the least it may be told to.
 static INTERVAL: Int = 100_000_000
 static LEAST_INTERVAL: Int = 1_000_000
 
@@ -355,6 +355,10 @@ func write_reversed(all: Data, count: Int, streams: &var Streams) -> Result<Void
 func follow(files: &var Vector<Followed>, request: &Request, titled: Bool, last_written: Int,
             streams: &var Streams) -> Result<Void, OutputError> {
     var last = last_written
+    // The system says when one file changes. Of several, and of names, each is looked
+    // at again and again.
+    var watch: FileWatch? = None
+    if files.len() == 1 && not request.by_name && let input = files[0].input { watch = input.watch() }
     while not files.is_empty() {
         var quiet = true
         // The one that was written last comes first, and needs no title.
@@ -379,6 +383,8 @@ func follow(files: &var Vector<Followed>, request: &Request, titled: Bool, last_
         try streams.out.flush()
         if quiet {
             if not request.by_name && not any_open(&files) { return }
+            // What another machine writes to a disk that is shared is not told of.
+            if &var change = watch && change.wait(timeout: Duration.ms(1000)).is_ok() { continue }
             sleep(Duration.ns(request.interval as UInt64))
         }
     }

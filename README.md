@@ -46,8 +46,8 @@ Linux takes the two for a newline.
 
 Each of these waits for something in Saw's standard library:
 
-- `tail -f` looks for more ten times a second, since nothing tells it of a
-  change.
+- `tail -F`, and `tail -f` of several files, look for more ten times a second:
+  `std` waits for one file alone.
 - `find` finds nothing in a path longer than the system takes.
 - `find -L` has no `-delete`, which could take files outside the tree.
 - `sed` has no `\U`, `\L`, `\u`, `\l` and `\E` in a replacement.

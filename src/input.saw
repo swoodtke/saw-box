@@ -1,7 +1,7 @@
 //! Where a command reads: a file, or standard input, a piece at a time.
 
 import std.data.{Data}
-import std.file.{File, FileMetadata}
+import std.file.{File, FileMetadata, FileWatch}
 import std.path.{Path, SystemText}
 import std.systemerror.{SystemError, SystemErrorKind}
 
@@ -69,6 +69,13 @@ extension Input {
 
     /// What is known of the file it is, or `None` for a test's.
     public func metadata(&self) -> FileMetadata? { if let file = self.file { try? file.metadata() } else { None } }
+
+    /// Watches a file that has a place for what is written to it from now on. `None`
+    /// for what has none, and where the system can't.
+    public func watch(&self) -> FileWatch? {
+        if self.place().is_none() { return None }
+        if let file = self.file { try? file.watch() } else { None }
+    }
 
     /// Goes to the byte that `offset` others come before, in an input that has a
     /// place.
