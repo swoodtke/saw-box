@@ -7,7 +7,7 @@ import std.path.{Path, SystemText}
 import std.process as process
 import std.process.{Child, ExitStatus, Process}
 import std.signal.{Signal, SystemSignal}
-import std.systemerror.{SystemErrorKind}
+import std.systemerror.{SystemError, SystemErrorKind}
 import std.task.{yield_now}
 import input.{Input, reason}
 import names.{as_name, joined}
@@ -394,6 +394,7 @@ extension Runner {
         if args.is_empty() { return self.run_nothing(&assignments, &redirections, &var state) }
         let shown = args.copy()
         let way = without_command(&var args, self.shell.functions.get(as_name("command")).is_some())
+        if args.len() > 1 && args[0].is("exec") && args[1].is("--") { let _ = args.remove(at: 1) }
         let kind = if args.is_empty() { Builtin.Ordinary } else { builtin(&args[0]) }
         let is_special = kind == Builtin.Special && not way.is_plain
         let replaces = args.len() > 1 && args[0].is("exec")
@@ -512,12 +513,11 @@ extension Runner {
             return
         }
         if args[0].is("exec") && args.len() > 1 {
-            // The program can't take the shell's place, so the shell ends after it.
             var rest: Vector<SystemText> = []
             for i in 1..args.len() { try! rest.push(args[i]) }
-            self.shell.traps[AT_EXIT] = None
-            self.run_program(&rest, None, &var state)
-            return Stop.Exit
+            // It comes back only without a program, which ends a script and no prompt.
+            let _ = self.start_program(&rest, None, true, &var state)
+            return if self.shell.is_interactive { Stop.Mistake } else { Stop.Exit }
         }
         if way.is_plain && kind != Builtin.Other {
             let ended = self.run_own(&args, &var state)
@@ -773,7 +773,7 @@ extension Runner {
     }
 
     func run_program(&var self, args: &Vector<SystemText>, program: SystemText?, state: &var State) {
-        let started = self.start_program(&args, program, &var state)
+        let started = self.start_program(&args, program, false, &var state)
         self.finish(move started, &var state)
     }
 
@@ -813,8 +813,9 @@ extension Runner {
     }
 
     // Starts a program with the files of the shell: the first argument, by the `PATH` it
-    // gets, or `program` when that was found another way. Complains when it can't.
-    func start_program(&var self, args: &Vector<SystemText>, program: SystemText?, state: &var State) -> Child? {
+    // gets, or `program` when that was found another way. Complains when it can't. With
+    // `replaces` it comes in the place of the shell.
+    func start_program(&var self, args: &Vector<SystemText>, program: SystemText?, replaces: Bool, state: &var State) -> Child? {
         var command = process.Command(program: program ?? args[0])
         for i in 1..args.len() { try! command.arg(args[i]) }
         command.clear_env()
@@ -827,8 +828,8 @@ extension Runner {
             state.status = NOT_RUN
             return None
         }
-        try command.spawn() catch {
-            if error.kind() == SystemErrorKind.NotExecutable && let path = find_program(program ?? args[0], state.value(&as_name("PATH"))) { return self.start_script(path, &args, &var state) }
+        try started(&command, replaces) catch {
+            if error.kind() == SystemErrorKind.NotExecutable && let path = find_program(program ?? args[0], state.value(&as_name("PATH"))) { return self.start_script(path, &args, replaces, &var state) }
             let is_missing = error.kind() == SystemErrorKind.NotFound
             let is_name = is_missing && args[0].index_of("/").is_none()
             self.shell.complain("{args[0].shown()}: {if is_name { "not found" } else { reason(error) }}", &state)
@@ -861,12 +862,12 @@ extension Runner {
         self.shell.calls += 1
         let text = packed(&self.shell, &state, script)
         self.shell.calls -= 1
-        self.start_shell(text, &var state)
+        self.start_shell(text, false, &var state)
     }
 
     // Starts a script that doesn't say what is to run it. That is a shell which knows of
     // this one what any program does.
-    func start_script(&var self, path: SystemText, args: &Vector<SystemText>, state: &var State) -> Child? {
+    func start_script(&var self, path: SystemText, args: &Vector<SystemText>, replaces: Bool, state: &var State) -> Child? {
         var script = Data()
         var input = try Input.open(path) catch {
             self.shell.complain("{path.shown()}: {reason(error)}", &state)
@@ -888,11 +889,11 @@ extension Runner {
         for name in state.names().iter() { if let variable = state.variable(&name) && variable.is_exported { other.restore(name, variable) } }
         var shell = Shell()
         shell.calls = self.shell.calls + 1
-        self.start_shell(packed(&shell, &other, script), &var state)
+        self.start_shell(packed(&shell, &other, script), replaces, &var state)
     }
 
     // Starts a shell with what `packed` made for it, and the files of this one.
-    func start_shell(&var self, text: Data, state: &var State) -> Child? {
+    func start_shell(&var self, text: Data, replaces: Bool, state: &var State) -> Child? {
         var command = process.Command(program: self.shell.program)
         let number = self.shell.files.free_number()
         try! command.arg(subshell_argument(number))
@@ -909,7 +910,7 @@ extension Runner {
             return None
         }
         try! command.pass(move given, number: number)
-        try command.spawn() catch {
+        try started(&command, replaces) catch {
             self.shell.complain("a subshell: {reason(error)}", &state)
             state.status = NOT_RUN
             return None
@@ -926,7 +927,7 @@ extension Runner {
                 if not args.is_empty() && builtin(&args[0]) == Builtin.Other && self.shell.functions.get(args[0]).is_none() {
                     var outer = self.shell.files.copied()
                     if state.has_option("x") { self.trace(&args, &var outer, &var state) }
-                    let started = if self.redirect(&command.redirections, &var state) { self.start_program(&args, None, &var state) } else { None }
+                    let started = if self.redirect(&command.redirections, &var state) { self.start_program(&args, None, false, &var state) } else { None }
                     self.shell.files = move outer
                     return move started
                 }
@@ -1064,6 +1065,11 @@ extension Runner {
         self.finish(move started, &var state)
         text
     }
+}
+
+func started(command: &process.Command, replaces: Bool) -> Result<Child, SystemError> {
+    if replaces { try command.exec() }
+    command.spawn()
 }
 
 // Whether `set -e` goes by the status of a pipeline. In a compound command it has gone by

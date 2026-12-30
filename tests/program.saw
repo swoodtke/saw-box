@@ -530,6 +530,11 @@ func shells() {
     check("$b/sh -c 'x=$(head -c 70000 /dev/zero | tr \"\\0\" a); (sleep 0.1; echo $\{#x} >$0) &' $b/long; for i in $(seq 1000); do [ -s $b/long ] && break; sleep 0.01; done; cat $b/long; rm $b/long", "70000\n")
     // Nothing of that is left in `TMPDIR`, which need not be there.
     check("mkdir $b/here; for i in here none; do TMPDIR=$b/$i $b/sh -c 'x=$(head -c 70000 /dev/zero | tr \"\\0\" a); (echo $\{#x})'; done; ls $b/here; rmdir $b/here", "70000\n70000\n")
+    // `exec` and `env` have the program in their place, so it has their number. One without
+    // `#!` is another shell then, and what was started before is still running.
+    check("exec 2>/dev/null; echo 'echo $$ $# $x' >$b/own; chmod +x $b/own; for i in 'exec sh -c \"echo \\$\\$\"' 'exec $0 sh -c \"echo \\$\\$\"' 'exec $1' 'x=5 exec $1 a' '(exec none); exec $0 -u y $1'; do $b/sh -c \"echo \\$\\$; $i\" $b/env $b/own; done | \{ while read a && read b c; do [ $a = $\{b% *} ] && echo same $c; done; }; rm $b/own", "same\nsame\nsame 0\nsame 1 5\nsame 0\n")
+    check("$b/sh -c '(sleep 0.2; echo late) & exec sh -c \"echo first; sleep 0.6\"'; $b/sh -c 'exec 3>$0; echo a >&3; exec sh -c \"echo b >&3\"' $b/three; cat $b/three; rm $b/three", "first\nlate\na\nb\n")
+    check("exec 2>/dev/null; $b/env sleep 9 & kill $!; wait $!; echo $?; trap '' INT; $b/sh -c 'exec sh -c \"kill -INT \\$\\$; echo on\"'", "143\non\n")
     // One that was sent to the program alone is not for the script.
     check("$b/sh -c 'sh -c \"kill -INT \\$\\$\"; echo $?'", "130\n")
 }
@@ -595,6 +600,8 @@ func typing() {
     let looks = "tail -n 1 mine; ls .sh_history; grep -c 2004h log | grep -c '^[1-9]'; grep -c 2004l log | grep -c '^[1-9]'; tr '\\r' '|' <log | grep -c 'm        |' | grep -c '^[1-9]'"
     check("(exec 2>/dev/null; {start}; {asks}; {setting}; (shown '~ $ '; {little.join("; ")}) | {ends}; cat out; echo; {looks}); rm -r $b/home",
           "env\n0\n130\ndropped\nquit\n1\nend 0\n\necho $? >>out; exit\n1\n1\n1\n")
+    // `exec` leaves nothing of the shell, and one that fails leaves all of it.
+    check("(exec 2>/dev/null; {start}; (shown '~ $ '; say 'trap \"echo bye >>out\" EXIT; exec none\\r'; shown 'none: not found'; say 'echo $? >>out; exec sh -c \"echo in >>out; exit 3\"\\r'; lines 2) | {ends}; cat out); rm -r $b/home", "127\nin\nend 3\n")
     // The files that are read first may end the shell, or put a program in its place.
     check("mkdir $b/home; echo 'exit 4' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo no'; echo $?; echo 'x=on; false' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo $x $?'; HOME=$b/home $b/sh -c 'echo $x'; rm -r $b/home", "4\non 0\n\n")
     // A name that begins with `-` is how `login` asks for them.

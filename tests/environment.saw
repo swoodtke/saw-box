@@ -45,7 +45,8 @@ func running() {
     check("A=1 $b/env -u A B=2 sh -c 'echo $A,$B,$1' x -u", ",2,-u\n")
     check("$b/env -i A=1 $b/env", "A=1\n")
     check("$b/env -- sh -c 'exit 7'", "", status: 7)
-    check("$b/env sh -c 'kill -9 $$'", "", status: 137)
+    // The shell sees the signal itself, and says so.
+    check("exec 2>/dev/null; $b/env sh -c 'kill -9 $$'", "", status: 137)
     check("echo in | $b/env cat", "in\n")
     // A script that doesn't say what runs it.
     check("d=.build/test-environment; echo 'echo got $1' >$d/script; chmod +x $d/script; $b/env $d/script x", "got x\n")
@@ -90,7 +91,7 @@ func ignored_signals() {
     check("{each}; $b/env sh -c {kill} $s; done", all)
     check("{each}; echo $s | $b/xargs sh -c {kill}; done", all)
     check("{each}; $b/find .build/test-environment -prune -exec sh -c {kill} $s \\;; done", all)
-    check("$b/env sh -c {kill} HUP", "", status: 129)
+    check("exec 2>/dev/null; $b/env sh -c {kill} HUP", "", status: 129)
     check("echo HUP | $b/xargs sh -c {kill} 2>/dev/null", "", status: 125)
 }
 
@@ -102,9 +103,9 @@ func keys() {
         check("exec 2>/dev/null; set -m; $b/env sh -c '{command}' $b/ready & for i in $(seq 1000); do [ -e $b/ready ] && break; sleep 0.01; done; kill -{name} -$!; wait $!; s=$?; rm $b/ready; exit $s",
               "caught 1\n", status: 7)
     }
-    // A shell ends its script when a command ends by Ctrl-C, and has to see that it did.
+    // Who started `env` sees how the command ended.
     assert(end_of("INT") == ExitStatus.Signaled(number: 2), "INT")
-    assert(end_of("TERM") == ExitStatus.Exited(code: 143), "TERM")
+    assert(end_of("TERM") == ExitStatus.Signaled(number: 15), "TERM")
 }
 
 func end_of(name: String) -> ExitStatus {

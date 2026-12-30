@@ -58,6 +58,7 @@ func cases() -> Vector<Case> {
         Case("sh -c echo\tin;exit\t3", "", "in\n", 3),
         Case("sh -c x=$(echo\ta;echo\tb);echo\t\"$x\"|cat;f()\{\t(return\t4);};f", "", "a\nb\n", 4),
         Case("sh -c cat\t<<<text;i=0;while\t[\t$i\t-lt\t3\t];do\ti=$((i+1));echo\t$i;done|tail\t-n\t1", "", "text\n3\n", 0),
+        Case("sh -c echo\ta;exec\tenv\tx=5\tprintenv\tx;echo\tno", "", "a\n5\n", 0),
         Case("sh -c trap\t'echo\tbye'\tEXIT;false\t&\twait\t$!;echo\t$?;exec\t3>/tmp/sh;echo\tx\t>&3;cat\t</tmp/sh;rm\t/tmp/sh", "", "1\nx\nbye\n", 0),
         Case("sh", "read\tx\nline\necho\t$x", "line\n", 0),
         // More than a pipe takes, so it goes by a file whose name is gone.

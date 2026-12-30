@@ -261,7 +261,8 @@ func builtins() {
     check("x=1; unset x; echo \"<$x>\"; x=2; unset -v x; echo \"<$x>\"; unset none; echo $?", "<>\n<>\n0\n")
     check("readonly x=1; unset x; echo no", "", complaint: "sh: line 1: unset: x: is read-only\n", status: 2)
     check("unset -x y; echo no", "", complaint: "sh: line 1: unset: unknown option -x\n", status: 2)
-    check("exec /bin/sh -c 'echo in; exit 3'; echo no", "in\n", status: 3)
+    // In a subshell, for it would take the place of this test.
+    check("(exec /bin/sh -c 'echo in; exit 3'; echo no)", "in\n", status: 3)
     check("exec none; echo no", "", complaint: "sh: line 1: none: not found\n", status: 127)
 }
 
@@ -520,9 +521,11 @@ func endings() {
     check("trap 'echo bye' EXIT; (echo sub); x=$(echo in); echo $x; (trap 'echo own' EXIT; exit 2); echo $?", "sub\nin\nown\n2\nbye\n")
     check("trap 'echo bye' EXIT; set -e; false; echo no", "bye\n", status: 1)
     check("trap 'echo bye' EXIT; readonly x; x=1", "bye\n", complaint: "sh: line 1: x: is read-only\n", status: 2)
-    check("a=5 exec /usr/bin/printenv a", "5\n")
-    // `exec` leaves no shell to end.
-    check("trap 'echo bye' EXIT; exec /bin/echo in", "in\n")
+    check("(a=5 exec /usr/bin/printenv a)", "5\n")
+    // `exec` leaves no shell to end, unless it fails.
+    check("(trap 'echo bye' EXIT; exec -- /bin/echo in)", "in\n")
+    check("trap 'echo bye' EXIT; exec none; echo no", "bye\n", complaint: "sh: line 1: none: not found\n", status: 127)
+    check("exec -- >f; echo a; /bin/cat f >&2", "", complaint: "a\n")
 }
 
 // `local`
