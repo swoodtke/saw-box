@@ -24,6 +24,19 @@ public enum Stop {
     case Mistake
 }
 
+/// What is left to do for a builtin when it is done itself.
+public enum Outcome {
+    case Done,
+    /// The text of `eval`, to be run as if it stood there.
+    case Evaluate(text: Data),
+    /// What a file holds that `.` was given.
+    case Source(text: Data),
+    /// Old lines that `fc` is to run again.
+    case Again(text: Data),
+    /// Old lines that are to go through an editor first.
+    case Edit(text: Data, editor: SystemText)
+}
+
 /// The task that looks out for the signal of a condition.
 public struct Lookout: NoCopy { condition: Int, task: Task<Void> }
 
@@ -72,6 +85,8 @@ public struct Shell: NoCopy {
     is_at_prompt: Bool,
     is_interrupted: Bool,
     history: Arc<Mutex<History>>,
+    /// Whether that is empty because this is a subshell of one that has lines.
+    lacks_lines: Bool,
     /// Whether what a builtin writes goes to another command, which may have enough of it.
     may_break: Bool,
     /// Whether an expansion has left the status of a command of its own.
@@ -82,7 +97,7 @@ extension Shell {
     /// A shell with the program's own streams and nothing defined.
     public init() -> Shell {
         Shell(functions: {:}, aliases: Aliases(), files: Files(), loops: 0, calls: 0, frames: [], depth: 0, program: "", keeps_line: false, conditions: 0, is_background: false, jobs: [], ended: [],
-              traps: [None, None, None, None, None, None, None, None], shows_old_traps: false, board: Board(), watched: 0, lookouts: [], is_interactive: false, is_at_prompt: false, is_interrupted: false, history: try! Arc(value: Mutex(value: History(most: 1))), may_break: false, has_substituted: false)
+              traps: [None, None, None, None, None, None, None, None], shows_old_traps: false, board: Board(), watched: 0, lookouts: [], is_interactive: false, is_at_prompt: false, is_interrupted: false, history: try! Arc(value: Mutex(value: History(most: 1))), lacks_lines: false, may_break: false, has_substituted: false)
     }
 
     func deinit(&var self) {

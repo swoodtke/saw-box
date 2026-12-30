@@ -1,0 +1,177 @@
+//! `fc` and `history`, which show old lines and run them again.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import names.{as_name}
+import prompt.history.{place_of}
+import shell.{Outcome, Shell, add, digits}
+import state.{State}
+
+// How many lines `fc -l` shows when nobody says.
+static USUAL_COUNT: Int = 16
+
+/// Whether `fc` with these arguments only writes.
+public func only_lists(args: &Vector<SystemText>) -> Bool {
+    var at = 1
+    while at < args.len() && is_option(args[at]) {
+        if args[at].index_of("l").is_some() { return true }
+        // The editor may be called anything.
+        at += if args[at].index_of("e").is_some() { 2 } else { 1 }
+    }
+    false
+}
+
+// `-3` is a line, and `--` ends the options.
+func is_option(word: SystemText) -> Bool { word.starts_with("-") && word.len() > 1 && not word.is("--") && digits(word.substring(1, word.len())).is_none() }
+
+func not_here() -> String { "a subshell doesn't know the lines that were run" }
+
+extension Shell {
+    /// `history [COUNT]`
+    public func show_history(&var self, args: &Vector<SystemText>, state: &var State) {
+        state.status = 0
+        var count = Int.max
+        if args.len() > 1 {
+            guard let given = digits(args[1]) else { return self.mistake("history", "{args[1].shown()}: not a number", &var state) }
+            count = given
+        }
+        if self.lacks_lines { return self.mistake("history", not_here(), &var state) }
+        var text = Data()
+        borrow let history = self.history.value().lock() {
+            for i in (history.count() - count.min(history.count()))..history.count() {
+                let number = "{history.number(i)}"
+                add(&var text, "{try! " ".repeat((5 - number.len()).max(0))}{number}  ")
+                try! text.append(history.entry(i))
+                add(&var text, "\n")
+            }
+        }
+        self.write("history", text, &var state)
+    }
+
+    /// `fc -l [-nr] [FIRST [LAST]]`, `fc [-r] [-e EDITOR] [FIRST [LAST]]` and
+    /// `fc -s [OLD=NEW] [FIRST]`. A line is named by its number, by how far back it is with
+    /// a `-`, or by what it begins with.
+    public func recall(&var self, args: &Vector<SystemText>, state: &var State) -> Outcome {
+        var lists = false
+        var runs = false
+        var is_plain = false
+        var is_reversed = false
+        var editor: SystemText? = None
+        var at = 1
+        while at < args.len() && is_option(args[at]) {
+            let option = args[at].shown()
+            at += 1
+            for i in 1..option.len() {
+                match option.substring(i, i + 1) {
+                    case "l" -> { lists = true },
+                    case "s" -> { runs = true },
+                    case "n" -> { is_plain = true },
+                    case "r" -> { is_reversed = true },
+                    case "e" -> {
+                        if i + 1 < option.len() || at == args.len() {
+                            self.mistake("fc", "-e needs a word of its own for the editor", &var state)
+                            return Outcome.Done
+                        }
+                        editor = args[at]
+                        at += 1
+                    },
+                    case letter -> {
+                        self.mistake("fc", "-{letter}: not supported", &var state)
+                        return Outcome.Done
+                    }
+                }
+            }
+        }
+        if at < args.len() && args[at].is("--") { at += 1 }
+        if self.lacks_lines {
+            self.mistake("fc", not_here(), &var state)
+            return Outcome.Done
+        }
+        // The line that asks is none of them.
+        let last = (borrow let history = self.history.value().lock() { history.count_before() }) - 1
+        if last < 0 {
+            self.mistake("fc", "there is no line yet", &var state)
+            return Outcome.Done
+        }
+        var change: (SystemText, SystemText)? = None
+        if runs && at < args.len() && let equals = args[at].index_of("=") && equals > 0 {
+            change = (args[at].substring(0, equals), args[at].substring(equals + 1, args[at].len()))
+            at += 1
+        }
+        var from = if lists { (last - USUAL_COUNT + 1).max(0) } else { last }
+        var end = last
+        if at < args.len() {
+            // A range may go beyond the lines there are, and one line alone may not.
+            let is_range = lists || at + 1 < args.len()
+            guard let found = self.line_named(args[at], last, is_range) else {
+                self.mistake("fc", "{args[at].shown()}: no such line", &var state)
+                return Outcome.Done
+            }
+            from = found
+            if not lists { end = found }
+            if at + 1 < args.len() {
+                guard let other = self.line_named(args[at + 1], last, is_range) else {
+                    self.mistake("fc", "{args[at + 1].shown()}: no such line", &var state)
+                    return Outcome.Done
+                }
+                end = other
+            }
+        }
+        // The other way round is a way to ask for the newest first.
+        if from > end {
+            let other = from
+            from = end
+            end = other
+            is_reversed = not is_reversed
+        }
+        state.status = 0
+        var text = Data()
+        borrow let history = self.history.value().lock() {
+            for step in from..=end {
+                let i = if is_reversed { end - (step - from) } else { step }
+                if lists { add(&var text, if is_plain { "\t" } else { "{history.number(i)}\t" }) }
+                try! text.append(history.entry(i))
+                add(&var text, "\n")
+            }
+        }
+        if lists {
+            self.write("fc", text, &var state)
+            return Outcome.Done
+        }
+        if let (old, new) = change { text = with_first(text, old.bytes(), new.bytes()) }
+        if runs { return Outcome.Again(text: text) }
+        Outcome.Edit(text: text, editor: editor ?? state.value(&as_name("FCEDIT")) ?? state.value(&as_name("EDITOR")) ?? as_name("vi"))
+    }
+
+    func line_named(&self, word: SystemText, last: Int, is_range: Bool) -> Int? {
+        let is_back = word.starts_with("-")
+        let number = digits(if is_back { word.substring(1, word.len()) } else { word })
+        borrow let history = self.history.value().lock() {
+            if let given = number {
+                let place = if is_back { last + 1 - given.max(1) } else { given - history.number(0) }
+                if not is_range && (place < 0 || place > last) { return None }
+                return place.max(0).min(last)
+            }
+            let front = word.bytes()
+            var i = last
+            while i >= 0 {
+                let entry = history.entry(i)
+                var same = 0
+                while same < front.len() && same < entry.len() && front[same] == entry[same] { same += 1 }
+                if same == front.len() { return i }
+                i -= 1
+            }
+        }
+        None
+    }
+}
+
+// `text` with `new` for the first `old` in it.
+func with_first(text: Data, old: Data, new: Data) -> Data {
+    guard let at = place_of(&old, &text) else { return text }
+    var made = Data()
+    try! made.append(text.slice(0, at)!)
+    try! made.append(new)
+    try! made.append(text.slice(at + old.len(), text.len())!)
+    made
+}

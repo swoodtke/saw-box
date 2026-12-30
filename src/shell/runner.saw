@@ -17,7 +17,7 @@ import launching.{pass_ignored}
 import regex.{Regex, Syntax}
 import arithmetic.{evaluate}
 import asking.{find_program, usual_path}
-import builtins.{Outcome}
+import builtins
 import prompt.history.{keep}
 import prompt.screen.{HIDES, SHOWS}
 import interactive.{Desk, ShellNames, parts_of, tamed}
@@ -27,6 +27,7 @@ import files.{Files}
 import handover.{packed}
 import opening.{document}
 import printer.{printed}
+import recalling.{only_lists}
 import reader.{Reader, assigned}
 import shell.{Shell, Stop, quoted}
 import signals.{AT_EXIT, CONDITIONS, INTERRUPT, condition_name, condition_number}
@@ -549,6 +550,11 @@ extension Runner {
         match outcome {
             case Done -> { return },
             case Evaluate(text) -> { return self.run_inside(text, state.line, &var state) },
+            case Again(text) -> { return self.run_again(text, &var state) },
+            case Edit(text, editor) -> {
+                guard let changed = try self.edited(text, editor, &var state) else { return }
+                return self.run_again(changed, &var state)
+            },
             case Source(text) -> {
                 // The lines are those of the file until it ends.
                 let line = state.line
@@ -563,6 +569,58 @@ extension Runner {
                 after_return(ended)
             }
         }
+    }
+
+    // Runs old lines, which take the place of the `fc` that asked for them, and shows what
+    // it runs.
+    func run_again(&var self, text: Data, state: &var State) -> Result<Void, Stop> {
+        if let streams_out = try? self.shell.files.output(2) {
+            var out = move streams_out
+            let _ = out.write_bytes(text)
+            let _ = out.flush()
+        }
+        let added = borrow var history = self.shell.history.value().lock() {
+            history.drop_running()
+            history.add(text)
+        }
+        if let (path, bytes) = added { keep(path, bytes) }
+        self.run_inside(text, state.line, &var state)
+    }
+
+    // What an editor makes of a text, or `None` when it fails.
+    func edited(&var self, text: Data, editor: SystemText, state: &var State) -> Result<Data?, Stop> {
+        let place = state.value(&as_name("TMPDIR")) ?? as_name("/tmp")
+        let path = joined(place, as_name("/sh-fc.{Process.id()}"))
+        let _ = File.remove(Path(path))
+        // Others may write in that directory, but not in the file.
+        let made = File.create_new(Path(path), mode: 0o600)
+        let file = try move made catch {
+            self.shell.mistake("fc", "{path.shown()}: {reason(error)}", &var state)
+            return None
+        }
+        let _ = file.write(text)
+        let _ = move file
+        // `umask` may have kept even the owner from reading it.
+        let _ = File.set_mode(Path(path), 0o600)
+        var line = editor.bytes()
+        try! line.push(0x20)
+        try! line.append(quoted(path))
+        let ended = self.run_inside(line, state.line, &var state)
+        var changed: Data? = None
+        if ended.is_ok() && state.status == 0 {
+            let opened = try? Input.open(path)
+            if var input = move opened {
+                var all = Data()
+                while let piece = try? input.read() {
+                    if piece.is_empty() { break }
+                    try! all.append(piece)
+                }
+                changed = all
+            }
+        }
+        let _ = File.remove(Path(path))
+        try ended
+        changed
     }
 
     // A signal that the shell has sent itself comes before the next command.
@@ -880,7 +938,8 @@ extension Runner {
                 if not only_writes(name) || self.shell.functions.get(name).is_some() { return None }
                 if not self.shell.keeps_line { state.line = command.line }
                 let args = try expand(&words, &var state, &var self) catch { return None }
-                if args.contains(&as_name("-t")) { None } else { move args }
+                // `test -t` asks about streams, and `fc` writes only with `-l`.
+                if args.contains(&as_name("-t")) || (name.is("fc") && not only_lists(&args)) { None } else { move args }
             },
             case _ -> None
         }
@@ -1090,7 +1149,7 @@ public func subshell_argument(number: Int) -> String { "--sawbox-subshell={numbe
 // Whether a builtin does nothing but write, and answer by its status.
 func only_writes(name: SystemText) -> Bool {
     match name.shown() {
-        case "[" -> true, case "echo" -> true, case "false" -> true, case "history" -> true, case "printf" -> true, case "pwd" -> true, case "test" -> true,
+        case "[" -> true, case "echo" -> true, case "false" -> true, case "fc" -> true, case "history" -> true, case "printf" -> true, case "pwd" -> true, case "test" -> true,
         case "true" -> true,
         case _ -> false
     }

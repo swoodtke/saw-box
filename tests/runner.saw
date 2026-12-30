@@ -1,11 +1,13 @@
 //! The shell running scripts.
 
 import sawbox.names.{as_name}
+import sawbox.prompt.history.{History}
 import sawbox.shell.runner.{Runner}
 import sawbox.shell.state.{State}
 import std.data.{Data}
 import std.directory.{Directory}
 import std.file.{File}
+import std.mutex.{Mutex}
 import std.path.{Path}
 import std.process.{Command, Process}
 import std.signal.{SystemSignal}
@@ -17,8 +19,15 @@ func text_of(name: String) -> String {
 
 // Runs `script` in a new shell with `$1` and `$2` set to `a b` and `c`, and holds it to
 // what it should write, complain of, and end with.
-func check(script: String, want: String, complaint: String = "", status: Int = 0) {
+//
+// `old` are the lines that were typed before, of which only the last twenty are kept.
+func check(script: String, want: String, complaint: String = "", status: Int = 0, old: Vector<String> = []) {
     var runner = Runner()
+    var history = History(most: 20)
+    for line in old.iter() { let _ = history.add(try! line.to_data()) }
+    // The script is none of them.
+    history.has_running = false
+    runner.shell.history = try! Arc(value: Mutex(value: move history))
     runner.shell.files.set(1, try! Arc(value: try! File.create(Path(".out"))))
     runner.shell.files.set(2, try! Arc(value: try! File.create(Path(".err"))))
     runner.shell.program = "{(try! Directory.current()).shown()}/../host/sawbox"
@@ -76,6 +85,7 @@ func main() {
     slices()
     braces()
     questions()
+    recalling()
     errors()
 }
 
@@ -363,7 +373,7 @@ func other_files() {
 func long_texts() {
     let long = "x=$(/usr/bin/head -c 70000 /dev/zero | /usr/bin/tr '\\0' a)"
     check("{long}; (/bin/sleep 0.1; echo $\{#x} >long) & wait; /bin/cat long", "70000\n")
-    check("{long}; umask 777; (echo $\{#x})", "70000\n")
+    check("{long}; (umask 777; (echo $\{#x}))", "70000\n")
     check("{long}; /bin/cat <<A | /usr/bin/wc -c | /usr/bin/tr -d ' '\n$x\nA\n/bin/cat <<<$x | /usr/bin/wc -c | /usr/bin/tr -d ' '", "70001\n70001\n")
 }
 
@@ -571,4 +581,33 @@ func questions() {
     check("[[ $(/bin/cat) == 'a b' ]] <<<'a b' {say}; set -e; [[ a ]]; [[ a = b ]] || echo on; [[ a = b ]]; echo no", "yes\non\n", status: 1)
     check("[[ -O f ]]; echo $?; [[ 1 -eq 1+ ]]; echo $?", "2\n2\n", complaint: "sh: line 1: [[: -O: not supported\nsh: line 1: [[: $((1+)): ends too early\n")
     check("\{ [ -t 1 ]; echo $?; [[ -t 1 ]]; echo $?; } >f; /bin/cat f", "1\n1\n")
+}
+
+// `fc` and `history`
+func recalling() {
+    var old: Vector<String> = []
+    for i in 1..=25 { try! old.push("echo {i}") }
+    try! old.push("printf 'a\\n'\necho b")
+    check("history 2; history | /usr/bin/wc -l; history x; echo $?", "   25  echo 25\n   26  printf 'a\\n'\necho b\n      21\n2\n", complaint: "sh: line 1: history: x: not a number\n", old: old.copy())
+    check("fc -l 24; fc -ln 24 25; fc -lr 24 25; fc -l 25 24; fc -l -2 -1; fc -l 'echo 2' 25", "24\techo 24\n25\techo 25\n26\tprintf 'a\\n'\necho b\n\techo 24\n\techo 25\n25\techo 25\n24\techo 24\n25\techo 25\n24\techo 24\n25\techo 25\n26\tprintf 'a\\n'\necho b\n25\techo 25\n",
+          old: old.copy())
+    // Sixteen, unless one says, and what is gone is not there.
+    check("fc -l | /usr/bin/head -n 1; fc -l 1 8; fc -l 99", "11\techo 11\n7\techo 7\n8\techo 8\n26\tprintf 'a\\n'\necho b\n", old: old.copy())
+    // Running one shows it, and it takes the place of the `fc`, which is none of them itself.
+    check("fc -s 24; fc -s 4=x 24; fc -s 'echo 2'; fc -s; history 2", "24\n2x\n25\na\nb\n   26  printf 'a\\n'\necho b\n   27  printf 'a\\n'\necho b\n", complaint: "echo 24\necho 2x\necho 25\nprintf 'a\\n'\necho b\n", old: old.copy())
+    // Only a range may go beyond the lines there are.
+    check("fc -s 99; echo $?; fc -s -21; fc -s 6; fc -e : 25 99", "2\n25\na\nb\n", complaint: "sh: line 1: fc: 99: no such line\nsh: line 1: fc: -21: no such line\nsh: line 1: fc: 6: no such line\necho 25\nprintf 'a\\n'\necho b\n", old: old.copy())
+    // Another shell has no lines, and needs none for one that only writes.
+    check("fc -n -l 24 24 | /bin/cat; fc -e x -l 24 24 | /bin/cat; fc -s 24 | /bin/cat; fc -e l 24 | /bin/cat", "\techo 24\n24\techo 24\n", complaint: "sh: line 1: fc: there is no line yet\nsh: line 1: fc: there is no line yet\n", old: old.copy())
+    check("fc -s; fc -s none=x 24", "a\nb\n24\n", complaint: "printf 'a\\n'\necho b\necho 24\n", old: old.copy())
+    // Through an editor, which gets a file and may fail.
+    check("e() \{ /usr/bin/sed -i '' s/2/3/ \"$1\"; /bin/ls -l \"$1\" | /usr/bin/cut -c 1-10; }; TMPDIR=.; fc -e e 24 25; FCEDIT=e; fc 21; FCEDIT=false; fc 21; echo $?; echo sh-fc*", "-rw-------\n34\n35\n-rw-------\n31\n1\nsh-fc*\n",
+          complaint: "echo 34\necho 35\necho 31\n", old: old.copy())
+    check("TMPDIR=.; umask 777; fc -e : 21; umask 022", "21\n", complaint: "echo 21\n", old: old.copy())
+    check("e() \{ echo $#; }; /bin/mkdir 'a b'; TMPDIR='a b'; EDITOR=e; fc 21; FCEDIT=:; fc 22", "1\n21\n22\n", complaint: "echo 21\necho 22\n", old: old.copy())
+    // What is there already is not written to.
+    check("TMPDIR=.; echo kept >v; /bin/ln -s v sh-fc.$$; fc -e : 21; /bin/cat v", "21\nkept\n", complaint: "echo 21\n", old: old.copy())
+    check("fc -l none; echo $?; fc -l 24 none; fc -x; fc -e; echo $?", "2\n2\n", complaint: "sh: line 1: fc: none: no such line\nsh: line 1: fc: none: no such line\nsh: line 1: fc: -x: not supported\nsh: line 1: fc: -e needs a word of its own for the editor\n",
+          old: move old)
+    check("fc -l; echo $?; history", "2\n", complaint: "sh: line 1: fc: there is no line yet\n")
 }

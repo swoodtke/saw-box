@@ -10,21 +10,13 @@ import names.{as_name, components, joined}
 import asking.{find_program}
 import opening.{Opening, open_file}
 import traps
-import shell.{Shell, Stop, add, digits, quoted}
+import recalling
+import shell.{Outcome, Shell, Stop, add, digits, quoted}
 import state.{State, Variable}
 import tree.{is_name}
 
 // How much of a file is read at once.
 static PIECE: Int = 1 << 16
-
-/// What is left to do for a builtin when it is done itself.
-public enum Outcome {
-    case Done,
-    /// The text of `eval`, to be run as if it stood there.
-    case Evaluate(text: Data),
-    /// What a file holds that `.` was given.
-    case Source(text: Data)
-}
 
 extension Shell {
     /// Runs a builtin with the files that the shell has now. The status is in `state`.
@@ -93,29 +85,11 @@ extension Shell {
                 }
                 return Outcome.Done
             },
-            // `history [COUNT]`
             case "history" -> {
-                state.status = 0
-                var count = Int.max
-                if args.len() > 1 {
-                    guard let given = digits(args[1]) else {
-                        self.mistake("history", "{args[1].shown()}: not a number", &var state)
-                        return Outcome.Done
-                    }
-                    count = given
-                }
-                var text = Data()
-                borrow let history = self.history.value().lock() {
-                    for i in (history.count() - count.min(history.count()))..history.count() {
-                        let number = "{history.number(i)}"
-                        add(&var text, "{try! " ".repeat((5 - number.len()).max(0))}{number}  ")
-                        try! text.append(history.entry(i))
-                        add(&var text, "\n")
-                    }
-                }
-                self.write("history", text, &var state)
+                self.show_history(&args, &var state)
                 return Outcome.Done
             },
+            case "fc" -> self.recall(&args, &var state),
             case "wait" -> {
                 self.wait(&args, &var state)
                 return Outcome.Done

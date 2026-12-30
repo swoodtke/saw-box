@@ -553,10 +553,11 @@ func typing() {
         "say 'printf partial\\r'; shown \"partial$(printf '\\033')[7m%\"",
         // A mistake ends nothing.
         "say 'echo )\\r'; shown 'syntax error: unexpected'; say 'export 1x; readonly r; r=1\\r'; say 'echo $? >>out\\r'; lines 10",
-        "say '\\022tab\\r'; lines 11", "say 'history | tail -n 1 >>out\\r'; lines 12", "say 'kill $$; exit 5\\r'; lines 13"
+        "say '\\022tab\\r'; lines 11", "say 'history | tail -n 1 >>out\\r'; lines 12", "say 'fc -s \"echo tab\"\\r'; lines 13", "say 'fc -s one=1 \"echo one\"\\r'; lines 14", "say 'fc -ln -1 >>out\\r'; lines 15",
+        "say 'kill $$; exit 5\\r'; lines 16"
     ]
     check("(exec 2>/dev/null; {start}; (shown '~ $ '; {steps.join("; ")}) | {ends}; cat out; echo; cat .sh_history; ls -l .sh_history | cut -c 1-10; grep -c 'line 1' log; grep -c 'partial.*7m%' log); rm -r $b/home",
-          "one\none\ntab\ntwo\ngo\n130\ngo\n130\nhidden\n2\ntab\n   14  history | tail -n 1 >>out\nend 5\n\necho one >>out\necho one >>out\necho tab >>out \nif true\u{1}then echo two >>out; fi\necho go >>out; sleep 9\necho $? >>out\necho go >>out; while :; do :; done\necho $? >>out\nprintf partial\necho )\nexport 1x; readonly r; r=1\necho $? >>out\necho tab >>out \nhistory | tail -n 1 >>out\nkill $$; exit 5\n-rw-------\n0\n1\n")
+          "one\none\ntab\ntwo\ngo\n130\ngo\n130\nhidden\n2\ntab\n   14  history | tail -n 1 >>out\ntab\n1\n\techo 1 >>out\nend 5\n\necho one >>out\necho one >>out\necho tab >>out \nif true\u{1}then echo two >>out; fi\necho go >>out; sleep 9\necho $? >>out\necho go >>out; while :; do :; done\necho $? >>out\nprintf partial\necho )\nexport 1x; readonly r; r=1\necho $? >>out\necho tab >>out \nhistory | tail -n 1 >>out\nfc -s \"echo tab\"\necho tab >>out \nfc -s one=1 \"echo one\"\necho 1 >>out\nfc -ln -1 >>out\nkill $$; exit 5\n-rw-------\n0\n1\n")
     // It also ends what waits for a line or for the other end of a pipe, and `set -n` takes
     // nobody's shell away.
     let waits: Vector<String> = [
@@ -571,6 +572,14 @@ func typing() {
         "say 'echo go >>out; sleep 0.5\\n'; lines 1; say 'read a; read b; echo \"$a-$b\" >>out\\nhello\\necho no\\n'; lines 2; say 'exit\\n'; lines 3"
     ]
     check("(exec 2>/dev/null; {start}; (shown '~ $ '; {ahead.join("; ")}) | {ends}; cat out); rm -r $b/home", "go\nhello-echo no\nend 0\n")
+    // `fc` never takes another line for its own, and Ctrl-C at its editor ends the whole line.
+    let recalled: Vector<String> = [
+        "say 'echo a >>out\\r'; lines 1; say 'echo b >>out\\r'; lines 2; say ' fc -s\\r'; lines 3; say '. ./f\\r'; lines 4",
+        "say '(fc -l; (history); echo $? >>out)\\r'; lines 5; shown 'fc: a subshell'",
+        "say 'fc -e \"echo go >>out; sleep 9;:\" echo; echo no >>out\\r'; lines 6; sleep 0.2; say '\\003'; say 'echo $? >>out\\r'; lines 7; say 'history >>out; exit\\r'; lines 16"
+    ]
+    check("(exec 2>/dev/null; {start}; echo 'fc -s' >f; (shown '~ $ '; {recalled.join("; ")}) | {ends}; cat out; grep -c 'fc: a subshell' log); rm -r $b/home",
+          "a\nb\nb\nb\n2\ngo\n130\n    1  echo a >>out\n    2  echo b >>out\n    3  echo b >>out\n    4  echo b >>out\n    5  (fc -l; (history); echo $? >>out)\n    6  fc -e \"echo go >>out; sleep 9;:\" echo; echo no >>out\n    7  echo $? >>out\n    8  history >>out; exit\nend 0\n1\n")
     let little: Vector<String> = [
         "say 'echo $? >>out\\r'; lines 2",
         // Ctrl-C on a line leaves its status, and drops the lines before it.

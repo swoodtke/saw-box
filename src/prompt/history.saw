@@ -16,12 +16,14 @@ public struct History: NoCopy {
     // The number of the first one that is kept.
     private first: Int,
     private most: Int,
-    private path: SystemText?
+    private path: SystemText?,
+    /// Whether the last one is the line that is being run. It isn't when that was not kept.
+    has_running: Bool
 }
 
 extension History {
     /// An empty one that keeps `most` entries, and nothing beyond this session.
-    public init(most: Int) -> History { History(entries: [], first: 1, most: most.max(1), path: None) }
+    public init(most: Int) -> History { History(entries: [], first: 1, most: most.max(1), path: None, has_running: false) }
 
     /// What a file holds, which new entries go to from now on. One that isn't there is made
     /// with the first of them.
@@ -58,11 +60,13 @@ extension History {
     /// Adds a line that is about to be run, and answers what `keep` is to write for it, if
     /// anything. One that begins with a blank is forgotten.
     public func add(&var self, line: Data) -> (SystemText, Data)? {
+        self.has_running = false
         var end = line.len()
         while end > 0 && line[end - 1] == 0x0A { end -= 1 }
         if end == 0 || line[0] == 0x20 || line[0] == 0x09 { return None }
         let entry = line.slice(0, end)!
         self.push(entry)
+        self.has_running = true
         guard let path = self.path else { return None }
         var bytes = Data()
         for byte in entry.iter() { try! bytes.push(if byte == 0x0A { BREAK } else { byte as UInt8 }) }
@@ -70,8 +74,17 @@ extension History {
         (path, bytes)
     }
 
+    /// Forgets the line that is being run, but for the file.
+    public func drop_running(&var self) {
+        if self.has_running { let _ = self.entries.pop() }
+        self.has_running = false
+    }
+
     /// How many there are.
     public func count(&self) -> Int { self.entries.len() }
+
+    /// How many there are before the line that is being run.
+    public func count_before(&self) -> Int { if self.has_running { self.entries.len() - 1 } else { self.entries.len() } }
 
     /// The entry at a place, from 0.
     public func entry(&self, at: Int) -> Data { self.entries[at] }
