@@ -10,6 +10,7 @@ import names.{as_name, components, joined}
 import asking.{find_program}
 import opening.{Opening, open_file}
 import traps
+import jobs
 import recalling
 import shell.{Outcome, Shell, Stop, add, digits, quoted}
 import state.{State, Variable}
@@ -94,6 +95,18 @@ extension Shell {
                 self.wait(&args, &var state)
                 return Outcome.Done
             },
+            case "jobs" -> {
+                self.list_jobs(&args, &var state)
+                return Outcome.Done
+            },
+            case "fg" -> {
+                self.bring_back(&args, &var state)
+                return Outcome.Done
+            },
+            case "bg" -> {
+                self.bring_back(&args, &var state)
+                return Outcome.Done
+            },
             case "pwd" -> {
                 self.say_directory(&args, &var state)
                 return Outcome.Done
@@ -125,6 +138,11 @@ extension Shell {
                 var streams = try self.streams(name) catch {
                     self.complain("{name}: {error.what}", &state)
                     state.status = 1
+                    return Outcome.Done
+                }
+                if name == "kill" {
+                    guard let some = self.with_processes(&args, &var state) else { return Outcome.Done }
+                    state.status = run_command(&some[1..], &var streams)
                     return Outcome.Done
                 }
                 state.status = run_command(&args[1..], &var streams)
@@ -397,69 +415,6 @@ extension Shell {
             var text = (way ?? target).bytes()
             try! text.push(0x0A)
             self.write("cd", text, &var state)
-        }
-    }
-
-    // MARK: wait
-
-    // `wait [PROCESS...]`: the status is that of the last one, and 0 without any.
-    func wait(&var self, args: &Vector<SystemText>, state: &var State) {
-        state.status = 0
-        if args.len() == 1 {
-            while not self.jobs.is_empty() {
-                if let status = self.trapped() {
-                    state.status = status
-                    return
-                }
-                let _ = self.wait_a_moment(0)
-            }
-            self.ended.clear()
-            return
-        }
-        for i in 1..args.len() {
-            guard let id = digits(args[i]) else { return self.mistake("wait", "{args[i].shown()}: not the number of a process", &var state) }
-            // One that it doesn't know may have ended long ago.
-            state.status = self.status_of(id) ?? 127
-        }
-    }
-
-    func status_of(&var self, id: Int) -> Int? {
-        for i in 0..self.ended.len() { if self.ended[i].0 == id { return self.ended[i].1 } }
-        while {
-            var at = -1
-            for i in 0..self.jobs.len() { if self.jobs[i].pid() == id { at = i } }
-            if at < 0 { return None }
-            if let status = self.trapped() { return status }
-            if let status = self.wait_a_moment(at) { return status }
-        }
-    }
-
-    // Waits for the job at `at`, but not long, since a signal may come. Answers its status
-    // when it has ended.
-    func wait_a_moment(&var self, at: Int) -> Int? {
-        var status = 127
-        let asked = self.jobs[at].wait(timeout: Duration.ms(if self.watched == 0 { 10_000 } else { 20 }))
-        match asked {
-            case Ok(answer) -> { match answer { case Value(ended) -> { status = ended.shell_code() as Int }, case TimedOut -> { return None } } },
-            case Err(_) -> {}
-        }
-        try! self.ended.push((self.jobs[at].pid(), status))
-        let _ = self.jobs.remove(at: at)
-        status
-    }
-
-    /// Lets go of what has ended by itself, so that a long script leaves no dead processes.
-    public func tidy_jobs(&var self) {
-        var i = 0
-        while i < self.jobs.len() {
-            var status: Int? = None
-            if let asked = try? self.jobs[i].wait(timeout: Duration.ms(0)) { match asked { case Value(found) -> { status = found.shell_code() as Int }, case TimedOut -> {} } }
-            guard let found = status else {
-                i += 1
-                continue
-            }
-            try! self.ended.push((self.jobs[i].pid(), found))
-            let _ = self.jobs.remove(at: i)
         }
     }
 }

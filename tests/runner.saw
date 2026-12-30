@@ -86,6 +86,7 @@ func main() {
     braces()
     questions()
     recalling()
+    listing_jobs()
     errors()
 }
 
@@ -610,4 +611,27 @@ func recalling() {
     check("fc -l none; echo $?; fc -l 24 none; fc -x; fc -e; echo $?", "2\n2\n", complaint: "sh: line 1: fc: none: no such line\nsh: line 1: fc: none: no such line\nsh: line 1: fc: -x: not supported\nsh: line 1: fc: -e needs a word of its own for the editor\n",
           old: move old)
     check("fc -l; echo $?; history", "2\n", complaint: "sh: line 1: fc: there is no line yet\n")
+}
+
+// `jobs`, and what `%` names. A process has another number each time, so none is shown.
+func listing_jobs() {
+    let two = "/bin/sleep 9 & /bin/sleep 8 &"
+    check("{two} jobs; jobs %1; jobs -l | /usr/bin/sed 's/[0-9][0-9][0-9]* R/N R/'; set -- $(jobs -p); [ $# = 2 ] && [ $2 = $! ] && echo last; kill %1 %-; kill %+; wait",
+          "[1]- Running                 /bin/sleep 9\n[2]+ Running                 /bin/sleep 8\n[1]- Running                 /bin/sleep 9\n[1]- N Running                 /bin/sleep 9\n[2]+ N Running                 /bin/sleep 8\nlast\n")
+    check("{two} kill %1; wait %1; echo $?; kill '%/bin/sleep 8'; wait %2; echo $?; jobs; true & (exit 3) & /bin/sleep 0.1; jobs; jobs", "143\n143\n[1]- Done                    true\n[2]+ Done(3)                 ( exit 3 )\n")
+    check("{two} kill '%?ep 9' %%; /bin/sleep 0.1; jobs", "[1]- Ended by SIGTERM        /bin/sleep 9\n[2]+ Ended by SIGTERM        /bin/sleep 8\n")
+    check("for i in 1 2; do /bin/sleep 0.0$i; done & fg; echo $?; (exit 4) & fg %1; echo $?; bg; echo $?; /bin/sleep 9 & bg; echo $?; kill %1",
+          "for i in 1 2; do /bin/sleep 0.0$\{i} done\n0\n( exit 4 )\n4\n1\n0\n", complaint: "sh: line 1: bg: there is no job\nsh: line 1: bg: %+: it is running already\n")
+    check("{two} kill %/bin; echo $?; jobs %7; echo $?; wait %7; echo $?; fg %7; echo $?; jobs -x; echo $?; kill %1 %2", "1\n1\n127\n1\n2\n",
+          complaint: "sh: line 1: kill: %/bin: more than one job answers to that\nsh: line 1: jobs: %7: no such job\nsh: line 1: wait: %7: no such job\nsh: line 1: fg: %7: no such job\nsh: line 1: jobs: -x: not supported\n")
+    // One that has ended keeps its number until somebody is told, and `kill` leaves it alone.
+    check("true & /bin/sleep 0.1; (exit 8) & wait %1; echo $?; wait %2; echo $?; true & /bin/sleep 0.1; kill %1; echo $?; bg; echo $?; jobs -p; jobs", "0\n8\n1\n1\n[1]+ Done                    true\n",
+          complaint: "sh: line 1: kill: %1: it has ended\nsh: line 1: bg: %+: it has ended\n")
+    // The next number is one more than the last, whatever is free before it.
+    check("true & /bin/sleep 9 & wait %1; /bin/sleep 8 & jobs; kill %- %+; wait %-; echo $?; wait", "[2]- Running                 /bin/sleep 9\n[3]+ Running                 /bin/sleep 8\n143\n")
+    check("(exit 3) & true & /bin/sleep 0.1; jobs %2; jobs; wait %7 $!; echo $?; (exit 4) & (exit 5) & wait %-; echo $?; wait %-; echo $?", "[2]+ Done                    true\n[1]+ Done(3)                 ( exit 3 )\n0\n4\n5\n", complaint: "sh: line 1: wait: %7: no such job\n")
+    check("(exit 143) & /bin/sleep 0.1; jobs; : 'a\u{1b}[6nb' & /bin/sleep 0.1; jobs; /bin/sleep 9 & /bin/sleep 8 & fg %/bin; kill %1 %2", "[1]+ Done(143)               ( exit 143 )\n[1]+ Done                    : 'a?[6nb'\n", complaint: "sh: line 1: fg: %/bin: more than one job answers to that\n")
+    check("true & (jobs; ((jobs); true & jobs %1 >/dev/null; echo $?)); wait; (jobs)", "0\n", complaint: "sh: line 1: jobs: a subshell doesn't know the jobs of its shell\nsh: line 1: jobs: a subshell doesn't know the jobs of its shell\n")
+    // A process is let go as soon as the next one is started.
+    check("true & p=$!; /bin/sleep 0.1; true & kill -0 $p 2>/dev/null; echo $?; wait $p; echo $?; i=0; while [ $i -lt 1100 ]; do : & i=$((i+1)); done; wait $!; jobs %2; jobs %1100 | /usr/bin/wc -l", "1\n0\n       1\n", complaint: "sh: line 1: jobs: %2: no such job\n")
 }

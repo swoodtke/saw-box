@@ -3,7 +3,7 @@
 import std.data.{Data}
 import std.mutex.{Mutex}
 import std.path.{SystemText}
-import std.process.{Child}
+import std.process.{Child, ExitStatus}
 import input.{reason}
 import streams.{Streams}
 import prompt.history.{History}
@@ -37,6 +37,10 @@ public enum Outcome {
     case Edit(text: Data, editor: SystemText)
 }
 
+/// Something that was started with `&`, with its number, that of its process, and its text.
+/// It has its child until that has ended, and then a status.
+public struct Job: NoCopy { number: Int, id: Int, child: Child?, status: ExitStatus?, text: Data }
+
 /// The task that looks out for the signal of a condition.
 public struct Lookout: NoCopy { condition: Int, task: Task<Void> }
 
@@ -67,9 +71,12 @@ public struct Shell: NoCopy {
     conditions: Int,
     /// Whether what is started now is to go on by itself, after `&`.
     is_background: Bool,
-    /// What goes on by itself, and how what did has ended, until somebody asks.
-    jobs: Vector<Child>,
+    /// What was started with `&`, until somebody is told that it has ended, and how those
+    /// have ended that somebody was told of.
+    jobs: Vector<Job>,
     ended: Vector<(Int, Int)>,
+    /// Whether this is a subshell of one that has jobs.
+    lacks_jobs: Bool,
     /// The action for each condition of `trap`: none, or an empty one to ignore it.
     traps: Vector<SystemText?>,
     /// Whether they are those of the shell that this is a subshell of, which only `trap`
@@ -96,13 +103,13 @@ public struct Shell: NoCopy {
 extension Shell {
     /// A shell with the program's own streams and nothing defined.
     public init() -> Shell {
-        Shell(functions: {:}, aliases: Aliases(), files: Files(), loops: 0, calls: 0, frames: [], depth: 0, program: "", keeps_line: false, conditions: 0, is_background: false, jobs: [], ended: [],
+        Shell(functions: {:}, aliases: Aliases(), files: Files(), loops: 0, calls: 0, frames: [], depth: 0, program: "", keeps_line: false, conditions: 0, is_background: false, jobs: [], ended: [], lacks_jobs: false,
               traps: [None, None, None, None, None, None, None, None], shows_old_traps: false, board: Board(), watched: 0, lookouts: [], is_interactive: false, is_at_prompt: false, is_interrupted: false, history: try! Arc(value: Mutex(value: History(most: 1))), lacks_lines: false, may_break: false, has_substituted: false)
     }
 
     func deinit(&var self) {
         while let lookout = self.lookouts.pop() { stop(move lookout) }
-        while let child = self.jobs.pop() { (move child).detach() }
+        for i in 0..self.jobs.len() { if let child = self.jobs[i].child.take() { (move child).detach() } }
     }
 
     /// What the trap for a condition does, or `None` without one. One that was the trap of

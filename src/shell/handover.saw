@@ -37,6 +37,7 @@ public func packed(shell: &Shell, state: &State, script: Data) -> Data {
     if shell.loops > 0 { entry(&var text, "k", bytes("{shell.loops}")) }
     // There may be many of them, and few subshells ask.
     if shell.is_interactive || shell.lacks_lines { entry(&var text, "h", Data()) }
+    if not shell.jobs.is_empty() || shell.lacks_jobs { entry(&var text, "j", Data()) }
     if let process = state.background { entry(&var text, "b", bytes("{process}")) }
     for i in 0..state.parameters.len() { entry(&var text, "a", state.parameters[i].bytes()) }
     for name in state.names().iter() {
@@ -99,6 +100,7 @@ public func unpack(text: Data, shell: &var Shell, state: &var State) -> Data? {
             // `break` and `continue` leave the whole of a subshell in a loop.
             case 0x6B -> { shell.loops = number(value) },
             case 0x68 -> { shell.lacks_lines = true },
+            case 0x6A -> { shell.lacks_jobs = true },
             case 0x67 -> { state.option_place = number(value) },
             case 0x6C -> {
                 state.line = number(value)

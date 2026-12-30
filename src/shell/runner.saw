@@ -21,6 +21,7 @@ import builtins
 import prompt.history.{keep}
 import prompt.screen.{HIDES, SHOWS}
 import interactive.{Desk, ShellNames, parts_of, tamed}
+import jobs
 import kinds.{Builtin, builtin, builtin_names}
 import expansion.{Substituter, expand, expand_assignment, expand_declared, expand_pattern, expand_single, expand_word}
 import files.{Files}
@@ -29,7 +30,7 @@ import opening.{document}
 import printer.{printed}
 import recalling.{only_lists}
 import reader.{Reader, assigned}
-import shell.{Shell, Stop, quoted}
+import shell.{Job, Shell, Stop, quoted}
 import signals.{AT_EXIT, CONDITIONS, INTERRUPT, condition_name, condition_number}
 import source.{LineSource, Text}
 import state.{ExpansionError, Kept, State}
@@ -131,7 +132,7 @@ extension Runner {
 
     // Starts what stands before a `&`, and goes on.
     func start_aside(&var self, item: &Item, state: &var State) -> Result<Void, Stop> {
-        self.shell.tidy_jobs()
+        self.shell.reap()
         let outer = self.shell.files.copied()
         // It has no part in what the shell reads.
         if let nothing = try? File.open(Path("/dev/null")) { self.shell.files.set(0, try! Arc(value: move nothing)) }
@@ -145,7 +146,13 @@ extension Runner {
         guard let child = move started_after_all else { return }
         state.background = child.pid()
         state.status = 0
-        try! self.shell.jobs.push(move child)
+        let count = self.shell.jobs.len()
+        let number = if count > 0 { self.shell.jobs[count - 1].number + 1 } else { 1 }
+        if self.shell.is_at_prompt { let _ = File.stderr().write(as_name("[{number}] {child.pid()}\n").bytes()) }
+        var text = Data()
+        for byte in printed(&item).iter() { try! text.push(if byte == 0x0A { 0x20 } else { byte as UInt8 }) }
+        while text.len() > 0 && text[text.len() - 1] == 0x20 { let _ = text.pop() }
+        try! self.shell.jobs.push(Job(number: number, id: child.pid(), child: move child, status: None, text: text))
         return
     }
 
@@ -676,7 +683,8 @@ extension Runner {
         var reader = Reader(source: move source, line: 1, aliases: self.shell.aliases)
         self.shell.is_at_prompt = true
         while not desk.has_ended() {
-            self.shell.tidy_jobs()
+            let ended = self.shell.tell_ended()
+            if not ended.is_empty() { let _ = File.stderr().write(ended) }
             if self.shell.is_interrupted {
                 // What the terminal wrote for the key stands there still.
                 self.shell.is_interrupted = false
@@ -1149,7 +1157,7 @@ public func subshell_argument(number: Int) -> String { "--sawbox-subshell={numbe
 // Whether a builtin does nothing but write, and answer by its status.
 func only_writes(name: SystemText) -> Bool {
     match name.shown() {
-        case "[" -> true, case "echo" -> true, case "false" -> true, case "fc" -> true, case "history" -> true, case "printf" -> true, case "pwd" -> true, case "test" -> true,
+        case "[" -> true, case "echo" -> true, case "false" -> true, case "fc" -> true, case "history" -> true, case "jobs" -> true, case "printf" -> true, case "pwd" -> true, case "test" -> true,
         case "true" -> true,
         case _ -> false
     }
