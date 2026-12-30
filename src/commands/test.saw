@@ -129,13 +129,15 @@ extension Reader {
     }
 }
 
-func is_unary(word: SystemText) -> Bool {
+/// Whether `word` asks something of the one after it, as `-f` does.
+public func is_unary(word: SystemText) -> Bool {
     word.len() == 2 && word.byte_at(0) == 0x2D && "bcdefghknprstuwxzGLOS".index_of(word.byte_at(1) as UInt8).is_some()
 }
 
 func is_joining(word: SystemText) -> Bool { word.is("-a") || word.is("-o") }
 
-func is_binary(word: SystemText) -> Bool {
+/// Whether `word` compares the ones around it.
+public func is_binary(word: SystemText) -> Bool {
     match word.shown() {
         case "=" -> true, case "==" -> true, case "!=" -> true, case "<" -> true, case ">" -> true,
         case "-eq" -> true, case "-ne" -> true, case "-gt" -> true, case "-ge" -> true,
@@ -145,7 +147,8 @@ func is_binary(word: SystemText) -> Bool {
     }
 }
 
-func unary(name: SystemText, operand: SystemText) -> Result<Bool, String> {
+/// The answer to a word such as `-f`, or what is wrong.
+public func unary(name: SystemText, operand: SystemText) -> Result<Bool, String> {
     let operator = name.shown()
     let letter = operator.byte_at(1) as UInt8
     if letter == 0x6E { return not operand.is_empty() }                 // -n
@@ -190,7 +193,8 @@ func permits(path: SystemText, access: FileAccess) -> Bool { (try? File.permits(
 // What `path` leads to, through any links, or `None` when it leads nowhere.
 func resolve(path: SystemText) -> FileMetadata? { try? File.metadata(Path(path), follow_links: true) }
 
-func binary(left: SystemText, operator: SystemText, right: SystemText) -> Result<Bool, String> {
+/// The answer to a comparison, or what is wrong.
+public func binary(left: SystemText, operator: SystemText, right: SystemText) -> Result<Bool, String> {
     match operator.shown() {
         case "=" -> left == right,
         case "==" -> left == right,

@@ -5,7 +5,7 @@
 
 import std.data.{Data}
 import std.path.{SystemText}
-import tree.{Assignment, Change, Command, Piece, Pipeline, Redirection, Script, Word, reserved_word}
+import tree.{Assignment, Change, Command, Item, Piece, Pipeline, Place, Question, Redirection, Script, Word, reserved_word}
 
 // What stands around text, which decides what needs a backslash.
 enum Around { case Nothing, case Quotes, case Braces, case Document }
@@ -20,6 +20,14 @@ struct Printed: Copy { delimiter: String, body: Data }
 public func printed(script: &Script) -> Data {
     var printer = Printer(text: Data(), documents: [])
     printer.write_script(&script)
+    printer.text
+}
+
+/// One item as text, without the `&` at its end.
+public func printed(item: &Item) -> Data {
+    var printer = Printer(text: Data(), documents: [])
+    printer.write_item(&item)
+    printer.end_line()
     printer.text
 }
 
@@ -48,16 +56,20 @@ extension Printer {
 
     func write_script(&var self, script: &Script) {
         for i in 0..script.items.len() {
-            for j in 0..script.items[i].parts.len() {
-                match script.items[i].parts[j].condition {
-                    case Always -> {},
-                    case AfterSuccess -> { self.add(" && ") },
-                    case AfterFailure -> { self.add(" || ") }
-                }
-                self.write_pipeline(&script.items[i].parts[j].pipeline)
-            }
+            self.write_item(&script.items[i])
             if script.items[i].is_background { self.add(" &") }
             self.end_line()
+        }
+    }
+
+    func write_item(&var self, item: &Item) {
+        for i in 0..item.parts.len() {
+            match item.parts[i].condition {
+                case Always -> {},
+                case AfterSuccess -> { self.add(" && ") },
+                case AfterFailure -> { self.add(" || ") }
+            }
+            self.write_pipeline(&item.parts[i].pipeline)
         }
     }
 
@@ -89,6 +101,16 @@ extension Printer {
             case Subshell(script) -> {
                 self.write_block("(", &script)
                 self.add(")")
+            },
+            case Test(question) -> {
+                self.add("[[ ")
+                self.write_question(&question, false)
+                self.add(" ]]")
+            },
+            case Arithmetic(expression) -> {
+                self.add("((")
+                self.write_word(&expression, Around.Quotes)
+                self.add("))")
             },
             case If(arms, otherwise) -> {
                 for i in 0..arms.len() {
@@ -188,6 +210,8 @@ extension Printer {
             case Append(path) -> { self.write_target(">>", &path) },
             case ReadWrite(path) -> { self.write_target("<>", &path) },
             case Same(number, is_output) -> { self.write_target(if is_output { ">&" } else { "<&" }, &number) },
+            case Text(word) -> { self.write_target("<<<", &word) },
+            case Both(path, is_append) -> { self.write_target(if is_append { "&>>" } else { "&>" }, &path) },
             case Document(body) -> { self.write_document(&body) }
         }
     }
@@ -273,6 +297,39 @@ extension Printer {
         }
     }
 
+    // One that is `inner` gets parentheses, where it would be read as something else.
+    func write_question(&var self, question: &Question, is_inner: Bool) {
+        match question {
+            case Text(word) -> { self.write_word(&word, Around.Nothing) },
+            case Unary(operator, word) -> {
+                self.add("{operator} ")
+                self.write_word(&word, Around.Nothing)
+            },
+            case Binary(left, operator, right) -> {
+                self.write_word(&left, Around.Nothing)
+                self.add(" {operator} ")
+                self.write_word(&right, Around.Nothing)
+            },
+            case Not(parts) -> {
+                self.add("! ")
+                self.write_question(&parts[0], true)
+            },
+            case All(parts) -> { self.write_questions(&parts, " && ", is_inner) },
+            case Any(parts) -> { self.write_questions(&parts, " || ", is_inner) }
+        }
+    }
+
+    func write_questions(&var self, parts: &Vector<Question>, between: String, is_inner: Bool) {
+        if is_inner { self.add("( ") }
+        for i in 0..parts.len() {
+            if i > 0 { self.add(between) }
+            // `&&` binds tighter, and needs none in an `||`.
+            let is_loose = match parts[i] { case All(_) -> between == " || ", case _ -> false }
+            self.write_question(&parts[i], not is_loose)
+        }
+        if is_inner { self.add(" )") }
+    }
+
     // Opens quotes where an expansion needs its own, and tells whether it did.
     func begin_quotes(&var self, is_quoted: Bool, around: Around) -> Bool {
         let needs_quotes = is_quoted && around == Around.Nothing
@@ -296,6 +353,21 @@ extension Printer {
                 self.add(mark)
                 if is_longest { self.add(mark) }
                 self.write_word(&pattern, Around.Nothing)
+            },
+            case Slice(from, count) -> {
+                self.add(":")
+                self.write_word(&from, Around.Nothing)
+                if let word = count {
+                    self.add(":")
+                    self.write_word(&word, Around.Nothing)
+                }
+            },
+            case Replace(place, pattern, text) -> {
+                self.add("/")
+                if place != Place.First { try! self.text.push(place as UInt8) }
+                self.write_word(&pattern, Around.Nothing)
+                self.add("/")
+                self.write_word(&text, Around.Nothing)
             }
         }
     }

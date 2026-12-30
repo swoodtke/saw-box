@@ -31,7 +31,23 @@ public enum Change: NoCopy {
     /// `${x-word}` and its like. With a colon, an empty value is as good as none.
     case Otherwise(kind: Otherwise, has_colon: Bool, word: Word),
     /// `${x#pattern}` and its like.
-    case Cut(is_end: Bool, is_longest: Bool, pattern: Word)
+    case Cut(is_end: Bool, is_longest: Bool, pattern: Word),
+    /// `${x:from}` and `${x:from:count}`, both arithmetic.
+    case Slice(from: Word, count: Word?),
+    /// `${x/pattern/text}` and its like.
+    case Replace(place: Place, pattern: Word, text: Word)
+}
+
+/// Which matches of a pattern are replaced.
+public enum Place: UInt8 {
+    /// The first one, which has no mark.
+    case First = 0,
+    /// `/`
+    case Each = 0x2F,
+    /// `#`: one at the beginning.
+    case Beginning = 0x23,
+    /// `%`: one at the end.
+    case End = 0x25
 }
 
 /// What to do about a parameter that is not set.
@@ -73,6 +89,10 @@ public enum Body: NoCopy {
     case Group(script: Script),
     /// `( … )`
     case Subshell(script: Script),
+    /// `((…))`. All pieces of the word are quoted.
+    case Arithmetic(expression: Word),
+    /// `[[ … ]]`
+    case Test(question: Question),
     /// `if`, with an arm for each `elif`.
     case If(arms: Vector<Arm>, otherwise: Script?),
     /// `while`, and `until` with `is_until`.
@@ -82,6 +102,21 @@ public enum Body: NoCopy {
     case Case(subject: Word, choices: Vector<Choice>),
     /// A definition. The body outlives the script it was read in.
     case Function(name: SystemText, body: Arc<Command>)
+}
+
+/// What `[[ … ]]` asks. Its words are not split, and no names of files come of them.
+public enum Question: NoCopy {
+    /// Whether a word is not empty.
+    case Text(word: Word),
+    /// `-f word` and its like.
+    case Unary(operator: String, word: Word),
+    /// `left = right` and its like.
+    case Binary(left: Word, operator: String, right: Word),
+    /// `!`, before the only one of these.
+    case Not(parts: Vector<Question>),
+    /// `&&` between them, and `||`.
+    case All(parts: Vector<Question>),
+    case Any(parts: Vector<Question>)
 }
 
 /// `x=word`
@@ -110,6 +145,10 @@ public enum Target: NoCopy {
     case ReadWrite(path: Word),
     /// `<&` and `>&`
     case Same(number: Word, is_output: Bool),
+    /// `<<<`, whose word is the text, with a newline after it.
+    case Text(word: Word),
+    /// `&>`, and `&>>` with `is_append`: standard output and standard error.
+    case Both(path: Word, is_append: Bool),
     /// A here-document. All its pieces are quoted, and the text of one with a quoted
     /// delimiter is a single piece.
     case Document(body: Word)
@@ -149,7 +188,7 @@ public func reserved_word(bytes: &Data) -> String? {
     let is_known = match name {
         case "!" -> true, case "\{" -> true, case "}" -> true, case "case" -> true, case "do" -> true, case "done" -> true,
         case "elif" -> true, case "else" -> true, case "esac" -> true, case "fi" -> true, case "for" -> true,
-        case "if" -> true, case "in" -> true, case "then" -> true, case "until" -> true, case "while" -> true,
+        case "if" -> true, case "in" -> true, case "then" -> true, case "until" -> true, case "while" -> true, case "[[" -> true,
         case _ -> false
     }
     if is_known { name } else { None }

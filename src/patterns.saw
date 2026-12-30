@@ -60,6 +60,19 @@ public func matches(pattern: &[UInt8], text: &[UInt8], folds: Bool = false) -> B
     true
 }
 
+/// How many characters a text can have at most that matches `pattern`, or `None` when that
+/// is any number.
+public func reach(pattern: &[UInt8]) -> Int? {
+    var count = 0
+    var at = 0
+    while at < pattern.len() {
+        let (part, next) = read_part(&pattern, at)
+        match part { case Any -> { return None }, case _ -> { count += 1 } }
+        at = next
+    }
+    count
+}
+
 /// Where to cut `text` so that what comes before is the shortest or the longest
 /// beginning that matches all of `pattern`, or `None` when none does. With `is_end`
 /// it is what comes after the cut that matches.

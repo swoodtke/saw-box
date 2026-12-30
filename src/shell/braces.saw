@@ -1,0 +1,220 @@
+//! `{a,b}` and `{1..5}`, which make several words of one before anything else is done.
+
+import tree.{Word}
+
+// More words than this come of a mistake, and so do words that have more bytes in all.
+static MOST_WORDS: Int = 100_000
+static MOST_BYTES: Int = 1_000_000
+// How deep braces may be inside each other. Each level is one of recursion.
+static DEEPEST: Int = 50
+// How long a number may be written, zeros in front included.
+static LONGEST_NUMBER: Int = 40
+
+/// A part of a word that braces do not take apart: a byte of a text without quotes, or
+/// a whole piece, whose `at` is -1. One that was counted has no piece, and -1 for it.
+@synthesize
+public struct Atom: Copy { piece: Int32, at: Int32, byte: UInt8 }
+
+/// Why braces can't be taken apart.
+public enum BracesError { case TooMany, case TooDeep }
+
+extension BracesError: Error {
+    func format(&self, into: &var StringBuilder) {
+        match self {
+            case TooMany -> { try! into.append("braces that make too many words") },
+            case TooDeep -> { try! into.append("more than {DEEPEST} braces in one another") }
+        }
+    }
+}
+
+/// The words that `word` makes, or `None` when it has no braces that mean anything.
+public func alternatives(word: &Word) -> Result<Vector<Vector<Atom>>?, BracesError> {
+    var atoms: Vector<Atom> = []
+    var has_braces = false
+    for i in 0..word.pieces.len() {
+        match word.pieces[i] {
+            case Text(bytes, is_quoted) if not is_quoted -> {
+                for at in 0..bytes.len() {
+                    if bytes[at] == 0x7B { has_braces = true }
+                    try! atoms.push(Atom(piece: i as Int32, at: at as Int32, byte: bytes[at]))
+                }
+            },
+            case _ -> { try! atoms.push(Atom(piece: i as Int32, at: -1, byte: 0)) }
+        }
+    }
+    if not has_braces { return None }
+    var has_any = false
+    for i in 0..atoms.len() { if atoms[i].byte == 0x7B && (try braces_at(&atoms, i, atoms.len())).is_some() { has_any = true; break } }
+    if not has_any { return None }
+    let words = try taken_apart(&atoms, 0, atoms.len(), 0)
+    Optional<Vector<Vector<Atom>>>.Some((move words).list())
+}
+
+// Words, and how many bytes they have in all.
+struct Words: NoCopy { words: Vector<Vector<Atom>>, size: Int }
+
+extension Words {
+    func list(&var self) consumes -> Vector<Vector<Atom>> { move self.words }
+
+    // Each of these with each of `ends` behind it. Whether there is room for them is asked
+    // before any is made.
+    func times(&self, ends: &Words) -> Result<Words, BracesError> {
+        let count = self.words.len() * ends.words.len()
+        let size = self.size * ends.words.len() + ends.size * self.words.len()
+        if count > MOST_WORDS || size > MOST_BYTES { return BracesError.TooMany }
+        var made: Vector<Vector<Atom>> = []
+        for word in self.words.iter() {
+            for end in ends.words.iter() {
+                var one = word.copy()
+                try! one.append(&end)
+                try! made.push(move one)
+            }
+        }
+        Words(words: move made, size: size)
+    }
+
+    func add(&var self, word: Vector<Atom>) -> Result<Void, BracesError> {
+        self.size += word.len()
+        if self.words.len() == MOST_WORDS || self.size > MOST_BYTES { return BracesError.TooMany }
+        try! self.words.push(move word)
+        return
+    }
+}
+
+// Where a pair of braces ends that means something, and what it holds: the places of its
+// commas, or what it counts.
+struct Braces: NoCopy { end: Int, commas: Vector<Int>, counted: Words? }
+
+func braces_at(atoms: &Vector<Atom>, from: Int, limit: Int) -> Result<Braces?, BracesError> {
+    var depth = 0
+    var commas: Vector<Int> = []
+    var end = from
+    while end < limit {
+        match atoms[end].byte {
+            case 0x7B -> { depth += 1 },
+            case 0x7D -> {
+                depth -= 1
+                if depth == 0 { break }
+            },
+            case 0x2C -> { if depth == 1 { try! commas.push(end) } },
+            case _ -> {}
+        }
+        end += 1
+    }
+    if end == limit { return None }
+    if not commas.is_empty() { return Braces(end: end, commas: move commas, counted: None) }
+    guard let counted = try count_up(&atoms, from + 1, end) else { return None }
+    Braces(end: end, commas: [], counted: move counted)
+}
+
+// The words of a part, from its beginning to its end. What comes first changes last.
+func taken_apart(atoms: &Vector<Atom>, from: Int, limit: Int, depth: Int) -> Result<Words, BracesError> {
+    if depth > DEEPEST { return BracesError.TooDeep }
+    var words = Words(words: [[]], size: 0)
+    // What stands between braces, which goes to each of the words at once.
+    var plain: Vector<Atom> = []
+    var at = from
+    while at < limit {
+        if atoms[at].byte == 0x7B && let braces = try braces_at(&atoms, at, limit) {
+            words = try words.times(&Words(words: [plain.copy()], size: plain.len()))
+            plain = []
+            if let counted = braces.counted { words = try words.times(&counted) } else {
+                var choices = Words(words: [], size: 0)
+                var start = at + 1
+                for i in 0..=braces.commas.len() {
+                    let end = if i < braces.commas.len() { braces.commas[i] } else { braces.end }
+                    let some = try taken_apart(&atoms, start, end, depth + 1)
+                    for word in some.words.iter() { try choices.add(word.copy()) }
+                    start = end + 1
+                }
+                words = try words.times(&choices)
+            }
+            at = braces.end + 1
+            continue
+        }
+        try! plain.push(atoms[at])
+        at += 1
+    }
+    words.times(&Words(words: [plain.copy()], size: plain.len()))
+}
+
+// The numbers or letters of `1..5` or `a..e..2`, each as a word.
+func count_up(atoms: &Vector<Atom>, from: Int, end: Int) -> Result<Words?, BracesError> {
+    var ends: Vector<String> = [""]
+    var at = from
+    while at < end {
+        if atoms[at].at < 0 || atoms[at].byte >= 0x80 { return None }
+        if atoms[at].byte == 0x2E && at + 1 < end && atoms[at + 1].byte == 0x2E {
+            try! ends.push("")
+            at += 2
+            continue
+        }
+        let last = ends.len() - 1
+        // No number and no letter is so long.
+        if ends[last].len() > LONGEST_NUMBER { return None }
+        var text = StringBuilder()
+        try! text.append(ends[last])
+        try! text.append(Byte(atoms[at].byte))
+        ends[last] = text.build()
+        at += 1
+    }
+    if ends.len() < 2 || ends.len() > 3 { return None }
+    var step = 1
+    if ends.len() == 3 {
+        guard let given = ends[2].to_int() else { return None }
+        // The smallest number has no other sign, and is as good as the largest.
+        step = if given < 0 { 0 - given.max(0 - Int.max) } else { given }
+        if step == 0 { step = 1 }
+    }
+    var words = Words(words: [], size: 0)
+    if let first = ends[0].to_int() && let last = ends[1].to_int() {
+        let width = if is_padded(ends[0]) || is_padded(ends[1]) { ends[0].len().max(ends[1].len()) } else { 0 }
+        for number in Steps(at: first, last: last, step: step) { try words.add(counted(padded(number, width))) }
+        return Optional<Words>.Some(move words)
+    }
+    if not is_letter(ends[0]) || not is_letter(ends[1]) { return None }
+    for letter in Steps(at: ends[0].byte_at(0) as Int, last: ends[1].byte_at(0) as Int, step: step) { try words.add([Atom(piece: -1, at: 0, byte: letter as UInt8)]) }
+    Optional<Words>.Some(move words)
+}
+
+// Numbers from one to another, up or down.
+struct Steps { at: Int?, last: Int, step: Int }
+
+extension Steps: Iterator {
+    type Item = Int
+    func next(&var self) -> Int? {
+        guard let at = self.at else { return None }
+        let goes_up = at <= self.last
+        // One that would pass the end, or all numbers there are, is the last.
+        let next = at.checked_add(if goes_up { self.step } else { 0 - self.step })
+        self.at = None
+        if let number = next && at != self.last && (if goes_up { number <= self.last } else { number >= self.last }) { self.at = number }
+        at
+    }
+}
+
+func is_letter(text: String) -> Bool {
+    if text.len() != 1 { return false }
+    let letter = text.byte_at(0) as UInt8 | 0x20
+    letter >= 0x61 && letter <= 0x7A
+}
+
+// Whether a number is written with zeros in front.
+func is_padded(text: String) -> Bool {
+    let digits = if text.starts_with("-") { text.substring(1, text.len()) } else { text }
+    digits.len() > 1 && digits.starts_with("0")
+}
+
+func padded(number: Int, width: Int) -> String {
+    var text = "{number}"
+    let sign = if number < 0 { "-" } else { "" }
+    if number < 0 { text = text.substring(1, text.len()) }
+    while text.len() + sign.len() < width { text = "0{text}" }
+    "{sign}{text}"
+}
+
+func counted(text: String) -> Vector<Atom> {
+    var atoms: Vector<Atom> = []
+    for byte in text.bytes() { try! atoms.push(Atom(piece: -1, at: 0, byte: byte as UInt8)) }
+    move atoms
+}

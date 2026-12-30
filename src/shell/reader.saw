@@ -8,8 +8,8 @@ import std.path.{SystemText}
 import escapes.{EscapeStyle, read_escape}
 import aliases.{Aliases}
 import source.{Bytes, END, LineSource, ReadError, Text}
-import tree.{Arm, Assignment, Body, Change, Choice, Command, Condition, Item, Otherwise, Part, Piece, Pipeline, Redirection,
-             Script, Target, Word, begins_name, continues_name, is_name, reserved_word}
+import commands.test.{is_binary, is_unary}
+import tree.{Arm, Assignment, Body, Change, Choice, Command, Condition, Item, Otherwise, Part, Piece, Pipeline, Place, Question, Redirection, Script, Target, Word, begins_name, continues_name, is_name, reserved_word}
 
 /// How deep commands and expansions may stand in one another. Each takes some of the
 /// stack, here and when it is run.
@@ -18,6 +18,10 @@ public static DEEPEST: Int = 50
 /// Reads a script, one command at a time.
 public struct Reader: NoCopy {
     private bytes: Bytes,
+    // Whether the last word in braces ended before their end.
+    private has_stopped: Bool,
+    // Whether the pattern of `=~` is being read.
+    private is_in_expression: Bool,
     // `None` in text that has had its aliases replaced.
     private aliases: Aliases?,
     // The next token, when there is one that `skip` has not passed yet.
@@ -41,7 +45,8 @@ enum Operator: UInt8 {
     case And = 1, case Or = 2, case Semicolon = 3, case Break = 4, case Through = 5, case Background = 6, case Pipe = 7,
     case Open = 8, case Close = 9,
     case Read = 10, case Write = 11, case Force = 12, case Append = 13, case ReadWrite = 14, case SameInput = 15,
-    case SameOutput = 16, case Document = 17, case IndentedDocument = 18
+    case SameOutput = 16, case Document = 17, case IndentedDocument = 18,
+    case Text = 19, case Both = 20, case AppendBoth = 21
 }
 
 // A here-document that is still to come.
@@ -51,13 +56,16 @@ struct Awaited: Copy { delimiter: Data, is_quoted: Bool, is_indented: Bool, line
 // What quoted text stands in, which decides how it ends and what a backslash does.
 enum Quotes { case Double, case Braces, case Document, case Arithmetic }
 
+// What ends the pattern of `=~`, as a `stop`: a blank that no parenthesis is around.
+static BLANK: Int = -2
+
 // The word that a command began with, for an error about its end.
 struct Opening { name: String, line: Int }
 
 extension Reader {
     /// A reader of what `source` gives, whose first line has the number `line`.
     public init(source: Box<any LineSource>, line: Int = 1, aliases: Aliases? = None) -> Reader {
-        Reader(bytes: Bytes(source: move source, line: line), aliases: aliases, token: None, word: None, awaited: [],
+        Reader(bytes: Bytes(source: move source, line: line), has_stopped: false, is_in_expression: false, aliases: aliases, token: None, word: None, awaited: [],
                documents: [], outer_awaited: 0, outer_documents: 0, depth: 0)
     }
 
@@ -181,6 +189,7 @@ extension Reader {
         let next = self.bytes.peek()
         let longer: Operator? = match byte {
             case 0x26 if next == 0x26 -> Operator.And,
+            case 0x26 if next == 0x3E -> Operator.Both,
             case 0x7C if next == 0x7C -> Operator.Or,
             case 0x3B if next == 0x3B -> Operator.Break,
             case 0x3B if next == 0x26 -> Operator.Through,
@@ -197,6 +206,14 @@ extension Reader {
             if operator == Operator.Document && self.bytes.peek() == 0x2D {
                 self.bytes.advance()
                 return Operator.IndentedDocument
+            }
+            if operator == Operator.Document && self.bytes.peek() == 0x3C {
+                self.bytes.advance()
+                return Operator.Text
+            }
+            if operator == Operator.Both && self.bytes.peek() == 0x3E {
+                self.bytes.advance()
+                return Operator.AppendBoth
             }
             return operator
         }
@@ -300,7 +317,8 @@ func spelling(operator: Operator) -> String {
         case And -> "&&", case Or -> "||", case Semicolon -> ";", case Break -> ";;", case Through -> ";&",
         case Background -> "&", case Pipe -> "|", case Open -> "(", case Close -> ")", case Read -> "<", case Write -> ">",
         case Force -> ">|", case Append -> ">>", case ReadWrite -> "<>", case SameInput -> "<&", case SameOutput -> ">&",
-        case Document -> "<<", case IndentedDocument -> "<<-"
+        case Document -> "<<", case IndentedDocument -> "<<-",
+        case Text -> "<<<", case Both -> "&>", case AppendBoth -> "&>>"
     }
 }
 
@@ -366,17 +384,38 @@ extension Growing {
 extension Reader {
     // Text outside quotes: a word, or what is after an operator in `${…}`, which its
     // `}` ends.
-    func read_unquoted(&var self, in_braces: Bool) -> Result<Word, ReadError> {
+    //
+    // In braces a `stop` ends it too, which is passed, but not one that a `(` or, for a
+    // colon, a `?` before it has a use for.
+    func read_unquoted(&var self, in_braces: Bool, stop: Int = END) -> Result<Word, ReadError> {
         let line = self.bytes.line
         var word = Growing()
+        var open = 0
+        self.has_stopped = false
         while {
             let byte = self.bytes.peek()
+            if in_braces && stop == 0x3A && byte != END {
+                if byte == 0x28 || byte == 0x3F { open += 1 } else if open > 0 && (byte == 0x29 || byte == 0x3A) {
+                    open -= 1
+                    self.bytes.advance()
+                    word.add(byte, is_quoted: false)
+                    continue
+                }
+            }
             if in_braces {
+                if byte == stop && stop != END {
+                    self.bytes.advance()
+                    self.has_stopped = true
+                    return (move word).finish()
+                }
                 if byte == 0x7D {
                     self.bytes.advance()
                     break
                 }
                 if byte == END { return self.unfinished("$\{", line) }
+            } else if stop == BLANK {
+                if byte == END || byte == 0x0A || (open == 0 && (byte == 0x20 || byte == 0x09 || byte == 0x29)) { break }
+                if byte == 0x28 { open += 1 } else if byte == 0x29 { open -= 1 }
             } else if ends_word(byte) {
                 break
             }
@@ -423,6 +462,7 @@ extension Reader {
                 }
             }
         }
+        self.has_stopped = false
         (move word).finish()
     }
 
@@ -534,8 +574,9 @@ extension Reader {
         if let name = self.read_parameter(is_long: false) {
             word.push(Piece.Parameter(name: name, change: Change.Plain, is_quoted: is_quoted))
         } else {
-            // Quoted, so that nothing that comes after it can give it a meaning.
-            word.add(0x24, is_quoted: true)
+            // Quoted, so that nothing that comes after it can give it a meaning. In the
+            // pattern of `=~` it has one.
+            word.add(0x24, is_quoted: is_quoted || not self.is_in_expression)
         }
     }
 
@@ -613,13 +654,28 @@ extension Reader {
             let pattern = try self.read_unquoted(in_braces: true)
             return Change.Cut(is_end: byte == 0x25, is_longest: is_longest, pattern: move pattern)
         }
+        if byte == 0x2F {
+            self.bytes.advance()
+            let place = Place.from(raw: self.bytes.peek().max(0).min(0x7F) as UInt8) ?? Place.First
+            if place != Place.First { self.bytes.advance() }
+            let pattern = try self.read_unquoted(in_braces: true, stop: 0x2F)
+            var text = Word(pieces: [])
+            if self.has_stopped { text = try self.read_unquoted(in_braces: true) }
+            return Change.Replace(place: place, pattern: move pattern, text: move text)
+        }
         let has_colon = byte == 0x3A
         if has_colon {
             self.bytes.advance()
             byte = self.bytes.peek()
         }
         if byte == END { return None }
-        guard let kind = Otherwise.from(raw: byte as UInt8) else { return None }
+        guard let kind = Otherwise.from(raw: byte as UInt8) else {
+            if not has_colon || byte == 0x7D { return None }
+            let from = try self.read_unquoted(in_braces: true, stop: 0x3A)
+            var count: Word? = None
+            if self.has_stopped { count = try self.read_unquoted(in_braces: true) }
+            return Change.Slice(from: move from, count: move count)
+        }
         self.bytes.advance()
         if not is_quoted {
             let word = try self.read_unquoted(in_braces: true)
@@ -862,6 +918,8 @@ func place_in_script(script: &var Script, documents: &var Vector<Word>, next: &v
 func place_in_command(command: &var Command, documents: &var Vector<Word>, next: &var Int) {
     match command.body {
         case Simple(_, _) -> {},
+        case Arithmetic(_) -> {},
+        case Test(_) -> {},
         case Group(&var script) -> { place_in_script(&var script, &var documents, &var next) },
         case Subshell(&var script) -> { place_in_script(&var script, &var documents, &var next) },
         case If(&var arms, &var otherwise) -> {
@@ -991,6 +1049,22 @@ extension Reader {
     func read_compound(&var self) -> Result<Body?, ReadError> {
         let line = self.bytes.line
         if self.is_at_operator(Operator.Open) {
+            if self.bytes.peek() == 0x28 && not self.bytes.is_command() {
+                self.bytes.keep()
+                self.bytes.advance()
+                try self.enter()
+                var expression = Growing()
+                let is_arithmetic = try self.read_quoted(&var expression, Quotes.Arithmetic) catch {
+                    return match error { case Unfinished(_, _) -> self.unfinished("((", line), case other -> other }
+                }
+                self.depth -= 1
+                if is_arithmetic {
+                    let _ = self.bytes.kept()
+                    self.skip()
+                    return Body.Arithmetic(expression: (move expression).finish())
+                }
+                self.bytes.go_back_to_command()
+            }
             self.skip()
             try self.enter()
             let script = try self.read_commands(Opening(name: "(", line: line))
@@ -1003,7 +1077,7 @@ extension Reader {
         let opening = Opening(name: name, line: line)
         let is_known = match name {
             case "\{" -> true, case "if" -> true, case "while" -> true, case "until" -> true, case "for" -> true,
-            case "case" -> true, case _ -> false
+            case "case" -> true, case "[[" -> true, case _ -> false
         }
         if not is_known { return self.unexpected(None) }
         self.skip()
@@ -1017,6 +1091,12 @@ extension Reader {
             case "if" -> try self.read_if(opening),
             case "for" -> try self.read_for(opening),
             case "case" -> try self.read_case(opening),
+            case "[[" -> {
+                let question = try self.read_any(opening)
+                try self.look_past_newlines()
+                try self.expect("]]", opening)
+                Body.Test(question: move question)
+            },
             case _ -> {
                 let condition = try self.read_commands(opening)
                 let script = try self.read_loop(opening)
@@ -1025,6 +1105,84 @@ extension Reader {
         }
         self.depth -= 1
         move body
+    }
+
+    // What `[[` asks, up to something that is no part of it.
+    func read_any(&var self, opening: Opening) -> Result<Question, ReadError> {
+        var parts: Vector<Question> = [try self.read_all_of(opening)]
+        try self.look_past_newlines()
+        while self.is_at_operator(Operator.Or) {
+            self.skip()
+            try! parts.push(try self.read_all_of(opening))
+            try self.look_past_newlines()
+        }
+        if parts.len() == 1 { parts.pop()! } else { Question.Any(parts: move parts) }
+    }
+
+    func read_all_of(&var self, opening: Opening) -> Result<Question, ReadError> {
+        var parts: Vector<Question> = [try self.read_question(opening)]
+        try self.look_past_newlines()
+        while self.is_at_operator(Operator.And) {
+            self.skip()
+            try! parts.push(try self.read_question(opening))
+            try self.look_past_newlines()
+        }
+        if parts.len() == 1 { parts.pop()! } else { Question.All(parts: move parts) }
+    }
+
+    func read_question(&var self, opening: Opening) -> Result<Question, ReadError> {
+        try self.look_past_newlines()
+        if self.is_reserved("!") {
+            self.skip()
+            try self.enter()
+            let inner = try self.read_question(opening)
+            self.depth -= 1
+            return Question.Not(parts: [move inner])
+        }
+        if self.is_at_operator(Operator.Open) {
+            self.skip()
+            try self.enter()
+            let inner = try self.read_any(opening)
+            if not self.is_at_operator(Operator.Close) { return self.unexpected(opening) }
+            self.skip()
+            self.depth -= 1
+            return move inner
+        }
+        if not self.is_at_word() || self.is_reserved("]]") { return self.unexpected(opening) }
+        let name = self.plain_word()
+        let left = self.take_word()
+        try self.look()
+        if let bytes = name && let operator = try? SystemText(bytes) && is_unary(operator) && self.is_at_word() && not self.is_reserved("]]") {
+            return Question.Unary(operator: operator.shown(), word: self.take_word())
+        }
+        var operator = ""
+        if self.is_at_operator(Operator.Read) { operator = "<" } else if self.is_at_operator(Operator.Write) { operator = ">" } else if let bytes = self.plain_word() && let word = try? SystemText(bytes) {
+            if is_binary(word) || word.is("=~") { operator = word.shown() }
+        }
+        if operator.is_empty() { return Question.Text(word: move left) }
+        self.skip()
+        if operator == "=~" {
+            // In its pattern `(` and `|` are no operators.
+            while self.bytes.peek() == 0x20 || self.bytes.peek() == 0x09 { self.bytes.advance() }
+            self.is_in_expression = true
+            let read = self.read_unquoted(in_braces: false, stop: BLANK)
+            self.is_in_expression = false
+            let pattern = try move read
+            if pattern.pieces.is_empty() {
+                try self.look()
+                return self.unexpected(opening)
+            }
+            return Question.Binary(left: move left, operator: operator, right: move pattern)
+        }
+        try self.look()
+        if not self.is_at_word() || self.is_reserved("]]") { return self.unexpected(opening) }
+        Question.Binary(left: move left, operator: operator, right: self.take_word())
+    }
+
+    // Whether the token is a word, or a number that stands before a `<` or a `>`.
+    func is_at_word(&self) -> Bool {
+        guard let token = self.token else { return false }
+        match token { case Word -> true, case Number(_) -> true, case _ -> false }
     }
 
     // `do … done`
@@ -1132,6 +1290,15 @@ extension Reader {
                     try! assignments.push(Assignment(name: variable, value: after(move word, length)))
                     continue
                 }
+                if is_first && let first = name && is_text(&first, "function") {
+                    // `function f { … }`, with or without `()`. Before anything but a
+                    // name it is a word like any other.
+                    try self.look()
+                    if let own = self.plain_word() {
+                        self.skip()
+                        return self.read_function(line, own)
+                    }
+                }
                 try! words.push(move word)
                 if not is_first { continue }
                 try self.look()
@@ -1155,10 +1322,13 @@ extension Reader {
 
     func read_function(&var self, line: Int, name: Data) -> Result<Command, ReadError> {
         let opening = Opening(name: "{(try! SystemText(name)).shown()}()", line: line)
-        self.skip()
         try self.look()
-        if not self.is_at_operator(Operator.Close) { return self.unexpected(opening) }
-        self.skip()
+        if self.is_at_operator(Operator.Open) {
+            self.skip()
+            try self.look()
+            if not self.is_at_operator(Operator.Close) { return self.unexpected(opening) }
+            self.skip()
+        }
         try self.look_past_newlines()
         let start = self.bytes.line
         guard let body = try self.read_compound() else { return self.unexpected(opening) }
@@ -1197,6 +1367,9 @@ extension Reader {
             case Force -> Target.Write(path: move word, is_forced: true),
             case Append -> Target.Append(path: move word),
             case ReadWrite -> Target.ReadWrite(path: move word),
+            case Text -> Target.Text(word: move word),
+            case Both -> Target.Both(path: move word, is_append: false),
+            case AppendBoth -> Target.Both(path: move word, is_append: true),
             case SameInput -> Target.Same(number: move word, is_output: false),
             case _ -> Target.Same(number: move word, is_output: true)
         }
@@ -1214,8 +1387,8 @@ func redirecting(token: Token) -> Operator? {
     }
 }
 
-// The variable that a word like `x=1` gives a value, and the length of its name.
-func assigned(word: &Word) -> (SystemText, Int)? {
+/// The variable that a word like `x=1` gives a value, and the length of its name.
+public func assigned(word: &Word) -> (SystemText, Int)? {
     if word.pieces.is_empty() { return None }
     match word.pieces[0] {
         case Text(bytes, is_quoted) if not is_quoted -> {

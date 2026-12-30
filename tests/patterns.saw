@@ -1,6 +1,6 @@
 //! The patterns of the shell.
 
-import sawbox.patterns.{cut, matches}
+import sawbox.patterns.{reach, cut, matches}
 import std.data.{Data}
 
 func holds(pattern: String, texts: Vector<String>, others: Vector<String>, folds: Bool = false) {
@@ -49,7 +49,14 @@ func test_cuts() {
     cuts("b{long}", "*a", true, "b{try! "a".repeat(count: 19_999)}", "")
 }
 
+// How far a pattern can go.
+func reaches() {
+    let wanted: Vector<(String, Int?)> = [("", 0), ("abc", 3), ("a?[b-d][!x]é", 5), ("\\*\\?", 2), ("a*", None), ("*", None), ("[*]", 1), ("a[", 2)]
+    for (pattern, want) in wanted.iter() { assert(reach(&pattern.as_bytes()) == want, "the reach of <{pattern}>") }
+}
+
 func main() {
+    reaches()
     test_cuts()
     holds("abc", ["abc"], ["", "ab", "abcd", "Abc", "xabc"])
     holds("", [""], ["a"])

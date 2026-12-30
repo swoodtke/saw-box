@@ -38,8 +38,8 @@ public enum ReadError {
 extension ReadError: Error {
     func format(&self, into: &var StringBuilder) {
         match self {
-            case Syntax(line, what) -> { try! into.append("line {line}: {what}") },
-            case Unfinished(line, what) -> { try! into.append("line {line}: {what}") },
+            case Syntax(line, what) -> { try! into.append("line {line}: syntax error: {what}") },
+            case Unfinished(line, what) -> { try! into.append("line {line}: syntax error: {what}") },
             case Source(error) -> { error.format(&var into) }
         }
     }

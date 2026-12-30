@@ -92,14 +92,20 @@ extension Field {
         is_open
     }
 
+    func has_closing(&self, from: Int, end: Int) -> Bool {
+        for i in from..end.max(from) { if self.bytes[i] == 0x5D { return true } }
+        false
+    }
+
     // Whether there is a `*`, a `?` or a `[` that means something. A backslash of a
-    // value takes the meaning from what follows it.
+    // value takes the meaning from what follows it. A `[` that nothing closes is none:
+    // else the command of that name would have the directory read each time.
     func has_pattern(&self, from: Int, end: Int) -> Bool {
         var is_escaped = false
         for i in from..end {
             let byte = self.bytes[i]
             let is_quoted = self.origins[i] == Origin.Quoted as UInt8 || is_escaped
-            if not is_quoted && (byte == 0x2A || byte == 0x3F || byte == 0x5B) { return true }
+            if not is_quoted && (byte == 0x2A || byte == 0x3F || (byte == 0x5B && self.has_closing(i + 2, end))) { return true }
             is_escaped = not is_quoted && byte == 0x5C
         }
         false
@@ -130,6 +136,37 @@ extension Separators {
             at += length
         }
         move separators
+    }
+
+    // Whether the character at `at` is a blank, or another separator, that has no 1 in
+    // `marks`.
+    func is_blank_at(&self, line: &Data, marks: &Data, at: Int) -> Bool { marks[at] == 0 && self.blanks.contains(&decode(&line[..], at, line.len()).0) }
+
+    func is_other_at(&self, line: &Data, marks: &Data, at: Int) -> Bool { marks[at] == 0 && self.others.contains(&decode(&line[..], at, line.len()).0) }
+
+    /// Whether a separator stands at `at` in a line of `read`. Bytes that `marks` has a 1
+    /// for are none.
+    public func is_at(&self, line: &Data, marks: &Data, at: Int) -> Bool { self.is_blank_at(&line, &marks, at) || self.is_other_at(&line, &marks, at) }
+
+    /// The place after any blanks at `from`.
+    public func after_blanks(&self, line: &Data, marks: &Data, from: Int) -> Int {
+        var at = from
+        while at < line.len() && self.is_blank_at(&line, &marks, at) { at += 1 }
+        at
+    }
+
+    /// The place after one separator at `from`, with the blanks around it.
+    public func after_one(&self, line: &Data, marks: &Data, from: Int) -> Int {
+        let at = self.after_blanks(&line, &marks, from)
+        if at == line.len() || not self.is_other_at(&line, &marks, at) { return at }
+        self.after_blanks(&line, &marks, at + decode(&line[..], at, line.len()).1)
+    }
+
+    /// The place where the blanks at the end begin, but not before `from`.
+    public func before_blanks(&self, line: &Data, marks: &Data, from: Int) -> Int {
+        var at = line.len()
+        while at > from && self.is_blank_at(&line, &marks, at - 1) { at -= 1 }
+        at
     }
 
     /// Splits `field` at the values in it, by the algorithm of POSIX, and adds what

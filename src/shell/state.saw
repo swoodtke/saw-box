@@ -7,7 +7,11 @@ import tree.{begins_name}
 
 /// A variable. One without a value has only been marked, as by `readonly x`.
 @synthesize
-public struct Variable: Copy { value: SystemText?, is_fixed: Bool }
+public struct Variable: Copy { value: SystemText?, is_fixed: Bool, is_exported: Bool }
+
+/// A variable as it was before a command or a function had one of that name for itself.
+@synthesize
+public struct Kept: Copy { name: SystemText, variable: Variable? }
 
 /// The state of a shell, which an expansion reads and may change.
 public struct State: NoCopy {
@@ -54,9 +58,10 @@ extension State {
 
     /// Gives a variable a value.
     public func set(&var self, name: SystemText, value: SystemText) -> Result<Void, ExpansionError> {
-        var variable = self.variables.get(name) ?? Variable(value: None, is_fixed: false)
+        var variable = self.variables.get(name) ?? Variable(value: None, is_fixed: false, is_exported: false)
         if variable.is_fixed { return ExpansionError(what: "{name.shown()}: is read-only") }
         variable.value = value
+        if self.has_option("a") { variable.is_exported = true }
         self.variables[name] = variable
     }
 
@@ -68,10 +73,39 @@ extension State {
 
     /// Lets nothing change a variable any more.
     public func fix(&var self, name: SystemText) {
-        var variable = self.variables.get(name) ?? Variable(value: None, is_fixed: true)
+        var variable = self.variables.get(name) ?? Variable(value: None, is_fixed: true, is_exported: false)
         variable.is_fixed = true
         self.variables[name] = variable
     }
+
+    /// Gives a variable to every program that is started from now on.
+    public func export(&var self, name: SystemText) {
+        var variable = self.variables.get(name) ?? Variable(value: None, is_fixed: false, is_exported: true)
+        variable.is_exported = true
+        self.variables[name] = variable
+    }
+
+    /// Everything about a variable, or `None` where there is none.
+    public func variable(&self, name: &SystemText) -> Variable? { self.variables.get(name) }
+
+    /// Puts a variable back as `variable` had it, whatever is there now.
+    public func restore(&var self, name: SystemText, variable: Variable?) {
+        if let old = variable { self.variables[name] = old } else { let _ = self.variables.remove(name) }
+    }
+
+    /// The names of all variables, sorted.
+    public func names(&self) -> Vector<SystemText> {
+        var names: Vector<SystemText> = []
+        for (name, _) in self.variables.iter() { try! names.push(name) }
+        names.sort()
+        move names
+    }
+
+    /// Drops all variables, the ones of a new shell too.
+    public func forget(&var self) { self.variables = {:} }
+
+    /// The letters of the options that are on.
+    public func option_letters(&self) -> Data { self.options }
 
     /// Whether the option with this letter is on.
     public func has_option(&self, letter: String) -> Bool {

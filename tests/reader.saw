@@ -9,7 +9,7 @@ import sawbox.shell.aliases.{Aliases}
 import sawbox.shell.printer.{printed}
 import sawbox.shell.reader.{DEEPEST, Reader}
 import sawbox.shell.source.{LineSource}
-import sawbox.shell.tree.{Change, Command, Piece, Script, Word}
+import sawbox.shell.tree.{Change, Command, Piece, Question, Script, Word}
 import std.data.{Data}
 import std.mutex.{Mutex}
 import std.path.{SystemText}
@@ -53,6 +53,11 @@ func show_change(name: String, change: &Change) -> String {
         case Cut(is_end, is_longest, pattern) -> {
             let mark = if is_end { "%" } else { "#" }
             "{name}{mark}{if is_longest { mark } else { "" }}{show_word(&pattern)}"
+        },
+        case Slice(from, count) -> "{name}:{show_word(&from)}{if let word = count { ":{show_word(&word)}" } else { "" }}",
+        case Replace(place, pattern, text) -> {
+            let mark = match place { case First -> "", case Each -> "/", case Beginning -> "#", case End -> "%" }
+            "{name}/{mark}{show_word(&pattern)}/{show_word(&text)}"
         }
     }
 }
@@ -78,6 +83,23 @@ func show_script(script: &Script) -> String {
     shown
 }
 
+func show_question(question: &Question) -> String {
+    match question {
+        case Text(word) -> show_word(&word),
+        case Unary(operator, word) -> "{operator} {show_word(&word)}",
+        case Binary(left, operator, right) -> "{show_word(&left)} {operator} {show_word(&right)}",
+        case Not(parts) -> "!({show_question(&parts[0])})",
+        case All(parts) -> "&({show_questions(&parts)})",
+        case Any(parts) -> "|({show_questions(&parts)})"
+    }
+}
+
+func show_questions(parts: &Vector<Question>) -> String {
+    var shown: Vector<String> = []
+    for i in 0..parts.len() { try! shown.push(show_question(&parts[i])) }
+    shown.join(", ")
+}
+
 func show_command(command: &Command) -> String {
     var parts: Vector<String> = []
     match command.body {
@@ -87,6 +109,8 @@ func show_command(command: &Command) -> String {
         },
         case Group(script) -> { try! parts.push("\{{show_script(&script)}\}") },
         case Subshell(script) -> { try! parts.push("({show_script(&script)})") },
+        case Test(question) -> { try! parts.push("[[{show_question(&question)}]]") },
+        case Arithmetic(expression) -> { try! parts.push("(({show_word(&expression)}))") },
         case If(arms, otherwise) -> {
             for i in 0..arms.len() { try! parts.push("if {show_script(&arms[i].condition)} then {show_script(&arms[i].script)}") }
             if let script = otherwise { try! parts.push("else {show_script(&script)}") }
@@ -121,6 +145,8 @@ func show_command(command: &Command) -> String {
             case Append(path) -> ">>{show_word(&path)}",
             case ReadWrite(path) -> "<>{show_word(&path)}",
             case Same(source, is_output) -> "{if is_output { ">&" } else { "<&" }}{show_word(&source)}",
+            case Text(word) -> "<<<{show_word(&word)}",
+            case Both(path, is_append) -> "{if is_append { "&>>" } else { "&>" }}{show_word(&path)}",
             case Document(body) -> "<<{show_word(&body)}"
         }
         try! parts.push("{number}{target}")
@@ -201,7 +227,22 @@ func escapes_in_quotes() {
     check("echo $''", "echo '';")
     check("echo \"$'a'\"", "echo '$'a'';")
     check("echo $\"a\"", "echo 'a';")
-    check("echo $'a", "line 1: the script ends too early, in \"$'\" of line 1")
+    check("a <<<b 3<<<\"$c\" &>d &>>e", "a <<<b 3<<<\"[c]\" &>d &>>e;")
+    check("function f \{ a; }", "f() = \{a;};")
+    check("function f() ( a )", "f() = (a;);")
+    check("a $\{x:1} $\{x: -2:3} $\{x:(1?2:3):a?b:c} \"$\{x:$y:$((1))}\"", "a [x:1] [x: -2:3] [x:(1?2:3):a?b:c] \"[x:[y]:[='1']]\";")
+    check("a $\{x/a/b} $\{x//'/'/$y} $\{x/#a} $\{x/%\\/*/} \"$\{x/a b/}\"", "a [x/a/b] [x//'/'/[y]] [x/#a/] [x/%'/'*/] \"[x/a b/]\";")
+    check("a $\{x:}", "a [?x:];")
+    check("((x = 1 + (2))) && ((a) ) ; ((b); c)", "(('x = 1 + (2)')) && ((a;);); ((b;); c;);")
+    check("[[ a ]]; [[ -f a && ! b = c* || ( d || e ) && f < 1 ]] >g", "[[a]]; [[|(&(-f a, !(b = c*)), &(|(d, e), f < 1))]] >g;")
+    check("[[ ! ( a && b ) && ( c && d ) ]]", "[[&(!(&(a, b)), &(c, d))]];")
+    check("[[\na\n&&\n-n\n]]; [[ -n ]]; [[ 1<2 && 3 >4 ]]", "[[&(a, -n)]]; [[-n]]; [[&(1 < 2, 3 > 4)]];")
+    check("[[ a =~ ^(b|c d)+$ && e ]]; [[ $x =~ \"$y\"[0-9] ]]; echo [[ ]]", "[[&(a =~ ^(b|c d)+$, e)]]; [[[x] =~ \"[y]\"[0-9]]]; echo [[ ]];")
+    check("[[ a b ]]", "line 1: syntax error: unexpected \"b\", in \"[[\" of line 1")
+    check("[[ ]]", "line 1: syntax error: unexpected \"]]\", in \"[[\" of line 1")
+    check("[[ a = ]]", "line 1: syntax error: unexpected \"]]\", in \"[[\" of line 1")
+    check("[[ a", "line 1: syntax error: the script ends too early, in \"[[\" of line 1")
+    check("echo $'a", "line 1: syntax error: the script ends too early, in \"$'\" of line 1")
 }
 
 func parameters() {
@@ -231,14 +272,15 @@ func parameters() {
     check("echo \"$\{x:-\"}\"}\" \"$\{x:-a\"b}\"c}\"", "echo \"[x:-'}']\" \"[x:-'ab}c']\";")
     check("echo \"$\{x#\"$y\"}\"", "echo \"[x#\"[y]\"]\";")
     // What means nothing is an error only when it is expanded.
-    check("echo $\{} $\{x!} \"$\{x/a/\"}\"b}\"c $\{x[1]}", "echo [?] [?x!] \"[?x/a/\"}\"b]\"c [?x[1]];")
-    check("echo $\{x:1:$\{y}} $\{x/a/'}'}", "echo [?x:1:$\{y}] [?x/a/'}'];")
-    check("echo \"$\{x/'}\" $\{x/\\}}", "echo \"[?x/']\" [?x/\\}];")
+    check("echo $\{} $\{x!} \"$\{x/a/\"}\"b}\"c $\{x[1]}", "echo [?] [?x!] \"[x/a/'}'b]\"c [?x[1]];")
+    check("echo $\{x:1:$\{y}} $\{x/a/'}'}", "echo [x:1:[y]] [x/a/'}'];")
+    check("echo $\{x/\\}}", "echo [x/'}'/];")
+    check("echo \"$\{x/'}\"", "line 1: syntax error: the script ends too early, in \"'\" of line 1")
     check("echo $\{ x}", "echo [? x];")
     check("echo $\{x@$\{y@a}} \"$\{x@$\{y@$\{z@}}}b\"", "echo [?x@$\{y@a}] \"[?x@$\{y@$\{z@}}]\"'b';")
     check("echo $\{x@$((a) )}c", "echo [?x@$((a) )]c;")
-    check("echo $\{x", "line 1: the script ends too early, in \"$\{\" of line 1")
-    check("echo \"$\{x-a\n", "line 2: the script ends too early, in \"$\{\" of line 1")
+    check("echo $\{x", "line 1: syntax error: the script ends too early, in \"$\{\" of line 1")
+    check("echo \"$\{x-a\n", "line 2: syntax error: the script ends too early, in \"$\{\" of line 1")
 }
 
 func substitutions() {
@@ -257,11 +299,11 @@ func substitutions() {
     check("echo `echo \\$x \\\\\\$x '\\a'`", "echo [[echo [x] '$'x '\\a';]];")
     check("echo \"`echo \\\"a b\\\"`\" `echo \\\"a`", "echo \"[[echo 'a b';]]\" [[echo '\"'a;]];")
     check("echo `echo a # b`c", "echo [[echo a;]]c;")
-    check("echo $(a", "line 1: the script ends too early, in \"$(\" of line 1")
-    check("echo\necho `a", "echo;\nline 2: the script ends too early, in \"`\" of line 2")
-    check("echo $(a;;)", "line 1: unexpected \";;\", in \"$(\" of line 1")
-    check("echo `fi`", "line 1: unexpected \"fi\"")
-    check("a\necho `b\nfi`", "a;\nline 3: unexpected \"fi\"")
+    check("echo $(a", "line 1: syntax error: the script ends too early, in \"$(\" of line 1")
+    check("echo\necho `a", "echo;\nline 2: syntax error: the script ends too early, in \"`\" of line 2")
+    check("echo $(a;;)", "line 1: syntax error: unexpected \";;\", in \"$(\" of line 1")
+    check("echo `fi`", "line 1: syntax error: unexpected \"fi\"")
+    check("a\necho `b\nfi`", "a;\nline 3: syntax error: unexpected \"fi\"")
 }
 
 func arithmetic() {
@@ -277,14 +319,14 @@ func arithmetic() {
     check("echo $((echo a); (echo b))", "echo [[(echo a;); (echo b;);]];")
     check("echo $((echo $((echo a) ) ) )", "echo [[(echo [[(echo a;);]];);]];")
     check("echo $((cat <<E\na\nE\n) )", "echo [[(cat <<'a^';);]];")
-    check("echo $((1)", "line 1: the script ends too early, in \"$(\" of line 1")
+    check("echo $((1)", "line 1: syntax error: the script ends too early, in \"$(\" of line 1")
     // One in another is not read twice as often with each step inwards, which would
     // take hours here.
     let inwards = read(bytes("{repeated("echo $((", DEEPEST / 2 - 1)}{repeated("a", 10_000)}{repeated(") )", DEEPEST / 2 - 1)}"))
     assert(inwards.starts_with("echo [[(echo [[(echo"), "commands in commands: {inwards}")
     check("echo $((echo $((1+$((2)))) $((b) ) ) )", "echo [[(echo [='1+'\"[='2']\"] [[(b;);]];);]];")
-    check("echo $((a\n) ;; )", "line 2: unexpected \";;\", in \"$(\" of line 1")
-    check("echo $((1", "line 1: the script ends too early, in \"$((\" of line 1")
+    check("echo $((a\n) ;; )", "line 2: syntax error: unexpected \";;\", in \"$(\" of line 1")
+    check("echo $((1", "line 1: syntax error: the script ends too early, in \"$((\" of line 1")
 }
 
 func lists() {
@@ -295,17 +337,17 @@ func lists() {
     check("! a | b", "! a | b;")
     check("! ! a && ! b", "a && ! b;")
     check("a&&b||c;d&e|f", "a && b || c; d& e | f;")
-    check("; a", "line 1: unexpected \";\"")
-    check("a ;; b", "line 1: unexpected \";;\"")
-    check("a & & b", "line 1: unexpected \"&\"")
-    check("a\nb && ;", "a;\nline 2: unexpected \";\"")
-    check("a |", "line 1: the script ends too early")
-    check("a &&\n\n", "line 3: the script ends too early")
-    check("!", "line 1: the script ends too early")
-    check("!\na", "line 1: unexpected end of line")
-    check("a )", "line 1: unexpected \")\"")
-    check("a (b)", "line 1: unexpected \"b\", in \"a()\" of line 1")
-    check("a b ()", "line 1: unexpected \"(\"")
+    check("; a", "line 1: syntax error: unexpected \";\"")
+    check("a ;; b", "line 1: syntax error: unexpected \";;\"")
+    check("a & & b", "line 1: syntax error: unexpected \"&\"")
+    check("a\nb && ;", "a;\nline 2: syntax error: unexpected \";\"")
+    check("a |", "line 1: syntax error: the script ends too early")
+    check("a &&\n\n", "line 3: syntax error: the script ends too early")
+    check("!", "line 1: syntax error: the script ends too early")
+    check("!\na", "line 1: syntax error: unexpected end of line")
+    check("a )", "line 1: syntax error: unexpected \")\"")
+    check("a (b)", "line 1: syntax error: unexpected \"b\", in \"a()\" of line 1")
+    check("a b ()", "line 1: syntax error: unexpected \"(\"")
 }
 
 func simple_commands() {
@@ -338,10 +380,10 @@ func redirections() {
     check("\{ a; } >b 2>&1", "\{a;} >b 2>&1;")
     check("(a) <b | (c) >d", "(a;) <b | (c;) >d;")
     check("a > $x\"y z\"", "a >[x]'y z';")
-    check("a >", "line 1: the script ends too early")
-    check("a > ;", "line 1: unexpected \";\"")
-    check("a >\nb", "line 1: unexpected end of line")
-    check("a 99999999999999999999>b", "line 1: the number before a redirection is too large")
+    check("a >", "line 1: syntax error: the script ends too early")
+    check("a > ;", "line 1: syntax error: unexpected \";\"")
+    check("a >\nb", "line 1: syntax error: unexpected end of line")
+    check("a 99999999999999999999>b", "line 1: syntax error: the number before a redirection is too large")
 }
 
 func compound_commands() {
@@ -374,26 +416,26 @@ func compound_commands() {
     check("case a in (esac) b;; esac", "case a (esac: b;);")
     check("case a in \"b c\"*) d;; esac", "case a ('b c'*: d;);")
     check("case in in in) a;; esac; <a in", "case in (in: a;); in <a;")
-    check("in <a", "line 1: unexpected \"in\"")
+    check("in <a", "line 1: syntax error: unexpected \"in\"")
 
-    check("\{ }", "line 1: unexpected \"}\", in \"\{\" of line 1")
-    check("()", "line 1: unexpected \")\", in \"(\" of line 1")
-    check("if; then a; fi", "line 1: unexpected \";\"")
-    check("if a; then fi", "line 1: unexpected \"fi\", in \"if\" of line 1")
-    check("if a; fi", "line 1: unexpected \"fi\", in \"if\" of line 1")
-    check("if a; then b; done", "line 1: unexpected \"done\", in \"if\" of line 1")
-    check("while a\ndo b", "line 2: the script ends too early, in \"while\" of line 1")
-    check("\n(a\nb\n", "line 4: the script ends too early, in \"(\" of line 2")
-    check("(a }", "line 1: the script ends too early, in \"(\" of line 1")
-    check("for 1 in a; do b; done", "line 1: unexpected \"1\", in \"for\" of line 1")
-    check("for x in a | b; do c; done", "line 1: unexpected \"|\", in \"for\" of line 1")
-    check("for x-y in a; do b; done", "line 1: unexpected \"x-y\", in \"for\" of line 1")
-    check("for x in a do b; done", "line 1: unexpected \"done\", in \"for\" of line 1")
-    check("case a b) c;; esac", "line 1: unexpected \"b\", in \"case\" of line 1")
-    check("case a in b c) d;; esac", "line 1: unexpected \"c\", in \"case\" of line 1")
-    check("then", "line 1: unexpected \"then\"")
-    check("a; }", "line 1: unexpected \"}\"")
-    check("if a; then b; fi c", "line 1: unexpected \"c\"")
+    check("\{ }", "line 1: syntax error: unexpected \"}\", in \"\{\" of line 1")
+    check("()", "line 1: syntax error: unexpected \")\", in \"(\" of line 1")
+    check("if; then a; fi", "line 1: syntax error: unexpected \";\"")
+    check("if a; then fi", "line 1: syntax error: unexpected \"fi\", in \"if\" of line 1")
+    check("if a; fi", "line 1: syntax error: unexpected \"fi\", in \"if\" of line 1")
+    check("if a; then b; done", "line 1: syntax error: unexpected \"done\", in \"if\" of line 1")
+    check("while a\ndo b", "line 2: syntax error: the script ends too early, in \"while\" of line 1")
+    check("\n(a\nb\n", "line 4: syntax error: the script ends too early, in \"(\" of line 2")
+    check("(a }", "line 1: syntax error: the script ends too early, in \"(\" of line 1")
+    check("for 1 in a; do b; done", "line 1: syntax error: unexpected \"1\", in \"for\" of line 1")
+    check("for x in a | b; do c; done", "line 1: syntax error: unexpected \"|\", in \"for\" of line 1")
+    check("for x-y in a; do b; done", "line 1: syntax error: unexpected \"x-y\", in \"for\" of line 1")
+    check("for x in a do b; done", "line 1: syntax error: unexpected \"done\", in \"for\" of line 1")
+    check("case a b) c;; esac", "line 1: syntax error: unexpected \"b\", in \"case\" of line 1")
+    check("case a in b c) d;; esac", "line 1: syntax error: unexpected \"c\", in \"case\" of line 1")
+    check("then", "line 1: syntax error: unexpected \"then\"")
+    check("a; }", "line 1: syntax error: unexpected \"}\"")
+    check("if a; then b; fi c", "line 1: syntax error: unexpected \"c\"")
 }
 
 func functions() {
@@ -403,18 +445,18 @@ func functions() {
     check("f() \{ a; }; f x | f", "f() = \{a;}; f x | f;")
     check("f() \{ g() \{ a; }; }", "f() = \{g() = \{a;};};")
     check("f-g() \{ a; }", "f-g() = \{a;};")
-    check("f() a", "line 1: unexpected \"a\", in \"f()\" of line 1")
-    check("f(a)", "line 1: unexpected \"a\", in \"f()\" of line 1")
-    check("f()", "line 1: the script ends too early, in \"f()\" of line 1")
-    check("'f'() \{ a; }", "line 1: unexpected \"(\"")
-    check(">x f() \{ a; }", "line 1: unexpected \"(\"")
+    check("f() a", "line 1: syntax error: unexpected \"a\", in \"f()\" of line 1")
+    check("f(a)", "line 1: syntax error: unexpected \"a\", in \"f()\" of line 1")
+    check("f()", "line 1: syntax error: the script ends too early, in \"f()\" of line 1")
+    check("'f'() \{ a; }", "line 1: syntax error: unexpected \"(\"")
+    check(">x f() \{ a; }", "line 1: syntax error: unexpected \"(\"")
 }
 
 func documents() {
     check("cat <<E\na\n b\nE\nc", "cat <<'a^ b^';\nc;")
     check("cat <<E; b\na\nE\nc", "cat <<'a^'; b;\nc;")
-    check("cat <<E", "line 1: no line \"E\" ends the here-document of line 1")
-    check("cat <<E\na", "line 2: no line \"E\" ends the here-document of line 1")
+    check("cat <<E", "line 1: syntax error: no line \"E\" ends the here-document of line 1")
+    check("cat <<E\na", "line 2: syntax error: no line \"E\" ends the here-document of line 1")
     check("cat <<E\na\nE", "cat <<'a^';")
     check("cat <<E\nE", "cat <<;")
     check("cat <<E\n$x \\\" \\} \\\\$x\nE\n", "cat <<\"[x]\"' \\\" \\} \\'\"[x]\"'^';")
@@ -452,11 +494,11 @@ func documents() {
     // The printer has to find a delimiter that is no line of the text.
     check("cat <<'E'\nEOF\nEOF1\nE\n", "cat <<'EOF^EOF1^';")
     check("cat <<E\n$x\nEOF\nE\n", "cat <<\"[x]\"'^EOF^';")
-    check("cat <<\na", "line 1: unexpected end of line")
-    check("echo $(cat <<E)", "line 1: no line \"E\" ends the here-document of line 1")
-    check("echo $(cat <<E)\na\nE\n", "line 1: no line \"E\" ends the here-document of line 1")
+    check("cat <<\na", "line 1: syntax error: unexpected end of line")
+    check("echo $(cat <<E)", "line 1: syntax error: no line \"E\" ends the here-document of line 1")
+    check("echo $(cat <<E)\na\nE\n", "line 1: syntax error: no line \"E\" ends the here-document of line 1")
     check("cat <<''\na\n", "cat <<'a^';")
-    check("cat <<E\n$(a\nE\n", "line 3: the script ends too early, in \"$(\" of line 2")
+    check("cat <<E\n$(a\nE\n", "line 3: syntax error: the script ends too early, in \"$(\" of line 2")
 }
 
 func aliases() {
@@ -475,7 +517,7 @@ func aliases() {
         ("v=1 ls", "v:=1 ls -l;"), (">f ls", "ls -l >f;"), ("none ls", "ls -l;"), ("$(ls)", "[[ls -l;]];"),
         ("`ls`", "[[ls -l;]];"), ("for i in ls; do ls; done", "for i of ls do ls -l;;"),
         ("case ls in ls) ls;; esac", "case ls (ls: ls -l;);"), ("com b\nc", "a;\nc;"),
-        ("ls() \{ a; }", "line 1: unexpected \"(\""), ("redir", "ls -l >f;"), ("! ls", "! ls -l;"), ("lines; )", "a;\nline 1: unexpected \")\""),
+        ("ls() \{ a; }", "line 1: syntax error: unexpected \"(\""), ("redir", "ls -l >f;"), ("! ls", "! ls -l;"), ("lines; )", "a;\nline 1: syntax error: unexpected \")\""),
         ("$((ls) )", "[[(ls -l;);]];"), ("$((x) )", "[[(x 2 1;);]];"), ("cat <<E\n$(ls)\nE\n", "cat <<\"[[ls -l;]]\"'^';")
     ]
     for (text, want) in cases.iter() {
@@ -488,7 +530,7 @@ func aliases() {
         // One for nothing leaves only its line end.
         ("\{ none\necho a; }", "\{echo a;};"), ("if a; then b\nnone\nfi", "if a; then b;;"), ("$(none\na)", "[[a;]];"), ("a &&\nnone\n\nnone\nb", "a && b;"),
         ("a |\nnone\nb", "a | b;"), ("for i in a\nnone\ndo b; done", "for i of a do b;;"), ("f()\nnone\n(a)", "f() = (a;);"), ("none\na", "a;"), ("a; none\nb", "a;\nb;"),
-        ("(none\n)", "line 2: unexpected \")\", in \"(\" of line 1"),
+        ("(none\n)", "line 2: syntax error: unexpected \")\", in \"(\" of line 1"),
         // A backslash at the end of one joins the lines after it.
         ("join\nb", "echo ab;"), ("join", "echo a'\\';"), ("join b", "echo a' 'b;")
     ]
@@ -548,8 +590,8 @@ func lines_asked_for() {
     prompt(["echo $((1", "))"], ["$> echo [='1^'];"])
     prompt(["a; b &"], ["$ a; b&", "$$ end"])
     // After an error the line is gone, and the next one is read as new.
-    prompt(["a ) b", "c"], ["$ line 1: unexpected \")\"", "$$ c;"])
-    prompt(["(a; <<E ;;", "c", "cat <<E", "d", "E"], ["$ line 1: unexpected \";;\", in \"(\" of line 1", "$$ c;", "$$$>> cat <<'d^';"])
+    prompt(["a ) b", "c"], ["$ line 1: syntax error: unexpected \")\"", "$$ c;"])
+    prompt(["(a; <<E ;;", "c", "cat <<E", "d", "E"], ["$ line 1: syntax error: unexpected \";;\", in \"(\" of line 1", "$$ c;", "$$$>> cat <<'d^';"])
     // Errors inside of something don't add up.
     var lines: Vector<String> = []
     var reader = Reader(text: bytes("{repeated("( ;\n", 2 * DEEPEST)}(a)\n"))
@@ -574,19 +616,21 @@ func repeated(text: String, count: Int) -> String { try! text.repeat(count: coun
 
 func depth() {
     let pairs: Vector<(String, String)> = [
-        ("(", ")"), ("$(", ")"), ("\{ ", ";}"), ("$\{x-", "}"), ("\"$\{x-", "}\""), ("if a; then ", "; fi"),
+        ("( ", ")"), ("$(", ")"), ("\{ ", ";}"), ("$\{x-", "}"), ("\"$\{x-", "}\""), ("if a; then ", "; fi"),
         ("while ", "; do b; done"), ("case a in b) ", "\nesac"), ("$((", "))"), ("f() \{ ", "; }")
     ]
     for (open, close) in pairs.iter() {
         let most = read(bytes("{repeated(open, DEEPEST)}a{repeated(close, DEEPEST)}"))
         assert(not most.starts_with("line "), "{DEEPEST} deep in <{open}>: {most}")
         let over = read(bytes("{repeated(open, 5000)}a"))
-        assert(over == "line 1: more than {DEEPEST} commands or expansions in one another", "5000 deep in <{open}>: {over}")
+        assert(over == "line 1: syntax error: more than {DEEPEST} commands or expansions in one another", "5000 deep in <{open}>: {over}")
     }
+    let closed = read(bytes("{repeated("(", DEEPEST)}a{repeated(")", DEEPEST)}"))
+    assert(not closed.starts_with("line "), "{DEEPEST} deep without blanks: {closed}")
     // Side by side there may be any number.
     // A backquote counts too, and so does what is inside.
-    let inner = read(bytes("{repeated("(", DEEPEST - 1)}`(a)`"))
-    assert(inner == "line 1: more than {DEEPEST} commands or expansions in one another", "deep in backquotes: {inner}")
+    let inner = read(bytes("{repeated("( ", DEEPEST - 1)}`(a)`"))
+    assert(inner == "line 1: syntax error: more than {DEEPEST} commands or expansions in one another", "deep in backquotes: {inner}")
     let many = read(bytes("echo {repeated("$(a) $\{x-b} $((1)) `a` ", 3 * DEEPEST)}\n{repeated("(a);", 3 * DEEPEST)}"))
     assert(not many.contains("line "), "many side by side")
     // A backquote inside another needs more backslashes each time.
@@ -625,5 +669,5 @@ func main() {
     var binary = bytes("a\nb")
     try! binary.push(0)
     let got = read(binary)
-    assert(got == "a;\nline 2: a NUL byte, so this is no script", "with a NUL: {got}")
+    assert(got == "a;\nline 2: syntax error: a NUL byte, so this is no script", "with a NUL: {got}")
 }

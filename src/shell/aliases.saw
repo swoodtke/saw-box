@@ -20,6 +20,24 @@ extension Aliases {
         borrow var values = self.values.value().lock() { values.get(name) }
     }
 
+    /// Every alias with what it stands for, sorted by name.
+    public func all(&self) -> Vector<(SystemText, Data)> {
+        var all: Vector<(SystemText, Data)> = []
+        borrow let values = self.values.value().lock() { for (name, value) in values.iter() { try! all.push((name, value)) } }
+        all.sort_by { a, b in a.0.compare(&b.0) }
+        move all
+    }
+
+    /// Forgets one, and says whether it was there.
+    public func remove(&self, name: &SystemText) -> Bool {
+        borrow var values = self.values.value().lock() { values.remove(name).is_some() }
+    }
+
+    /// Forgets all of them.
+    public func clear(&self) {
+        borrow var values = self.values.value().lock() { values = {:} }
+    }
+
     /// Lets `name` stand for `value`.
     public func set(&self, name: SystemText, value: Data) {
         borrow var values = self.values.value().lock() { values[name] = value }
