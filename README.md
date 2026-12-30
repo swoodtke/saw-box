@@ -102,6 +102,7 @@ Each of these waits for something in Saw's standard library:
 
 - `tail -F`, and `tail -f` of several files, look for more ten times a second:
   `std` waits for one file alone.
+- `sh` leaves `~name`, the home directory of another user, as it is written.
 - `find` finds nothing in a path longer than the system takes.
 - `find -L` has no `-delete`, which could take files outside the tree.
 - `kill` sends nothing to every process at once, `-1`, and signal 0 to one process

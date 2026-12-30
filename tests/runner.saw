@@ -525,6 +525,8 @@ func endings() {
     // `exec` leaves no shell to end, unless it fails.
     check("(trap 'echo bye' EXIT; exec -- /bin/echo in)", "in\n")
     check("trap 'echo bye' EXIT; exec none; echo no", "bye\n", complaint: "sh: line 1: none: not found\n", status: 127)
+    check("command exec none; echo no", "", complaint: "sh: line 1: none: not found\n", status: 127)
+    check("eval 'exec none; echo no'; echo no", "", complaint: "sh: line 1: none: not found\n", status: 127)
     check("exec -- >f; echo a; /bin/cat f >&2", "", complaint: "a\n")
 }
 

@@ -604,6 +604,7 @@ func typing() {
     check("(exec 2>/dev/null; {start}; (shown '~ $ '; say 'trap \"echo bye >>out\" EXIT; exec none\\r'; shown 'none: not found'; say 'echo $? >>out; exec sh -c \"echo in >>out; exit 3\"\\r'; lines 2) | {ends}; cat out); rm -r $b/home", "127\nin\nend 3\n")
     // The files that are read first may end the shell, or put a program in its place.
     check("mkdir $b/home; echo 'exit 4' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo no'; echo $?; echo 'x=on; false' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo $x $?'; HOME=$b/home $b/sh -c 'echo $x'; rm -r $b/home", "4\non 0\n\n")
+    check("mkdir $b/home; echo 'exec none' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo no' 2>/dev/null; echo $?; rm -r $b/home", "127\n")
     // A name that begins with `-` is how `login` asks for them.
     check("mkdir $b/home; ln $b/sh $b/home/-sh; echo x=on >$b/home/.profile; (export HOME=$b/home PATH=$b/home:$PATH; -sh -c 'echo $x'); rm -r $b/home", "on\n")
     check("(exec 2>/dev/null; {start}; echo 'exec /bin/sh -c \"echo inner >>out; exit 7\"' >.profile; sleep 1 | {ends.replace("../sh;", "../sh -l;")}; cat out); rm -r $b/home", "inner\nend 7\n")

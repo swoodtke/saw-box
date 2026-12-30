@@ -515,7 +515,8 @@ extension Runner {
         if args[0].is("exec") && args.len() > 1 {
             var rest: Vector<SystemText> = []
             for i in 1..args.len() { try! rest.push(args[i]) }
-            // It comes back only without a program, which ends a script and no prompt.
+            // It comes back only without a program, which ends a script and no prompt. A
+            // mistake would end the file that a login shell reads first, and not the shell.
             let _ = self.start_program(&rest, None, true, &var state)
             return if self.shell.is_interactive { Stop.Mistake } else { Stop.Exit }
         }
