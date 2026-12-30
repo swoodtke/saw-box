@@ -1,3 +1,3 @@
 # The sawos commit that the images are built against: tools/sawos.py fetches it,
 # unless SAWOS_ROOT names a tree. Its sawlang.pin has to name the release ours does.
-sha = "bcffad95d16d3079c3a0262b1e89e30f094b26f4"
+sha = "def7f4d30db75fb594040a9db7cbdf821a35aedc"
