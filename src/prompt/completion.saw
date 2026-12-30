@@ -16,6 +16,9 @@ public trait Names {
     /// Those that begin with `front`, which for a file may have directories in it. Then
     /// each has them too.
     func names(&self, sort: Sort, front: SystemText) -> Vector<Candidate>
+
+    /// The files that a word matches as a pattern, as it stands in the line, sorted.
+    func files(&self, pattern: Data) -> Vector<Candidate>
 }
 
 // How the word is quoted where the cursor is.
@@ -72,7 +75,8 @@ public func complete(line: &Data, names: &any Names) -> Completion? {
     Completion(from: found.from, text: text, choices: move choices)
 }
 
-func common_front(one: SystemText, other: SystemText) -> SystemText {
+/// What two names begin with alike, in whole characters.
+public func common_front(one: SystemText, other: SystemText) -> SystemText {
     var end = 0
     while end < one.len() && end < other.len() && one.byte_at(end) == other.byte_at(end) { end += 1 }
     // No character is cut in two.
@@ -86,7 +90,10 @@ func after_slash(name: SystemText) -> SystemText {
     name.substring(at, name.len())
 }
 
-// A name as it has to stand in quotes of a kind, or without any.
+/// A name as it has to stand in a line outside quotes.
+public func quoted_name(name: SystemText) -> Data { quoted_for(name, Quoting.Nothing) }
+
+// The same in quotes of a kind, or without any.
 func quoted_for(name: SystemText, quoting: Quoting) -> Data {
     var text = Data()
     // A `~` was typed to mean the home, and stays.

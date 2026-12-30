@@ -10,7 +10,7 @@ import std.process.{Process}
 import std.systemerror.{SystemError}
 import input.{Input, reason}
 import names.{as_name, joined}
-import builtins.{is_option, leads_here, option_letter, script_path}
+import builtins.{is_option, leads_here, script_path, set_by_name}
 import prompt.history.{History}
 import interactive.{Desk, Typist}
 import handover.{unpack}
@@ -104,8 +104,7 @@ public func run_shell(name: SystemText, args: &[SystemText]) -> Int {
         }
         let is_on = word.starts_with("-")
         if word.len() < 2 || not (is_on || word.starts_with("+")) { break }
-        if (word == "-o" || word == "+o") && at + 1 < args.len() && let letter = option_letter(args[at + 1].shown()) {
-            state.set_option(letter, is_on)
+        if (word == "-o" || word == "+o") && at + 1 < args.len() && set_by_name(args[at + 1].shown(), is_on, &var state) {
             at += 2
             continue
         }

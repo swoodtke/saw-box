@@ -1,0 +1,167 @@
+//! Where the movements of vi lead in a line.
+
+import std.data.{Data}
+import line.{Line}
+
+/// Where a movement leads, and whether what it covers has the character there in it.
+@synthesize
+public struct Motion: Copy { place: Int, is_inclusive: Bool }
+
+/// How a movement is asked for.
+@synthesize
+public struct Wish: Copy {
+    count: Int,
+    /// Whether it says how far `d`, `c` or `y` reaches, which may be past the last character.
+    is_reach: Bool
+}
+
+extension Line {
+    /// The last place that the cursor may have in a row of the text while keys are commands.
+    public func last_place(&self) -> Int {
+        let end = self.line_end()
+        if end > self.line_start() { self.before(end) } else { end }
+    }
+
+    /// Where `letter` leads, or `None` when it can't move, or is no movement.
+    public func motion(&self, letter: UInt8, wish: Wish) -> Motion? {
+        let from = self.cursor
+        let start = self.line_start()
+        let end = self.line_end()
+        let limit = if wish.is_reach { end } else { self.last_place() }
+        let count = wish.count.max(1)
+        match letter {
+            case 0x68 -> {
+                if from == start { return None }
+                var place = from
+                for _ in 0..count { if place > start { place = self.before(place) } else { break } }
+                Motion(place: place, is_inclusive: false)
+            },
+            case 0x6C -> self.rightwards(from, count, limit),
+            case 0x20 -> self.rightwards(from, count, limit),
+            case 0x30 -> Motion(place: start, is_inclusive: false),
+            case 0x5E -> {
+                var place = start
+                while place < limit && self.kind(place, false) == Kind.Blank { place += 1 }
+                Motion(place: place, is_inclusive: false)
+            },
+            case 0x24 -> if from == limit && wish.is_reach { None } else { Motion(place: limit, is_inclusive: false) },
+            case 0x7C -> {
+                var place = start
+                for _ in 1..count { if place < limit { place = self.after(place) } else { break } }
+                Motion(place: place, is_inclusive: false)
+            },
+            case 0x77 -> self.to_next_word(from, count, wish.is_reach, false),
+            case 0x57 -> self.to_next_word(from, count, wish.is_reach, true),
+            case 0x65 -> self.to_word_end(from, count, wish.is_reach, false),
+            case 0x45 -> self.to_word_end(from, count, wish.is_reach, true),
+            case 0x62 -> self.to_word_before(from, count, false),
+            case 0x42 -> self.to_word_before(from, count, true),
+            case _ -> None
+        }
+    }
+
+    func rightwards(&self, from: Int, count: Int, limit: Int) -> Motion? {
+        if from >= limit { return None }
+        var place = from
+        for _ in 0..count { if place < limit { place = self.after(place) } else { break } }
+        Motion(place: place, is_inclusive: false)
+    }
+
+    func to_next_word(&self, from: Int, count: Int, is_reach: Bool, is_big: Bool) -> Motion? {
+        let all = self.text.len()
+        if self.is_at_last(from, is_reach) { return None }
+        var place = from
+        for _ in 0..count {
+            if place == all { break }
+            let kind = self.kind(place, is_big)
+            while place < all && kind != Kind.Blank && self.kind(place, is_big) == kind { place += 1 }
+            while place < all && self.kind(place, is_big) == Kind.Blank { place += 1 }
+        }
+        // What it reaches over ends with the row, unless it began there.
+        if is_reach && place > self.line_end() && from < self.line_end() { place = self.line_end() }
+        if not is_reach && place == all { place = self.before(all) }
+        Motion(place: self.whole(place), is_inclusive: false)
+    }
+
+    func to_word_end(&self, from: Int, count: Int, is_reach: Bool, is_big: Bool) -> Motion? {
+        if self.is_at_last(from, is_reach) { return None }
+        var place = from
+        for _ in 0..count { place = self.word_end_after(self.after(place), is_big) }
+        Motion(place: place, is_inclusive: true)
+    }
+
+    /// The last character of the word at `from`, or of the next one when none is there.
+    public func word_end_after(&self, from: Int, is_big: Bool) -> Int {
+        let all = self.text.len()
+        var place = from
+        while place < all && self.kind(place, is_big) == Kind.Blank { place += 1 }
+        if place == all { return self.before(all) }
+        let kind = self.kind(place, is_big)
+        while place < all && self.kind(place, is_big) == kind { place += 1 }
+        self.before(self.whole(place))
+    }
+
+    func to_word_before(&self, from: Int, count: Int, is_big: Bool) -> Motion? {
+        if from == 0 { return None }
+        var place = from
+        for _ in 0..count {
+            while place > 0 && self.kind(place - 1, is_big) == Kind.Blank { place -= 1 }
+            if place == 0 { break }
+            let kind = self.kind(place - 1, is_big)
+            while place > 0 && self.kind(place - 1, is_big) == kind { place -= 1 }
+        }
+        Motion(place: self.whole(place), is_inclusive: false)
+    }
+
+    /// Where `f`, `F`, `t` or `T` leads: to the `count`th `wanted` in the row, or right
+    /// before it. `goes_on` is for one that is repeated, which doesn't stay where it is.
+    public func finding(&self, letter: UInt8, wanted: &Data, count: Int, goes_on: Bool) -> Motion? {
+        let is_forward = letter == 0x66 || letter == 0x74
+        let stops_short = letter == 0x74 || letter == 0x54
+        let start = self.line_start()
+        let end = self.line_end()
+        var place = self.cursor
+        var found = 0
+        while found < count.max(1) {
+            if is_forward { place = self.after(place) } else if place == start { return None } else { place = self.before(place) }
+            if is_forward && place >= end { return None }
+            if not self.has(&wanted, place) { continue }
+            let is_next = if is_forward { self.before(place) == self.cursor } else { self.after(place) == self.cursor }
+            if goes_on && stops_short && is_next && found == 0 { continue }
+            found += 1
+        }
+        if stops_short { place = if is_forward { self.before(place) } else { self.after(place) } }
+        Motion(place: place, is_inclusive: is_forward)
+    }
+
+    func has(&self, wanted: &Data, at: Int) -> Bool {
+        if self.after(at) - at != wanted.len() { return false }
+        for i in 0..wanted.len() { if self.text[at + i] != wanted[i] { return false } }
+        true
+    }
+
+    func is_at_last(&self, from: Int, is_reach: Bool) -> Bool {
+        let all = self.text.len()
+        from == all || (not is_reach && self.after(from) == all)
+    }
+
+    // Marks belong to the character before them, whatever that is.
+    func whole(&self, at: Int) -> Int {
+        if at == 0 || at == self.text.len() { return at }
+        let before = self.before(at)
+        if self.after(before) == at { at } else { before }
+    }
+
+    /// What the byte at `at` is for a word: vi's words are letters and digits, or other
+    /// marks, and its big ones whatever is no blank.
+    public func kind(&self, at: Int, is_big: Bool) -> Kind {
+        let byte = self.text[at]
+        if byte == 0x20 || byte == 0x09 || byte == 0x0A { return Kind.Blank }
+        if is_big { return Kind.Letter }
+        let letter = byte | 0x20
+        if byte >= 0x80 || (letter >= 0x61 && letter <= 0x7A) || (byte >= 0x30 && byte <= 0x39) || byte == 0x5F { Kind.Letter } else { Kind.Mark }
+    }
+}
+
+/// See `Line.kind`.
+public enum Kind: UInt8 { case Blank = 0, case Letter = 1, case Mark = 2 }

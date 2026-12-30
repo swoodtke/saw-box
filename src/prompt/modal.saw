@@ -1,0 +1,92 @@
+//! What `set -o vi` has to remember between two keys.
+
+import std.data.{Data}
+import keys.{Key}
+
+/// What a key is: text, text that takes the place of what is there, or a command.
+public enum Mode: UInt8 { case Insert = 0, case Replace = 1, case Command = 2 }
+
+/// A line as it was, for `u`.
+@synthesize
+public struct Moment: Copy { text: Data, cursor: Int }
+
+/// How things stood before an Escape, which may be the first byte of an arrow key.
+@synthesize
+public struct Before: Copy { mode: Mode, asked: Asked, text: Data, cursor: Int, pattern: Data? }
+
+/// The beginning of a command that is not whole yet.
+@synthesize
+public struct Asked: Copy {
+    /// The number before it, or 0, and the one before its `d`, `c` or `y`.
+    count: Int,
+    outer_count: Int,
+    /// `d`, `c` or `y`, whose movement is to come.
+    operator: UInt8,
+    /// The command whose character is to come: one of `fFtTr`, or Ctrl-V.
+    waiting: UInt8
+}
+
+extension Asked {
+    /// Nothing yet.
+    public init() -> Asked { Asked(count: 0, outer_count: 0, operator: 0, waiting: 0) }
+}
+
+/// The state of an editor whose keys are those of vi.
+public struct Modal: NoCopy {
+    is_on: Bool,
+    mode: Mode,
+    asked: Asked,
+    /// What the last Escape has changed, until the next key says that it was one.
+    before: Before?,
+    /// The last of `fFtT`, and its character.
+    find: UInt8,
+    found: Data,
+    /// Lines to go back to, and the one that `U` goes back to. They are for the line at
+    /// one place of the history alone.
+    moments: Vector<Moment>,
+    original: Data,
+    place: Int,
+    /// The keys of the last change without its number, for `.`, and whether more belong to it.
+    change: Vector<Key>,
+    change_count: Int,
+    is_recording: Bool,
+    is_repeating: Bool,
+    /// How often what is typed is to stand there in the end, as after `3i`, and where it
+    /// begins.
+    times: Int,
+    text_from: Int,
+    /// The keys of the command so far, without its numbers.
+    keys: Vector<Key>,
+    /// The pattern that is being typed after a `/` or a `?`, and the last one.
+    pattern: Data?,
+    is_backward: Bool,
+    last_pattern: Data,
+    last_backward: Bool,
+    /// What `R` has written over, for Backspace. Nothing stands for what was added.
+    replaced: Vector<Data>
+}
+
+extension Modal {
+    /// One that is not in use.
+    public init() -> Modal {
+        Modal(is_on: false, mode: Mode.Insert, asked: Asked(), before: None, find: 0, found: Data(), moments: [], original: Data(), place: 0, change: [], change_count: 0,
+              is_recording: false, is_repeating: false, times: 1, text_from: 0, keys: [], pattern: None, is_backward: true, last_pattern: Data(), last_backward: true, replaced: [])
+    }
+
+    /// Begins with an empty line, for which the history has `place` lines before it. The
+    /// last change, movement and pattern stay.
+    public func begin(&var self, place: Int) {
+        self.mode = Mode.Insert
+        self.asked = Asked()
+        self.before = None
+        // What is typed first is no command, and `u` leaves it, as other shells do.
+        self.moments.clear()
+        self.original = Data()
+        self.place = place
+        self.is_recording = false
+        self.times = 1
+        self.keys.clear()
+        self.pattern = None
+        self.replaced.clear()
+    }
+}

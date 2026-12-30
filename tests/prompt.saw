@@ -8,6 +8,7 @@ import sawbox.prompt.history.{History, keep}
 import sawbox.prompt.keys.{Key, Keys}
 import sawbox.prompt.line.{Line}
 import sawbox.prompt.screen.{Screen, plain}
+import sawbox.prompt.vi
 import sawbox.width.{width_of}
 import std.data.{Data}
 import std.file.{File}
@@ -33,6 +34,7 @@ func main() {
     editing()
     remembering()
     searching()
+    vi_screens()
     completing()
     tabs()
     kept()
@@ -48,7 +50,7 @@ func name(key: Key) -> String {
         case Text(bytes) -> text_of(bytes), case Control(letter) -> "^{letter_of(letter)}", case Alt(letter) -> "M-{letter_of(letter)}",
         case Up -> "up", case Down -> "down", case Left -> "left", case Right -> "right", case Home -> "home", case End -> "end",
         case WordLeft -> "word-left", case WordRight -> "word-right", case Backspace -> "backspace", case Delete -> "delete",
-        case Enter -> "enter", case Tab -> "tab", case PasteBegins -> "paste", case PasteEnds -> "pasted", case Other -> "other"
+        case Enter -> "enter", case Tab -> "tab", case PasteBegins -> "paste", case PasteEnds -> "pasted", case Escape -> "escape", case NoEscape -> "no-escape", case Other -> "other"
     }
 }
 
@@ -334,6 +336,8 @@ extension Few: Names {
         for (name, is_directory) in all.iter() { if name.starts_with(front.shown()) { try! some.push(Candidate(name: as_name(name), is_directory: is_directory)) } }
         move some
     }
+
+    func files(&self, pattern: Data) -> Vector<Candidate> { [Candidate(name: as_name("main.saw"), is_directory: false), Candidate(name: as_name("my dir"), is_directory: true)] }
 }
 
 // The line after `typed`, with a `|` for the cursor, and how it stands.
@@ -347,7 +351,7 @@ func after(typed: String, history: &History, columns: Int = 40) -> (String, Stri
     let few = Few()
     while let key = keys.next(is_over: true) { step = editor.press(key, &history, &few) }
     shown.take(editor.take_output())
-    let state = match step { case Goes -> "", case Done -> " done", case Dropped -> " dropped", case Ends -> " ends" }
+    let state = match step { case Goes -> "", case Done -> " done", case Dropped -> " dropped", case Ends -> " ends", case Edits -> " edits" }
     ("{show(&editor.line)}{state}", shown.shown())
 }
 
@@ -419,6 +423,61 @@ func searching() {
     check_typed("x\u{12}ma\u{3}", "x|")
     check_typed("\u{12}ma\r", "make test| done")
     check_typed("\u{12}ma\u{5}!", "make test!|")
+}
+
+func without_bells(out: Data) -> Data {
+    var rest = Data()
+    for byte in out.iter() { if byte != 0x07 { try! rest.push(byte as UInt8) } }
+    rest
+}
+
+// What the keys of vi show that is not the line.
+func vi_screens() {
+    let history = some_history()
+    let cases = pairs([("ab\u{1b}/x*", "/x* at 0:3"), ("ab\u{1b}?", "? at 0:1"), ("ab\u{1b}/x\u{1b}", "$ ab at 0:3"), ("ab\u{1b}/x\u{1b}[D", "/x at 0:2"), ("ab\u{1b}/x\u{3}", "$ ab at 0:3"), ("\u{1b}/e*o\r", "$ echo one/echo two at 0:2"), ("ls ma\u{1b}=", "$ ls ma/main.saw  my dir//$ ls ma at 2:6")])
+    for (typed, want) in cases.iter() {
+        var editor = Editor(columns: 40)
+        var shown = terminal(40)
+        editor.modal.is_on = true
+        editor.begin(bytes("$ "), &history)
+        var keys = Keys()
+        keys.set_escape(true)
+        // One by one, as they come.
+        for byte in typed.bytes() {
+            var one = Data()
+            try! one.push(byte as UInt8)
+            keys.add(one)
+            while let key = keys.next() { let _ = editor.press_vi(key, &history, &Few()) }
+        }
+        shown.take(without_bells(editor.take_output()))
+        assert(shown.shown() == want, "after <{typed}> the screen has {shown.shown()}, not {want}")
+    }
+    // Each key leaves the line as it would be drawn anew.
+    let parts = (try! "a b.c h l w b 0 $ fa d c y 2 x X D C S p P . u ~ rz i A R _ k j G \u{1b} \u{1b} \u{1b} \u{1b}[D \u{7f} \u{17} \u{15} /e \u{3} \u{16}".split(" "))
+    let few = Few()
+    var seed = 5
+    for round in 0..400 {
+        var editor = Editor(columns: 30)
+        var shown = terminal(30)
+        editor.modal.is_on = true
+        editor.begin(bytes("$ "), &history)
+        var keys = Keys()
+        keys.set_escape(true)
+        var typed = ""
+        for _ in 0..12 {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            let part = parts[seed / 65_536 % parts.len()]
+            typed = "{typed} {part}"
+            keys.add(bytes(part))
+            var goes = true
+            while let key = keys.next() { match editor.press_vi(key, &history, &few) { case Goes -> {}, case _ -> { goes = false } } }
+            if not goes { break }
+            shown.take(without_bells(editor.take_output()))
+            var other = terminal(30)
+            if let pattern = editor.modal.pattern { other.take(Screen(columns: 30).draw(bytes(if editor.modal.is_backward { "/" } else { "?" }), pattern, pattern.len())) } else { other.take(Screen(columns: 30).draw(bytes("$ "), editor.line.text, editor.line.cursor)) }
+            assert(shown.shown() == other.shown(), "round {round}, after{typed}: the screen has {shown.shown()}, not {other.shown()}")
+        }
+    }
 }
 
 func completing() {
@@ -500,7 +559,7 @@ func second_lines() {
                 while let key = keys.next(is_over: true) { let _ = editor.press(key, &history, &few) }
                 if part == 0 { let _ = editor.press(Key.Enter, &history, &few) }
             }
-            shown.take(editor.take_output())
+            shown.take(without_bells(editor.take_output()))
             assert(show(&editor.line) == want, "after <{before}>: <{show(&editor.line)}>, not <{want}>")
             let row = shown.rows.len() - 1
             assert(shown.rows[row].join("").starts_with("$ ") || shown.rows[row].join("").starts_with("(search)") || want.contains("one"), "the second line stands at the beginning of a row: {shown.shown()}")
@@ -517,7 +576,7 @@ func windows() {
     var shown = terminal(20)
     editor.begin(bytes("$ "), &history)
     for letter in list(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]).iter() { let _ = editor.press(Key.Text(bytes: bytes(letter)), &history, &few) }
-    shown.take(editor.take_output())
+    shown.take(without_bells(editor.take_output()))
     var narrow = terminal(5)
     narrow.take(bytes("$ abcdefghij"))
     editor.resize(5)
@@ -551,6 +610,8 @@ extension One: Names {
     func names(&self, sort: Sort, front: SystemText) -> Vector<Candidate> {
         match sort { case File -> [Candidate(name: as_name(self.name), is_directory: false)], case _ -> [] }
     }
+
+    func files(&self, pattern: Data) -> Vector<Candidate> { [] }
 }
 
 func names_and_marks() {

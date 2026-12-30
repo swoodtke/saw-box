@@ -21,6 +21,13 @@ public func only_lists(args: &Vector<SystemText>) -> Bool {
     false
 }
 
+/// The editor that `first` names, or else `EDITOR`. One that is empty names none.
+public func editor_of(first: String, state: &State) -> SystemText {
+    let names: Vector<String> = [first, "EDITOR"]
+    for name in names.iter() { if let editor = state.value(&as_name(name)) && not editor.is_empty() { return editor } }
+    as_name("vi")
+}
+
 // `-3` is a line, and `--` ends the options.
 func is_option(word: SystemText) -> Bool { word.starts_with("-") && word.len() > 1 && not word.is("--") && digits(word.substring(1, word.len())).is_none() }
 
@@ -140,7 +147,7 @@ extension Shell {
         }
         if let (old, new) = change { text = with_first(text, old.bytes(), new.bytes()) }
         if runs { return Outcome.Again(text: text) }
-        Outcome.Edit(text: text, editor: editor ?? state.value(&as_name("FCEDIT")) ?? state.value(&as_name("EDITOR")) ?? as_name("vi"))
+        Outcome.Edit(text: text, editor: editor ?? editor_of("FCEDIT", &state))
     }
 
     func line_named(&self, word: SystemText, last: Int, is_range: Bool) -> Int? {

@@ -28,12 +28,12 @@ import files.{Files}
 import handover.{packed}
 import opening.{document}
 import printer.{printed}
-import recalling.{only_lists}
+import recalling.{editor_of, only_lists}
 import reader.{Reader, assigned}
 import shell.{Job, Shell, Stop, quoted}
 import signals.{AT_EXIT, CONDITIONS, INTERRUPT, condition_name, condition_number}
 import source.{LineSource, Text}
-import state.{ExpansionError, Kept, State}
+import state.{ExpansionError, Kept, State, vi_letter}
 import tree.{Assignment, Body, Command, Item, Otherwise, Pipeline, Question, Redirection, Script, Word, continues_name}
 
 /// The status of a command that is not there, and of one that can't be run.
@@ -697,7 +697,7 @@ extension Runner {
             state.status = status
             var columns = 0
             if let given = state.value(&as_name("COLUMNS")) { columns = given.shown().to_int() ?? 0 }
-            desk.prepare(front, more, columns, self.known_names(&state))
+            desk.prepare(front, more, columns, state.has_option(vi_letter()), self.known_names(&state))
             let read = reader.next()
             if desk.is_dropped() {
                 reader.drop_line()
@@ -705,6 +705,11 @@ extension Runner {
                 continue
             }
             let typed = desk.typed()
+            if desk.is_for_editor() {
+                reader.drop_line()
+                if self.is_over(self.run_edited(typed, &var state)) { return }
+                continue
+            }
             let added = borrow var history = self.shell.history.value().lock() { history.add(typed) }
             if let (path, bytes) = added { keep(path, bytes) }
             match move read {
@@ -716,11 +721,26 @@ extension Runner {
                 case Ok(script) -> {
                     guard let commands = move script else { return }
                     if commands.items.is_empty() { continue }
-                    match self.run(&commands, &var state) { case Err(stop) -> { match stop { case Exit -> { return }, case _ -> {} } }, case Ok(_) -> {} }
-                    self.shell.loops = 0
+                    if self.is_over(self.run(&commands, &var state)) { return }
                 }
             }
         }
+    }
+
+    // Whether a command at the prompt has ended the shell. Any other end is one of the line.
+    func is_over(&var self, ended: Result<Void, Stop>) -> Bool {
+        self.shell.loops = 0
+        match ended { case Err(stop) -> match stop { case Exit -> true, case _ -> false }, case Ok(_) -> false }
+    }
+
+    // Runs what an editor makes of a line that was typed.
+    func run_edited(&var self, text: Data, state: &var State) -> Result<Void, Stop> {
+        borrow var history = self.shell.history.value().lock() { let _ = history.add(Data()) }
+        let editor = editor_of("VISUAL", &state)
+        var whole = text
+        if whole.is_empty() || whole[whole.len() - 1] != 0x0A { try! whole.push(0x0A) }
+        guard let changed = try self.edited(whole, editor, &var state) else { return }
+        self.run_again(changed, &var state)
     }
 
     /// What `PS1` or `PS2` shows.

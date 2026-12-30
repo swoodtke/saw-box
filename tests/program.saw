@@ -593,13 +593,15 @@ func typing() {
         "say 'abc\\003'; asks 3; say 'echo $? >>out\\r'; lines 3",
         "say 'if true\\r'; asks 5; say 'then\\003'; asks 6; say 'echo dropped >>out\\r'; lines 4",
         "say 'kill -QUIT $$; echo quit >>out\\r'; lines 5",
+        // Neither Ctrl-C nor Ctrl-D leaves anybody in a here-document.
+        "say 'cat <<E\\rno\\003'; asks 9; say 'echo $? >>out\\r'; lines 6; say 'cat <<E\\r\\004'; asks 12; say 'echo $? >>out\\r'; lines 7",
         // What a prompt runs is not what `$?` tells of.
-        "say 'PS1=\\047$(true)> \\047; false\\r'; asks 9; say 'echo $? >>out; exit\\r'; lines 7"
+        "say 'PS1=\\047$(true)> \\047; false\\r'; asks 14; say 'echo $? >>out; exit\\r'; lines 9"
     ]
     let setting = "export h HISTFILE=$h/mine COLUMNS=9 ENV='$h/env'; echo 'echo env >>out; false' >env"
     let looks = "tail -n 1 mine; ls .sh_history; grep -c 2004h log | grep -c '^[1-9]'; grep -c 2004l log | grep -c '^[1-9]'; tr '\\r' '|' <log | grep -c 'm        |' | grep -c '^[1-9]'"
     check("(exec 2>/dev/null; {start}; {asks}; {setting}; (shown '~ $ '; {little.join("; ")}) | {ends}; cat out; echo; {looks}); rm -r $b/home",
-          "env\n0\n130\ndropped\nquit\n1\nend 0\n\necho $? >>out; exit\n1\n1\n1\n")
+          "env\n0\n130\ndropped\nquit\n130\n2\n1\nend 0\n\necho $? >>out; exit\n1\n1\n1\n")
     // `exec` leaves nothing of the shell, and one that fails leaves all of it.
     check("(exec 2>/dev/null; {start}; (shown '~ $ '; say 'trap \"echo bye >>out\" EXIT; exec none\\r'; shown 'none: not found'; say 'echo $? >>out; exec sh -c \"echo in >>out; exit 3\"\\r'; lines 2) | {ends}; cat out); rm -r $b/home", "127\nin\nend 3\n")
     // The files that are read first may end the shell, or put a program in its place.
@@ -609,6 +611,24 @@ func typing() {
     check("mkdir $b/home; ln $b/sh $b/home/-sh; echo x=on >$b/home/.profile; (export HOME=$b/home PATH=$b/home:$PATH; -sh -c 'echo $x'); rm -r $b/home", "on\n")
     check("(exec 2>/dev/null; {start}; echo 'exec /bin/sh -c \"echo inner >>out; exit 7\"' >.profile; sleep 1 | {ends.replace("../sh;", "../sh -l;")}; cat out); rm -r $b/home", "inner\nend 7\n")
     check("(exec 2>/dev/null; {start}; echo 'trap \"echo bye >>out\" EXIT; exit 5' >env; export ENV=$h/env; sleep 1 | {ends}; cat out); rm -r $b/home", "bye\nend 5\n")
+    // The keys of vi, a file pattern, a line that goes through an editor, and arrow keys.
+    let vi: Vector<String> = [
+        "say 'echo abc >>out\\0330wcwxyz\\033\\r'; lines 1", "say '\\033[A\\r'; lines 2", "say '\\033kwcwone\\033v'; lines 3",
+        "say 'if true\\r'; shown '> '; say 'then echo one >>out; fi\\033v'; lines 4", "say 'echo e*\\033*\\0330A >>out\\r'; lines 5",
+        "say 'set -o emacs\\r'; asks 7; say 'echo b >>out\\001\\033f a\\r'; lines 6; say 'history >>out; exit\\r'; lines 14"
+    ]
+    let set_up = "echo 'set -o vi' >env; echo 'sed s/one/two/ $1 >$1.x; cat $1.x >$1; rm $1.x' >ed; chmod +x ed; export ENV=$h/env EDITOR=$h/ed VISUAL="
+    check("(exec 2>/dev/null; {start}; {asks}; {set_up}; unset VISUAL; (shown '~ $ '; {vi.join("; ")}) | {ends}; cat out); rm -r $b/home",
+          "xyz\nxyz\ntwo\ntwo\ned env\na b\n    1  echo xyz >>out\n    2  echo xyz >>out\n    3  echo two >>out\n    4  if true\nthen echo two >>out; fi\n    5  echo ed env >>out\n    6  set -o emacs\n    7  echo a b >>out\n    8  history >>out; exit\nend 0\n")
+    // `VISUAL` comes first, and one that is empty names no editor. A `[` that is typed some
+    // time after Escape is no arrow key, and nothing of a command that went to the editor is
+    // left for the next one.
+    let more: Vector<String> = [
+        "say 'echo one\\033v'; lines 1; say 'VISUAL=; echo one >>out\\r'; lines 2; say 'echo one >>out\\033v'; lines 3", "say 'FCEDIT=; fc 1\\r'; lines 4",
+        "say 'echo b >>out\\033'; sleep 0.7; say '[0wia\\r'; lines 5", "say 'cat <<E\\rone\\033v'; asks 8; say 'echo $? >>out\\r'; lines 6", "say 'exit 3\\033v'; lines 7"
+    ]
+    check("(exec 2>/dev/null; {start}; {asks}; {set_up}$h/first; echo 'wc -l <$1 | tr -d \" \" >>out; : >$1' >first; chmod +x first; (shown '~ $ '; {more.join("; ")}) | {ends}; cat out); rm -r $b/home",
+          "1\none\ntwo\ntwo\nab\n2\nend 3\n")
     // One that can draw nothing gets plain lines, and one without a terminal none.
     check("(exec 2>/dev/null; {start}; echo \"PS1='\\[\\e[1m\\]plain> '\" >env; export TERM=dumb ENV=$h/env; (shown 'plain> '; say 'echo dumb >>out\\n'; lines 1; say 'exit 4\\n'; lines 2) | {ends}; cat out; grep -c '^plain> ' log; grep -c \"$(printf '\\033')\" log); rm -r $b/home", "dumb\nend 4\n2\n0\n", status: 0)
     check("mkdir $b/home; echo 'echo in' | HOME=$b/home $b/sh; ls -A $b/home; rm -r $b/home", "in\n")

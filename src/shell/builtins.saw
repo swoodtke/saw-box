@@ -13,7 +13,7 @@ import traps
 import jobs
 import recalling
 import shell.{Outcome, Shell, Stop, add, digits, quoted}
-import state.{State, Variable}
+import state.{State, Variable, vi_letter}
 import tree.{is_name}
 
 // How much of a file is read at once.
@@ -324,8 +324,7 @@ extension Shell {
                 at += 1
                 if at == args.len() { return self.list_options(is_on, &var state) }
                 let long = args[at].shown()
-                guard let letter = option_letter(long) else { return self.fail("set", "-o {long}: not supported", &var state) }
-                state.set_option(letter, is_on)
+                if not set_by_name(long, is_on, &var state) { return self.fail("set", "-o {long}: not supported", &var state) }
                 at += 1
                 continue
             }
@@ -495,19 +494,28 @@ func shortcut(target: SystemText, places: SystemText?) -> SystemText? {
 }
 
 /// Whether `set` has an option of this letter.
-public func is_option(letter: String) -> Bool { option_letters().contains(&letter) }
+public func is_option(letter: String) -> Bool { letter != vi_letter() && option_letters().contains(&letter) }
 
-func option_letters() -> Vector<String> { ["a", "C", "e", "f", "n", "u", "x"] }
+func option_letters() -> Vector<String> { ["a", "C", "e", "f", "n", "u", vi_letter(), "x"] }
 
 func option_name(letter: String) -> String {
     match letter {
-        case "a" -> "allexport", case "C" -> "noclobber", case "e" -> "errexit", case "f" -> "noglob", case "n" -> "noexec", case "u" -> "nounset",
+        case "a" -> "allexport", case "C" -> "noclobber", case "e" -> "errexit", case "f" -> "noglob", case "n" -> "noexec", case "u" -> "nounset", case "V" -> "vi",
         case _ -> "xtrace"
     }
 }
 
-/// The letter of an option by its name, if there is one.
-public func option_letter(name: String) -> String? {
-    for letter in option_letters().iter() { if option_name(letter) == name { return letter } }
-    None
+/// Sets the option that has this name, and answers whether there is one. `emacs` is what the
+/// keys are without `vi`.
+public func set_by_name(name: String, is_on: Bool, state: &var State) -> Bool {
+    if name == "emacs" && is_on {
+        state.set_option(vi_letter(), false)
+        return true
+    }
+    for letter in option_letters().iter() {
+        if option_name(letter) != name { continue }
+        state.set_option(letter, is_on)
+        return true
+    }
+    false
 }

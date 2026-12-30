@@ -3,7 +3,8 @@
 import std.data.{Data}
 
 /// A key, or what a terminal says of a paste.
-public enum Key {
+@synthesize
+public enum Key: Copy {
     /// A character with its bytes, or a byte that belongs to none.
     case Text(bytes: Data),
     /// A letter with Ctrl, as a capital: `A` for Ctrl-A.
@@ -14,6 +15,9 @@ public enum Key {
     case WordLeft, case WordRight,
     case Backspace, case Delete, case Enter, case Tab,
     case PasteBegins, case PasteEnds,
+    /// Escape by itself, and that the last one was no key, but the first byte of one. These
+    /// two come only when Escape is asked for.
+    case Escape, case NoEscape,
     /// One that means nothing here.
     case Other
 }
@@ -23,11 +27,33 @@ static ESCAPE: UInt8 = 0x1B
 static LONGEST: Int = 32
 
 /// Bytes on their way to be keys.
-public struct Keys: NoCopy { private bytes: Data, private at: Int }
+public struct Keys: NoCopy {
+    private bytes: Data,
+    private at: Int,
+    // Whether Escape is a key, and whether the one at `at` was given as one.
+    private has_escape: Bool,
+    private is_given: Bool
+}
 
 extension Keys {
     /// None yet.
-    public init() -> Keys { Keys(bytes: Data(), at: 0) }
+    public init() -> Keys { Keys(bytes: Data(), at: 0, has_escape: false, is_given: false) }
+
+    /// Says whether Escape is a key by itself. It is given at once then, and taken back when
+    /// a `[` or an `O` comes after it.
+    public func set_escape(&var self, is_key: Bool) {
+        self.settle()
+        self.has_escape = is_key
+    }
+
+    /// Whether the last key was an Escape that may still be taken back.
+    public func is_open(&self) -> Bool { self.is_given }
+
+    /// Leaves that Escape a key, whatever comes.
+    public func settle(&var self) {
+        if self.is_given { self.at += 1 }
+        self.is_given = false
+    }
 
     /// Adds what was read.
     public func add(&var self, bytes: Data) {
@@ -47,6 +73,21 @@ extension Keys {
         let left = self.bytes.len() - self.at
         if left == 0 { return None }
         let first = self.bytes[self.at]
+        if first == ESCAPE && self.has_escape {
+            let begins_key = left > 1 && (self.bytes[self.at + 1] == 0x5B || self.bytes[self.at + 1] == 0x4F)
+            if self.is_given {
+                if left == 1 { return None }
+                if begins_key {
+                    self.is_given = false
+                    return Key.NoEscape
+                }
+                self.settle()
+                return self.next(is_over)
+            }
+            if begins_key { return self.sequence(is_over) }
+            self.is_given = true
+            return Key.Escape
+        }
         if first == ESCAPE {
             if left == 1 { return if is_over { self.take(1, Key.Other) } else { None } }
             let second = self.bytes[self.at + 1]

@@ -89,9 +89,15 @@ and `\]`. No name and no value can bring anything but a colour. A login shell
 reads `/etc/profile` and `~/.profile`, and each at a prompt the file that `ENV`
 names.
 
+`set -o vi` gives the prompt the keys of vi, as POSIX has them for `sh`, and
+`set -o emacs` the usual ones; the file that `ENV` names is the place for it. `v`
+hands the line to `VISUAL`, `EDITOR` or `vi`, and runs what comes back. Two things
+differ: `@` does nothing, and `~` turns the letters of ASCII alone. The usual keys
+with Ctrl work while text is typed.
+
 `jobs` lists what `&` started, and `%1`, `%+`, `%name` and `%?text` name one for
-`wait`, `kill` and `fg`. Nothing can be stopped yet, so `bg` has nothing to do. A subshell doesn't know the
-jobs of its shell.
+`wait`, `kill` and `fg`. Nothing can be stopped yet, so `bg` has nothing to do. A
+subshell doesn't know the jobs of its shell.
 
 A program that ends with the terminal in raw mode leaves it so, until `stty sane`: a
 shell mends that, and `std` can't yet. Ctrl-Z stops the shell with the program.

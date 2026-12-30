@@ -474,7 +474,8 @@ func settings() {
           complaint: "+ 'y=a b'\n+ z=1\n+ echo a b 'it'\\''s'\n+ 'PS4=$z> '\n1> f '' a/b\n1> :\n")
     check("x=1 y=2 /usr/bin/true 2>f; set -x; x=1 /usr/bin/true 2>f; set +x; /bin/cat f", "", complaint: "+ x=1\n+ /usr/bin/true\n+ set +x\n")
     check("echo a; set -n\necho no", "a\n")
-    check("set -o errexit -o noglob; echo $-; set +o errexit; set +o", "ef\nset +o allexport\nset +o noclobber\nset +o errexit\nset -o noglob\nset +o noexec\nset +o nounset\nset +o xtrace\n")
+    check("set -o errexit -o noglob; echo $-; set +o errexit; set +o", "ef\nset +o allexport\nset +o noclobber\nset +o errexit\nset -o noglob\nset +o noexec\nset +o nounset\nset +o vi\nset +o xtrace\n")
+    check("set -o vi; echo \"<$->\"; set -o | /usr/bin/grep vi; (set +o) | /usr/bin/grep vi; set -o emacs; set -o | /usr/bin/grep vi; set -V", "<>\nvi\ton\nset -o vi\nvi\toff\n", complaint: "sh: line 1: set: -V: not supported\n", status: 2)
     check("set -o none; echo no", "", complaint: "sh: line 1: set: -o none: not supported\n", status: 2)
 }
 

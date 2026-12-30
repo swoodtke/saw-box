@@ -9,6 +9,7 @@ import completion.{Names, complete}
 import history.{History, place_of}
 import keys.{Key}
 import line.{Line}
+import modal.{Modal}
 import screen.{Screen}
 
 /// How the line stands after a key.
@@ -19,7 +20,9 @@ public enum Step {
     /// Ctrl-C: it is dropped.
     case Dropped,
     /// Ctrl-D on an empty line.
-    case Ends
+    case Ends,
+    /// It is to go through an editor first, and then to be run.
+    case Edits
 }
 
 /// An editor of one line at a time.
@@ -27,18 +30,20 @@ public struct Editor: NoCopy {
     line: Line,
     /// What goes to the terminal.
     out: Data,
-    private screen: Screen,
+    screen: Screen,
     private columns: Int,
     private prompt: Data,
-    // What was cut last, for Ctrl-Y. Cuts in a row are one.
-    private cut: Data,
+    /// What was cut last, for Ctrl-Y. Cuts in a row are one.
+    cut: Data,
     private is_cutting: Bool,
-    // The place in the history, and what was typed before it was gone to.
-    private place: Int,
-    private typed: Data,
-    private is_pasting: Bool,
-    // Ctrl-R: what is searched for, and the line from before.
-    private search: Data?,
+    /// The place in the history, and what was typed before it was gone to.
+    place: Int,
+    typed: Data,
+    is_pasting: Bool,
+    /// The keys of vi, when they are asked for.
+    modal: Modal,
+    /// Ctrl-R: what is searched for, and the line from before.
+    search: Data?,
     private before_search: Data,
     // Whether the last key was a Tab that had several answers.
     private was_tab: Bool
@@ -48,7 +53,7 @@ extension Editor {
     /// One for a terminal that is so wide.
     public init(columns: Int) -> Editor {
         Editor(line: Line(), out: Data(), screen: Screen(columns: columns), columns: columns.max(1), prompt: Data(), cut: Data(), is_cutting: false, place: 0, typed: Data(),
-               is_pasting: false, search: None, before_search: Data(), was_tab: false)
+               is_pasting: false, modal: Modal(), search: None, before_search: Data(), was_tab: false)
     }
 
     /// Begins with an empty line, after a prompt.
@@ -60,6 +65,7 @@ extension Editor {
         self.search = None
         self.was_tab = false
         self.is_cutting = false
+        self.modal.begin(self.place)
         self.screen.forget()
         self.draw()
     }
@@ -88,7 +94,13 @@ extension Editor {
         out
     }
 
-    func draw(&var self) {
+    /// Shows the line as it is now.
+    public func draw(&var self) {
+        if self.modal.is_repeating { return }
+        if let pattern = self.modal.pattern {
+            try! self.out.append(self.screen.draw(try! (if self.modal.is_backward { "/" } else { "?" }).to_data(), pattern, pattern.len()))
+            return
+        }
         if let wanted = self.search {
             var prompt = try! "(search) ".to_data()
             try! prompt.append(wanted)
@@ -220,7 +232,8 @@ extension Editor {
 
     // MARK: History
 
-    func go_up(&var self, history: &History) {
+    /// Goes to the row above, or to the line before in the history.
+    public func go_up(&var self, history: &History) {
         // In a text of several lines it goes to the one above first.
         let start = self.line.line_start()
         if start > 0 {
@@ -237,7 +250,8 @@ extension Editor {
         self.line.set(history.entry(self.place))
     }
 
-    func go_down(&var self, history: &History) {
+    /// The way back.
+    public func go_down(&var self, history: &History) {
         let end = self.line.line_end()
         if end < self.line.text.len() {
             let column = self.line.cursor - self.line.line_start()
@@ -256,8 +270,8 @@ extension Editor {
         while self.line.cursor > 0 && self.line.cursor < self.line.text.len() && self.line.text[self.line.cursor] >= 0x80 && self.line.text[self.line.cursor] < 0xC0 { self.line.cursor -= 1 }
     }
 
-    // Answers whether the key was for the search. Any other ends it, and does what it does.
-    func go_on_searching(&var self, key: Key, history: &History) -> Bool {
+    /// Answers whether the key was for the search. Any other ends it, and does what it does.
+    public func go_on_searching(&var self, key: Key, history: &History) -> Bool {
         var wanted = self.search!
         var from = (self.place + 1).min(history.count())
         match key {
@@ -297,8 +311,8 @@ extension Editor {
 
     // MARK: Completion
 
-    // Answers whether there are several answers, which a second Tab shows.
-    func complete_word(&var self, names: &any Names, shows: Bool) -> Bool {
+    /// Answers whether there are several answers, which a second Tab shows.
+    public func complete_word(&var self, names: &any Names, shows: Bool) -> Bool {
         guard let completion = complete(&self.line.text.slice(0, self.line.cursor)!, &names) else { return false }
         let cursor = self.line.cursor
         let is_same = are_same(&completion.text, &self.line.text.slice(completion.from, cursor)!)
@@ -311,15 +325,18 @@ extension Editor {
             self.draw()
             return true
         }
-        if shows {
-            let at = self.line.cursor
-            self.line.cursor = self.line.text.len()
-            self.draw()
-            try! self.out.append(self.screen.finish())
-            try! self.out.append(in_columns(&completion.choices, self.columns))
-            self.line.cursor = at
-        }
+        if shows { self.show(&completion.choices) }
         true
+    }
+
+    /// Writes names under the line, which is then to be drawn again.
+    public func show(&var self, names: &Vector<SystemText>) {
+        let at = self.line.cursor
+        self.line.cursor = self.line.text.len()
+        self.draw()
+        try! self.out.append(self.screen.finish())
+        try! self.out.append(in_columns(&names, self.columns))
+        self.line.cursor = at
     }
 }
 

@@ -42,6 +42,9 @@ extension ExpansionError: Error {
     func format(&self, into: &var StringBuilder) { try! into.append(self.what) }
 }
 
+/// The letter by which `set -o vi` is kept. No `set` takes it and no `$-` shows it.
+public func vi_letter() -> String { "V" }
+
 extension State {
     /// The state of a shell called `name` with nothing in it but `IFS` and `LINENO`.
     public init(name: SystemText) -> State {
@@ -139,6 +142,13 @@ extension State {
         self.options = options
     }
 
+    // `vi` has a letter here alone.
+    func shown_options(&self) -> SystemText {
+        var shown = Data()
+        for byte in self.options.iter() { if byte != vi_letter().byte_at(0) { try! shown.push(byte as UInt8) } }
+        try! SystemText(shown)
+    }
+
     /// The value of a parameter that is no list, or `None` when it is not set.
     public func parameter(&self, name: &SystemText) -> SystemText? {
         let first = name.byte_at(0) as Int
@@ -147,7 +157,7 @@ extension State {
             case 0x23 -> as_name("{self.parameters.len()}"),
             case 0x3F -> as_name("{self.status}"),
             case 0x24 -> as_name("{self.process}"),
-            case 0x2D -> try! SystemText(self.options),
+            case 0x2D -> self.shown_options(),
             case 0x21 -> if let process = self.background { as_name("{process}") } else { None },
             case _ -> {
                 // A number that is too large is of a parameter that is not there.

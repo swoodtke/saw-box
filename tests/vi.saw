@@ -1,0 +1,540 @@
+//! The keys of `set -o vi`, without a terminal.
+
+import sawbox.names.{as_name}
+import sawbox.prompt.completion.{Candidate, Names, Sort}
+import sawbox.prompt.editor.{Editor}
+import sawbox.prompt.history.{History}
+import sawbox.prompt.keys.{Keys}
+import sawbox.prompt.modal.{Mode}
+import sawbox.prompt.motions
+import sawbox.prompt.vi
+import std.data.{Data}
+import std.path.{SystemText}
+
+func bytes(text: String) -> Data { try! text.to_data() }
+
+func main() {
+    typing()
+    arrows()
+    moving()
+    finding()
+    deleting()
+    changing()
+    putting()
+    repeating()
+    undoing()
+    remembering()
+    searching()
+    expanding()
+    ending()
+    pasting()
+    second_lines()
+    random_keys()
+}
+
+// MARK: Tools
+
+struct Few {}
+
+extension Few: Names {
+    func names(&self, sort: Sort, front: SystemText) -> Vector<Candidate> { if front.is("ma") { [Candidate(name: as_name("main.saw"), is_directory: false)] } else { [] } }
+
+    func files(&self, pattern: Data) -> Vector<Candidate> {
+        let text = try! pattern.to_string()
+        match text {
+            case "ma*" -> [Candidate(name: as_name("main.saw"), is_directory: false)],
+            case "src*" -> [Candidate(name: as_name("src"), is_directory: true)],
+            case "m*" -> [Candidate(name: as_name("main.saw"), is_directory: false), Candidate(name: as_name("my dir"), is_directory: true)],
+            case "na*" -> [Candidate(name: as_name("name one"), is_directory: false), Candidate(name: as_name("name two"), is_directory: false)],
+            case "a\\ b*" -> [Candidate(name: as_name("a b c"), is_directory: false)],
+            case "[mn]a?*" -> [Candidate(name: as_name("main.saw"), is_directory: false), Candidate(name: as_name("name"), is_directory: false)],
+            case "*" -> [Candidate(name: as_name("all"), is_directory: false)],
+            case _ -> []
+        }
+    }
+}
+
+func some_history() -> History {
+    var history = History(most: 4)
+    for line in list(["gone", "ls -l", "echo one", "git add src", "make test"]).iter() { let _ = history.add(bytes(line)) }
+    move history
+}
+
+func list(some: Vector<String>) -> Vector<String> { move some }
+
+// Presses the keys of `typed` one byte after the other, as they come from a terminal.
+// Answers the line with a `|` for the cursor, a `!` for each bell, and how it ended.
+func press(editor: &var Editor, typed: String, history: &History) -> String {
+    var keys = Keys()
+    keys.set_escape(true)
+    let few = Few()
+    var ending = ""
+    for byte in typed.bytes() {
+        var one = Data()
+        try! one.push(byte as UInt8)
+        keys.add(one)
+        while let key = keys.next() { ending = match editor.press_vi(key, &history, &few) { case Goes -> "", case Done -> " done", case Dropped -> " dropped", case Ends -> " ends", case Edits -> " edits" } }
+    }
+    var shown = Data()
+    for i in 0..=editor.line.text.len() {
+        if i == editor.line.cursor { try! shown.push(0x7C) }
+        if i < editor.line.text.len() { try! shown.push(editor.line.text[i]) }
+    }
+    for byte in editor.take_output().iter() { if byte == 0x07 { try! shown.push(0x21) } }
+    "{try! shown.to_string()}{ending}"
+}
+
+func begun(history: &History) -> Editor {
+    var editor = Editor(columns: 60)
+    editor.modal.is_on = true
+    editor.begin(bytes("$ "), &history)
+    move editor
+}
+
+// `<` stands for Escape, for these are many.
+func check(typed: String, want: String) {
+    let history = some_history()
+    var editor = begun(&history)
+    let got = press(&var editor, typed.replace("<", "\u{1b}"), &history)
+    assert(got == want, "<{typed}> makes <{got}>, not <{want}>")
+}
+
+// MARK: Text
+
+func typing() {
+    check("abc", "abc|")
+    check("abc<", "ab|c")
+    check("abc<ix", "abx|c")
+    check("abc<i<", "a|bc")
+    check("abc<ax", "abcx|")
+    check("abc<Ix", "x|abc")
+    check("abc<0Ax", "abcx|")
+    check("<", "|")
+    check("abc<<<", "ab|c")
+    // Ctrl-U takes the whole line, and Ctrl-W a word.
+    check("ab cd<i\u{15}x", "x|")
+    check("ab cd\u{17}x\u{7f}y", "ab y|")
+    check("ab cd\u{17}\u{15}\u{19}", "ab |")
+    // Ctrl-V takes the meaning from the next key.
+    check("a\u{16}\u{3}b\u{16}\u{9}c\u{16}\u{16}", "a\u{3}b\u{9}c\u{16}|")
+    check("a\u{16}\u{d}b", "a\nb|")
+    check("ls ma\u{9}", "ls main.saw |")
+    // `R` writes over what is there, and Backspace brings it back.
+    check("abcd<0Rxy", "xy|cd")
+    check("abcd<0Rxy\u{7f}", "x|bcd")
+    check("abcd<0Rxy\u{7f}\u{7f}\u{7f}", "|abcd!")
+    check("ab<Rxyz\u{7f}\u{7f}", "ax|")
+    check("aé<Rx\u{7f}", "a|é")
+    check("abcd<0Rxy<", "x|ycd")
+    // A number before the text.
+    check("a<3ixy<", "xyxyx|ya")
+    check("a<3ax<u", "|a")
+    check("a<3ixy\u{7f}<", "xx|xa")
+    check("abcd<3i\u{7f}\u{7f}x<", "axx|xd")
+    check("a<3ix\u{15}y<", "yy|y")
+    check("a<3ixy \u{17}z<", "zz|za")
+    check("a<3ima\u{9}<", "main.saw main.saw main.saw| a")
+    check("abcd<03Rx<", "|xbcd")
+    check("abcd<0Rx<lRy\u{7f}\u{7f}", "x|bcd!")
+    check("abcd<0Rx\u{5}y\u{7f}\u{7f}", "xbcd|!")
+    check("b<2Ia <", "a a| b")
+    let history = some_history()
+    var editor = begun(&history)
+    let _ = press(&var editor, "\u{1b}99999999999999999999i0123456789\u{1b}", &history)
+    assert(editor.line.text.len() == 100_010, "a line of {editor.line.text.len()}")
+}
+
+// Escape works at once. When it was the first byte of an arrow key it is taken back.
+func arrows() {
+    check("abc<[Dx", "abx|c")
+    check("abc<OHx", "x|abc")
+    check("abc<[1;5Dx", "x|abc")
+    check("abc<h<[Cx", "a|b")
+    check("abcd<0<[C<[Cix", "abx|cd")
+    check("abc<0<[Fx", "a|b")
+    check("abc<0<[3~", "|bc")
+    check("abc d<0d<[Cx", "|c d")
+    check("abcd<02<[Cx", "ab|d")
+    check("abc<3ix<[D<", "a|bxc")
+    check("ab<R<[Hx", "x|b")
+    check("a<[Zb", "ab|")
+    let history = some_history()
+    var editor = begun(&history)
+    var keys = Keys()
+    keys.set_escape(true)
+    keys.add(bytes("ab\u{1b}"))
+    let few = Few()
+    while let key = keys.next() { let _ = editor.press_vi(key, &history, &few) }
+    assert(keys.is_open() && editor.line.cursor == 1, "Escape works before the next key")
+    // Later on a `[` is one of its own.
+    keys.settle()
+    keys.add(bytes("[x"))
+    while let key = keys.next() { let _ = editor.press_vi(key, &history, &few) }
+    assert(editor.line.text.len() == 1 && not keys.is_open(), "`[` after a while")
+}
+
+// MARK: Movements
+
+// Where `keys` lead from the `^` in `line`.
+func moves(line: String, keys: String, want: String) {
+    let at = line.index_of("^")!
+    let text = "{line.substring(0, at)}{line.substring(at + 1, line.len())}"
+    var steps = ""
+    for byte in line.substring(0, at).bytes() { if byte < 0x80 || byte >= 0xC0 { steps = "{steps}l" } }
+    check("{text}<0{steps}{keys}", want)
+}
+
+func moving() {
+    moves("ab^cd", "h", "a|bcd")
+    moves("ab^cd", "9h", "|abcd")
+    moves("^abcd", "h", "|abcd!")
+    moves("ab^cd", "l", "abc|d")
+    moves("^abcd", "2 ", "ab|cd")
+    moves("^abcd", "9l", "abc|d")
+    moves("abc^d", "l", "abc|d!")
+    moves("^aéc", "ll", "aé|c")
+    moves("a^bc", "$", "ab|c")
+    moves("  a^bc", "^", "  |abc")
+    moves("  a^bc", "0", "|  abc")
+    moves("ab^cd", "|", "|abcd")
+    moves("^abcd", "3|", "ab|cd")
+    moves("^abcd", "9|", "abc|d")
+    moves("^ab.cd  ef", "w", "ab|.cd  ef")
+    moves("^ab.cd  ef", "ww", "ab.|cd  ef")
+    moves("^ab.cd  ef", "3w", "ab.cd  |ef")
+    moves("^a0z9_AZ b", "w", "a0z9_AZ |b")
+    moves("^ab.cd  ef", "W", "ab.cd  |ef")
+    moves("^ab.cd  ef", "9w", "ab.cd  e|f")
+    moves("ab e^f", "w", "ab e|f!")
+    moves("^ab.cd  ef", "e", "a|b.cd  ef")
+    moves("a^b.cd  ef", "e", "ab|.cd  ef")
+    moves("^ab.cd  ef", "E", "ab.c|d  ef")
+    moves("^ab.cd  ef", "2E", "ab.cd  e|f")
+    moves("ab e^f", "e", "ab e|f!")
+    moves("ab.cd  e^f", "b", "ab.cd  |ef")
+    moves("ab.cd  ^ef", "b", "ab.|cd  ef")
+    moves("ab.cd  ^ef", "2b", "ab|.cd  ef")
+    moves("ab.cd  ^ef", "B", "|ab.cd  ef")
+    moves("ab.cd  ^ef", "9b", "|ab.cd  ef")
+    moves("^ab", "b", "|ab!")
+    moves("^one é_1 x", "w", "one |é_1 x")
+    moves("one ^é_1 x", "e", "one é_|1 x")
+    moves("ab^cd", "99999999999999999999h", "|abcd")
+    // Ten is a number, and a `0` by itself a movement.
+    moves("^abcdefghijkl", "10l", "abcdefghij|kl")
+    check("<h", "|!")
+    check("<w", "|!")
+    check("ab<Q", "a|b!")
+}
+
+func finding() {
+    moves("^a.b.c", "f.", "a|.b.c")
+    moves("^a.b.c", "2f.", "a.b|.c")
+    moves("^a.b.c", "3f.", "|a.b.c!")
+    moves("^a.b.c", "t.", "|a.b.c")
+    moves("^a.b.c", "2t.", "a.|b.c")
+    moves("a.b.^c", "F.", "a.b|.c")
+    moves("a.b.^c", "2F.", "a|.b.c")
+    moves("a.b.^c", "2T.", "a.|b.c")
+    moves("a.b.^c", "Fx", "a.b.|c!")
+    moves("^a.b.c.d", "f.;", "a.b|.c.d")
+    moves("^a.b.c.d", "f.2;", "a.b.c|.d")
+    moves("^a.b.c.d", "f.;,", "a|.b.c.d")
+    // One that stops before it goes on all the same.
+    moves("^a.b.c.d", "t.;", "a.|b.c.d")
+    moves("^a.b.c.d", "t.;;", "a.b.|c.d")
+    moves("^a.b", ";", "|a.b!")
+    moves("^aébé", "fé", "a|ébé")
+    moves("^a.b.c", "f<x", "|.b.c")
+}
+
+// MARK: Changes
+
+func deleting() {
+    moves("a^bcd", "x", "a|cd")
+    moves("a^bcd", "2x", "a|d")
+    moves("a^bcd", "9x", "|a")
+    moves("abc^d", "x", "ab|c")
+    moves("^aéb", "xx", "|b")
+    check("<x", "|!")
+    moves("ab^cd", "X", "a|cd")
+    moves("ab^cd", "9X", "|cd")
+    moves("^ab", "X", "|ab!")
+    moves("^one two  three", "dw", "|two  three")
+    moves("^one two  three", "2dw", "|three")
+    moves("^one two  three", "d2w", "|three")
+    moves("^a b c d e f g h", "2d3w", "|g h")
+    moves("one t^wo", "dw", "one |t")
+    moves("^one two", "de", "| two")
+    moves("one t^wo", "db", "one |wo")
+    moves("one t^wo", "d0", "|wo")
+    moves("one t^wo", "d$", "one |t")
+    moves("one t^wo", "D", "one |t")
+    moves("one t^wo", "dd", "|")
+    moves("ab^cd", "dh", "a|cd")
+    moves("ab^cd", "dl", "ab|d")
+    moves("abc^d", "dl", "ab|c")
+    moves("abc^d", "d2h", "a|d")
+    moves("^a.b.c", "df.", "|b.c")
+    moves("^a.b.c", "dt.", "|.b.c")
+    moves("a.b.^c", "dF.", "a.b|c")
+    moves("^a.b.c", "f.d;", "a|c")
+    moves("^ab", "dfx", "|ab!")
+    moves("^ab", "dQ", "|ab!")
+    moves("^ab", "dh", "|ab!")
+    moves("^ab cd", "d<w", "ab |cd")
+    check("<D", "|!")
+    check("<dd", "|!")
+    moves("a^b.C", "2~", "aB.|C")
+    moves("a^b.C", "9~", "aB.|c")
+    moves("^é", "~", "|é")
+    moves("a^bcd", "rx", "a|xcd")
+    moves("a^bcd", "2ré", "aé|éd")
+    moves("a^bcd", "9rx", "axx|x")
+    moves("a^bcd", "r3", "a|3cd")
+    moves("a^b", "r<x", "|a")
+    check("<rx", "|!")
+}
+
+func changing() {
+    moves("^one two", "cwx", "x| two")
+    moves("on^e two", "cwx", "onx| two")
+    moves("^one two three", "c2wx", "x| three")
+    moves("^a.b c", "cWx", "x| c")
+    moves("one^  two", "cwx", "onex|two")
+    moves("^one two", "cex", "x| two")
+    moves("one t^wo", "cbx", "one x|wo")
+    moves("one t^wo", "c$x", "one tx|")
+    moves("one t^wo", "Cx", "one tx|")
+    moves("one t^wo", "ccx", "x|")
+    moves("one t^wo", "Sx", "x|")
+    moves("^a.b", "ct.x", "x|.b")
+    moves("^a.b", "c0x", "x|a.b")
+    check("<Cx", "x|")
+    check("<Sx", "x|")
+    check("<ccx", "x|")
+}
+
+func putting() {
+    moves("^ab cd", "dwP", "ab| cd")
+    moves("^ab cd", "dwp", "cab| d")
+    moves("^abc", "x3p", "baa|ac")
+    moves("^abc", "x2P", "a|abc")
+    moves("^ab cd", "yw$p", "ab cdab| ")
+    moves("^ab cd", "ywx", "|b cd")
+    moves("a^b cd", "yyP", "aab c|db cd")
+    moves("a^b cd", "Y0P", "b c|dab cd")
+    moves("a^b cd", "y0$p", "ab cd|a")
+    moves("a^b", "Xp", "b|a")
+    check("ab<p", "a|b!")
+    check("<p", "|!")
+    // What was cut here is there for Ctrl-Y as well.
+    moves("^ab cd", "dwA \u{19}", "cd ab |")
+}
+
+func repeating() {
+    moves("^abcdef", "x.", "|cdef")
+    moves("^abcdefgh", "2x.", "|efgh")
+    moves("^abcdefgh", "2x3..", "|")
+    moves("^a b c d", "dw..", "|d")
+    moves("^a b c d", "2dwu3.", "|d")
+    moves("^one two", "cwx<w.", "x |x")
+    moves("^a b", "Ax<0.", "a bx|x")
+    moves("^abc", "ix<3.", "xx|xxabc")
+    moves("^abab", "rxl.", "x|xab")
+    moves("^a.b.c", "df..", "|c")
+    moves("^abcd", "Rxy\u{7f}z<.", "xx|zd")
+    moves("^ab", "~.", "A|B")
+    moves("^abc", "xp.", "ba|ac")
+    // Nothing of another command goes into it.
+    moves("^abcdef", "xpx.", "b|def")
+    moves("^abcdef", "~x.", "A|def")
+    moves("^abcdef", "xux.", "|cdef")
+    moves("^abcdef", "ylx.", "|cdef")
+    check("</e\rx.", "|ke test")
+    check("<kx.", "|ke test")
+    check("ls m<=x.", "l|s")
+    // Of movements it knows nothing.
+    moves("^abcd", "xl.", "b|d")
+    check("ab<.", "a|b!")
+}
+
+func undoing() {
+    moves("^abc", "xu", "|abc")
+    moves("^abc", "xxuu", "|abc")
+    moves("^abc", "xxu", "|bc")
+    moves("a^bc", "$xu", "ab|c")
+    moves("^abc", "ixy<u", "|abc")
+    moves("^abc", "xxU", "|abc")
+    moves("^abc", "xxUu", "|c")
+    moves("^abc", "~u", "|abc")
+    moves("^abc", "rxu", "|abc")
+    moves("^abc", "xpu", "|bc")
+    moves("^abc", "Rxy<u", "|abc")
+    moves("^abc", "cwx<u", "|abc")
+    check("ab<_<u", "a|b")
+    // What changed nothing is not worth a `u`.
+    moves("^abc", "xi<u", "|abc")
+    // What was typed first stays.
+    check("abc<u", "ab|c!")
+    check("abc<U", "ab|c!")
+    moves("^abc", "xuu", "|abc!")
+}
+
+// MARK: History
+
+func remembering() {
+    check("<k", "|make test")
+    check("new<kj", "|new")
+    check("new<kjk", "|make test")
+    check("<2k", "|git add src")
+    check("<4k", "|ls -l")
+    check("<5k", "|!")
+    check("<kk-", "|echo one")
+    check("<3k+", "|git add src")
+    check("new<3k9j", "|new!")
+    check("new<j", "ne|w!")
+    check("<G", "|ls -l")
+    check("<3G", "|echo one")
+    check("<9G", "|!")
+    check("<1G", "|!")
+    check("<\u{10}\u{10}\u{e}", "|make test")
+    check("<<[A", "|make test")
+    // A line of the history that is changed takes the place of the new one.
+    check("new<kxj", "|ake test!")
+    check("new<kxk", "|make test")
+    check("<kxu", "|make test")
+    check("<kxxU", "|make test")
+    check("new<kxuu", "|make test!")
+    check("a<x<kj", "|")
+    // The last word of the line before, or the one with a number.
+    check("ls<_", "ls test|")
+    check("ls<1_", "ls make|")
+    check("ls<2_", "ls test|")
+    check("ls<3_", "l|s!")
+    check("<_", "test|")
+    check("a b<0_", "a test| b")
+}
+
+func searching() {
+    check("ab</e", "a|b")
+    check("</e\r", "|make test")
+    check("</o\r", "|echo one")
+    check("</e\rn", "|echo one")
+    check("</e\rnN", "|make test")
+    check("</e\rnnn", "|echo one!!")
+    check("</none\r", "|!")
+    check("</^e\r", "|echo one")
+    check("</d*c\r", "|git add src")
+    check("</s?\\-l\r", "|ls -l")
+    check("</[g]it\r", "|git add src")
+    check("<G?e\r", "|echo one")
+    check("</\r", "|!")
+    check("</o\rk/\r", "|ls -l!")
+    check("<n", "|!")
+    check("ab</xy\u{7f}\u{7f}\u{7f}x", "|a")
+    check("ab</xy<x", "|a")
+    check("ab</xy\u{3}x", "|a")
+    check("</é\u{7f}o\r", "|echo one")
+    check("</zz\u{15}o\r", "|echo one")
+}
+
+func expanding() {
+    check("ls ma<\\", "ls main.saw |")
+    check("ls ma x<b\\", "ls main.saw | x")
+    check("ls ma x<hhh=", "ls |ma x")
+    check("ls src<\\", "ls src/|")
+    check("ls m<\\", "ls m|")
+    check("ls na<\\x", "ls name\\ x|")
+    check("ls m<*", "ls main.saw my\\ dir|")
+    check("ls a\\ b<*", "ls a\\ b\\ c|")
+    check("ls [mn]a?*<*", "ls main.saw name|")
+    check("ls [mn]a?*<\\", "ls [mn]a?|*!")
+    check("ls zz<*", "ls z|z!")
+    check("ls <*", "ls all|")
+    check("ls x<h*", "ls| x!")
+    check("ls  <h*x", "ls allx| ")
+    check("ls m<=", "ls |m")
+    check("ls zz<=", "ls z|z!")
+    check("ls ma<*<u", "ls |ma")
+}
+
+func ending() {
+    check("abc\r", "abc| done")
+    check("abc<0\r", "abc| done")
+    check("ab<v", "ab| edits")
+    check("ab<3v", "echo one| edits")
+    check("ab<2v", "ls -l| edits")
+    check("ab<1v", "a|b!")
+    check("ab<9v", "a|b!")
+    check("ab<#", "#ab| done")
+    check("\u{4}", "| ends")
+    check("<\u{4}", "| ends")
+    check("ab<\u{4}", "a|b!")
+    check("ab<0\u{3}", "ab| dropped")
+    check("ab<d\u{3}", "ab| dropped")
+    check("ab<f\u{3}", "ab| dropped")
+    check("ab<@a", "ab|!")
+    check("ab\u{12}ec", "|echo one")
+    check("ab\u{12}ec<x", "|cho one")
+    check("a\u{16}\u{d}b<#", "#a\n#b| done")
+}
+
+func pasting() {
+    check("a<[200~b\nc<[201~d", "ab\ncd|")
+    check("ac<<[200~b<[201~", "a|bc")
+    check("ac<<[200~b<[201~u", "a|c")
+    // Rows of the text come before other lines of the history.
+    check("<[200~abc\nde\nfgh<[201~<k", "abc\nd|e\nfgh")
+    check("<[200~abc\nde\nfgh<[201~<kk", "a|bc\nde\nfgh")
+    check("<[200~abc\nde\nfgh<[201~<kkk", "|make test")
+    check("<[200~abc\nde<[201~<khl$x", "a|b\nde")
+    check("<[200~abc\nde<[201~<kjx", "abc\n|d")
+    check("<[200~abc\nde<[201~<k0D", "|\nde")
+    check("<[200~abc\nde<[201~<k0dw", "|\nde")
+    check("<[200~abc\nde<[201~<k0ww", "abc\nd|e")
+}
+
+// The last change, movement and pattern are there for the next line, and half a command
+// is not.
+func second_lines() {
+    let history = some_history()
+    let cases: Vector<(String, String, String)> = [("abc<x", "abc<0.", "|bc"), ("a.b.c<0f.", "a.b.c<0;", "a|.b.c"), ("</ec\r", "<n", "|echo one"), ("abc<2d", "a b<0w", "a |b"), ("ab<0x", "c<p", "c|a"),
+                                                   ("abc<f", "bcb<x", "b|c"), ("a<ixy\r", "b<.", "x|yb"), ("ab<x", "ab<u", "a|b!"), ("abc<R", "x<0ay", "xy|"), ("abc</x", "ab", "ab|")]
+    for (first, second, want) in cases.iter() {
+        var editor = begun(&history)
+        let _ = press(&var editor, first.replace("<", "\u{1b}"), &history)
+        editor.begin(bytes("$ "), &history)
+        let got = press(&var editor, second.replace("<", "\u{1b}"), &history)
+        assert(got == want, "after <{first}> <{second}> makes <{got}>, not <{want}>")
+    }
+}
+
+// Whatever is pressed, the cursor stands on a character, and the screen shows the line.
+func random_keys() {
+    let parts = list(["a", "b.c", " ", "é", "e\u{301}", "\u{1b}", "\u{1b}", "\u{1b}[A", "\u{1b}[D", "\u{1b}[3~", "\u{16}", "\r", "\u{7f}", "\u{17}", "\u{15}", "\u{12}", "\u{9}", "\u{1b}[200~x\ny\u{1b}[201~",
+                      "h", "l", "w", "W", "e", "E", "b", "B", "0", "^", "$", "|", "f.", "Fb", "t ", "Té", ";", ",", "d", "c", "y", "2", "3", "x", "X", "D", "C", "S", "Y", "rz", "~", "p", "P", ".", "u", "U",
+                      "i", "I", "A", "R", "_", "k", "j", "G", "/o\r", "?e\r", "n", "N", "=", "*", "\\", "#", "v", "@"])
+    let history = some_history()
+    let few = Few()
+    var seed = 11
+    for round in 0..1500 {
+        var editor = begun(&history)
+        var keys = Keys()
+        keys.set_escape(true)
+        var typed = ""
+        for _ in 0..25 {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            let part = parts[seed / 65_536 % parts.len()]
+            typed = "{typed}{part}"
+            keys.add(bytes(part))
+            while let key = keys.next() {
+                match editor.press_vi(key, &history, &few) { case Goes -> {}, case _ -> { editor.begin(bytes("$ "), &history) } }
+            }
+            let at = editor.line.cursor
+            let end = editor.line.text.len()
+            assert(at >= 0 && at <= end && (at == end || editor.line.after(editor.line.before(at)) == at || at == 0), "round {round}: the cursor is at {at} of {end} after <{typed}>")
+            if editor.modal.mode == Mode.Command && not editor.is_pasting && editor.search.is_none() { assert(at <= editor.line.last_place(), "round {round}: the cursor is past the last character after <{typed}>") }
+        }
+    }
+}

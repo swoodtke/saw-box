@@ -10,15 +10,18 @@ import std.path.{Path, SystemText}
 import std.process.{Process}
 import std.systemerror.{SystemError}
 import std.terminal.{Terminal}
+import std.time.{Instant}
 import commands.paths.{base_name}
 import commands.which.{is_program}
 import characters.{decode}
+import fields.{Field, Origin, matching_names}
 import names.{as_name, joined}
 import showing.{is_shown}
 import prompt.completion.{Candidate, Names, Sort}
 import prompt.editor.{Editor}
 import prompt.history.{History}
 import prompt.keys.{Keys}
+import prompt.vi
 import prompt.screen.{colour_at, plain}
 import reader.{expansion_length}
 import source.{LineSource}
@@ -26,6 +29,8 @@ import state.{State}
 
 // The width of a terminal that doesn't tell, and nothing else does.
 static USUAL_COLUMNS: Int = 80
+// How many milliseconds may lie between an Escape and the rest of the key that it begins.
+static ONE_KEY: UInt64 = 500
 
 /// What the shell and its prompt tell each other. A copy is the same.
 @synthesize
@@ -36,9 +41,15 @@ struct Notes: NoCopy {
     more: Data,
     // The lines of the command that is being typed.
     typed: Data,
-    // Whether Ctrl-C dropped it, and whether no more can come.
+    // Whether Ctrl-C dropped it, whether an editor is to have it, and whether no more can
+    // come.
     is_dropped: Bool,
+    is_for_editor: Bool,
     has_ended: Bool,
+    // Whether the command gets no more lines, for one of these or for a Ctrl-D.
+    is_over: Bool,
+    // Whether the keys are those of vi.
+    has_vi: Bool,
     columns: Int,
     names: ShellNames
 }
@@ -55,19 +66,22 @@ public struct ShellNames: NoCopy {
 extension Desk {
     /// An empty one.
     public init() -> Desk {
-        Desk(notes: try! Arc(value: Mutex(value: Notes(prompt: Data(), more: Data(), typed: Data(), is_dropped: false, has_ended: false, columns: 0,
+        Desk(notes: try! Arc(value: Mutex(value: Notes(prompt: Data(), more: Data(), typed: Data(), is_dropped: false, is_for_editor: false, has_ended: false, is_over: false, has_vi: false, columns: 0,
                                                        names: ShellNames(commands: [], variables: [], path: None, home: None)))))
     }
 
     /// Makes ready for the next command, with what stands before its first line and before
     /// the others. `columns` is how wide the terminal is, or 0 to ask it.
-    public func prepare(&self, prompt: Data, more: Data, columns: Int, names: ShellNames) {
+    public func prepare(&self, prompt: Data, more: Data, columns: Int, has_vi: Bool, names: ShellNames) {
         borrow var notes = self.notes.value().lock() {
             notes.prompt = prompt
             notes.more = more
             notes.typed = Data()
             notes.is_dropped = false
+            notes.is_for_editor = false
+            notes.is_over = false
             notes.columns = columns
+            notes.has_vi = has_vi
             notes.names = move names
         }
     }
@@ -77,6 +91,9 @@ extension Desk {
 
     /// Whether Ctrl-C dropped the last one.
     public func is_dropped(&self) -> Bool { borrow let notes = self.notes.value().lock() { notes.is_dropped } }
+
+    /// Whether what was typed is to go through an editor first.
+    public func is_for_editor(&self) -> Bool { borrow let notes = self.notes.value().lock() { notes.is_for_editor } }
 
     /// Whether there is nothing more to come.
     public func has_ended(&self) -> Bool { borrow let notes = self.notes.value().lock() { notes.has_ended } }
@@ -89,11 +106,25 @@ extension Desk {
 
     func drop_command(&self) { borrow var notes = self.notes.value().lock() { notes.is_dropped = true } }
 
+    func send_to_editor(&self) { borrow var notes = self.notes.value().lock() { notes.is_for_editor = true } }
+
+    // Ends the command that is being typed, and answers what the reader gets for that.
+    func finish_command(&self) -> Data {
+        borrow var notes = self.notes.value().lock() { notes.is_over = true }
+        Data()
+    }
+
+    func is_over(&self) -> Bool { borrow let notes = self.notes.value().lock() { notes.is_over } }
+
+    func has_vi(&self) -> Bool { borrow let notes = self.notes.value().lock() { notes.has_vi } }
+
     func end(&self) { borrow var notes = self.notes.value().lock() { notes.has_ended = true } }
 }
 
 extension Desk: Names {
     func names(&self, sort: Sort, front: SystemText) -> Vector<Candidate> { borrow let notes = self.notes.value().lock() { notes.names.names(sort, front) } }
+
+    func files(&self, pattern: Data) -> Vector<Candidate> { borrow let notes = self.notes.value().lock() { notes.names.files(pattern) } }
 }
 
 extension ShellNames: Names {
@@ -110,6 +141,20 @@ extension ShellNames: Names {
             },
             case File -> { self.add_files(front, false, &var found) },
             case Directory -> { self.add_files(front, true, &var found) }
+        }
+        move found
+    }
+
+    func files(&self, pattern: Data) -> Vector<Candidate> {
+        var field = Field()
+        // The home is where `~` leads, and no part of the pattern.
+        let is_home = pattern.len() > 1 && pattern[0] == 0x7E && pattern[1] == 0x2F && self.home.is_some()
+        if is_home { field.add(self.home!.bytes(), Origin.Quoted) }
+        field.add(if is_home { pattern.slice(1, pattern.len())! } else { pattern }, Origin.Word)
+        var found: Vector<Candidate> = []
+        for name in matching_names(&field).iter() {
+            let is_directory = if let data = try? File.metadata(Path(name), follow_links: true) { data.kind == FileKind.Directory } else { false }
+            try! found.push(Candidate(name: name, is_directory: is_directory))
         }
         move found
     }
@@ -202,6 +247,8 @@ extension Typist {
 
 extension Typist: LineSource {
     func next_line(&var self, continues: Bool) -> Result<Data, SystemError> {
+        // The reader may ask once more, as for the end of a here-document.
+        if self.desk.is_over() { return Data() }
         let prompt = self.desk.prompt(continues)
         if self.is_plain { return self.plain_line(prompt) }
         // While it lasts, each key comes as it is typed.
@@ -211,6 +258,9 @@ extension Typist: LineSource {
         let _ = File.stderr().write(as_name("\u{1b}[?2004h").bytes())
         self.editor.set_columns(self.columns())
         if not continues { let _ = File.stderr().write(own_row(self.columns())) }
+        let has_vi = self.desk.has_vi()
+        self.editor.modal.is_on = has_vi
+        self.keys.set_escape(has_vi)
         borrow let history = self.history.value().lock() { self.editor.begin(prompt, &history) }
         let line = self.edit()
         let _ = File.stderr().write(as_name("\u{1b}[?2004l").bytes())
@@ -222,9 +272,13 @@ extension Typist: LineSource {
 extension Typist {
     func edit(&var self) -> Result<Data, SystemError> {
         var input = File.stdin()
+        var escaped = Instant.now()
         while {
             while let key = self.keys.next() {
-                let step = borrow let history = self.history.value().lock() { self.editor.press(key, &history, &self.desk) }
+                if self.keys.is_open() { escaped = Instant.now() }
+                let step = borrow let history = self.history.value().lock() {
+                    if self.editor.modal.is_on { self.editor.press_vi(key, &history, &self.desk) } else { self.editor.press(key, &history, &self.desk) }
+                }
                 match step {
                     case Goes -> {},
                     case Done -> {
@@ -237,11 +291,17 @@ extension Typist {
                     case Dropped -> {
                         self.send()
                         self.desk.drop_command()
-                        return Data()
+                        return self.desk.finish_command()
                     },
                     case Ends -> {
                         self.send()
-                        return Data()
+                        return self.desk.finish_command()
+                    },
+                    case Edits -> {
+                        self.send()
+                        self.desk.add(self.editor.line.text)
+                        self.desk.send_to_editor()
+                        return self.desk.finish_command()
                     }
                 }
             }
@@ -250,8 +310,11 @@ extension Typist {
             let piece = try input.read(size: 1)
             if piece.is_empty() {
                 self.desk.end()
-                return Data()
+                return self.desk.finish_command()
             }
+            // The bytes of an arrow key come together. A `[` that a person types after Escape
+            // comes later.
+            if self.keys.is_open() && escaped.elapsed() > Duration.ms(ONE_KEY) { self.keys.settle() }
             self.keys.add(piece)
             if not self.editor.is_pasting() { self.editor.resize(self.columns()) }
         }

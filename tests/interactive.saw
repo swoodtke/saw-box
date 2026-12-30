@@ -70,6 +70,8 @@ func known() -> ShellNames {
     ShellNames(commands: [as_name("echo"), as_name("run"), as_name("ru")], variables: [as_name("HOME"), as_name("HOW"), as_name("x")], path: as_name("{here}/on:{here}/two:none"), home: as_name("{here}/home"))
 }
 
+func names_for(some: Vector<(String, String)>) -> Vector<(String, String)> { move some }
+
 func make(line: String) {
     var command = Command(program: "/bin/sh")
     try! command.args(["-c", line])
@@ -94,6 +96,21 @@ func files() {
     make("mkdir -p deep/er home/own .dir; touch data '#tag' .hidden .hide deep/file home/one ünder über 'a b' \"$(printf 'x\\npwned')\"; ln -s deep link")
     check("cat d", "cat d|data|deep/")
     check("cat da", "cat data ")
+    // For the keys of vi a word is a pattern.
+    for (pattern, want) in names_for([("d*", "data|deep/"), ("*/f*", "deep/file|link/file"), ("~/o*", "HOME/one|HOME/own/"), ("a\\ *", "a b"), ("none*", ""), (".h*", ".hidden|.hide")]).iter() {
+        var names: Vector<String> = []
+        for file in known().files(bytes(pattern)).iter() { try! names.push("{file.name.shown()}{if file.is_directory { "/" } else { "" }}") }
+        let home = "{(try! Directory.current()).shown()}/home"
+        let got = names.join("|").replace(home, "HOME")
+        assert(got == want, "{pattern} matches <{got}>, not <{want}>")
+    }
+    // The home is no pattern, whatever it is called.
+    make("mkdir 'h*e' hide; touch 'h*e/one' hide/one")
+    let here = (try! Directory.current()).shown()
+    let starred = ShellNames(commands: [], variables: [], path: None, home: as_name("{here}/h*e"))
+    let own = starred.files(bytes("~/o*"))
+    assert(own.len() == 1 && own[0].name.shown() == "{here}/h*e/one", "{own.len()} files at home")
+    make("rm -r 'h*e' hide")
     // Hidden ones have to be asked for.
     check("cat ", "cat |#tag|a b|data|deep/|home/|link/|x\npwned|über|ünder")
     check("cat .h", "cat .hid|.hidden|.hide")
