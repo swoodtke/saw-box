@@ -95,6 +95,8 @@ func nameless_in(place: String) -> Result<(File, File), SystemError> {
         let made = File.create_new(path, mode: 0o600)
         match move made {
             case Ok(writer) -> {
+                // `umask` may have kept even the owner from reading it.
+                let _ = File.set_mode(path, 0o600)
                 let opened = File.open(path)
                 let removed = File.remove(path)
                 let reader = try move opened

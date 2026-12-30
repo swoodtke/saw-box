@@ -389,7 +389,7 @@ extension Runner {
         var kept: Vector<Kept> = []
         for i in 0..assignments.len() {
             let name = assignments[i].name
-            if not is_special { try! kept.push(Kept(name: name, variable: state.variable(&name))) }
+            if not is_special { try! kept.push(state.keep(name)) }
             let given = self.assign(&assignments[i], &var outer, &var state)
             if let problem = given {
                 self.shell.files = move outer
@@ -403,7 +403,7 @@ extension Runner {
         // `exec` without a command is there to change the files of the shell itself.
         let keeps_files = args.len() == 1 && args[0].is("exec")
         if not keeps_files { self.shell.files = move outer }
-        while let old = kept.pop() { state.restore(old.name, old.variable) }
+        while let old = kept.pop() { state.put_back(old) }
         ended
     }
 
@@ -611,7 +611,7 @@ extension Runner {
         let ended = self.run_command(&body.value(), &var state)
         self.shell.calls -= 1
         // What was its own goes, and what that hid is there again.
-        if let frame = self.shell.frames.pop() { for kept in frame.iter() { state.restore(kept.name, kept.variable) } }
+        if let frame = self.shell.frames.pop() { for kept in frame.iter() { state.put_back(kept) } }
         self.shell.loops = loops
         state.parameters = move parameters
         after_return(ended)

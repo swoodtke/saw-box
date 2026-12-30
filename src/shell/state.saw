@@ -11,7 +11,7 @@ public struct Variable: Copy { value: SystemText?, is_fixed: Bool, is_exported: 
 
 /// A variable as it was before a command or a function had one of that name for itself.
 @synthesize
-public struct Kept: Copy { name: SystemText, variable: Variable? }
+public struct Kept: Copy { name: SystemText, variable: Variable?, option_place: Int }
 
 /// The state of a shell, which an expansion reads and may change.
 public struct State: NoCopy {
@@ -99,6 +99,15 @@ extension State {
     public func restore(&var self, name: SystemText, variable: Variable?) {
         if let old = variable { self.variables[name] = old } else { let _ = self.variables.remove(name) }
         self.see_change(&name)
+    }
+
+    /// What `put_back` needs to have a variable be as it is now.
+    public func keep(&self, name: SystemText) -> Kept { Kept(name: name, variable: self.variables.get(name), option_place: self.option_place) }
+
+    /// Puts a variable back as it was. `getopts` goes on where it was in a word, too.
+    public func put_back(&var self, kept: Kept) {
+        self.restore(kept.name, kept.variable)
+        if kept.name.is("OPTIND") { self.option_place = kept.option_place }
     }
 
     /// The names of all variables, sorted.

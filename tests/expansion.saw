@@ -188,6 +188,8 @@ func instead() {
 }
 
 func lengths_and_cuts() {
+    // Without a value the pattern is nobody's business.
+    check("$\{none#$(y)}$\{none%%$\{z:=1}}$\{none/$\{z:=1}/x}$\{z-unset} $\{e#$\{z:=1}}$z", "<unset><1>")
     check("$\{#x} $\{#e} $\{#none} $\{#wide} $\{#1} $\{#9}", "<3><0><0><4><3><0>")
     check("$\{path##*/} $\{path#*/} $\{path%/*} $\{path%%.*} $\{path%.*}", "<a.b.c><usr/lib/a.b.c></usr/lib></usr/lib/a></usr/lib/a.b>")
     check("$\{path#/usr}$\{path#x} $\{none#a} \"$\{none%a}\"", "</lib/a.b.c/usr/lib/a.b.c><>")

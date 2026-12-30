@@ -11,7 +11,7 @@ import asking.{find_program}
 import opening.{Opening, open_file}
 import traps
 import shell.{Shell, Stop, add, digits, quoted}
-import state.{Kept, State, Variable}
+import state.{State, Variable}
 import tree.{is_name}
 
 // How much of a file is read at once.
@@ -227,7 +227,7 @@ extension Shell {
             var is_there = false
             for kept in self.frames[last].iter() { if kept.name == name { is_there = true } }
             if not is_there {
-                try! self.frames[last].push(Kept(name: name, variable: old))
+                try! self.frames[last].push(state.keep(name))
                 // It has no value yet, but goes to programs as the other did.
                 let is_exported = if let variable = old { variable.is_exported } else { false }
                 state.restore(name, Variable(value: None, is_fixed: false, is_exported: is_exported))

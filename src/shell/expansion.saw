@@ -240,6 +240,9 @@ extension Expansion {
             }
         }
         match change {
+            // Where there is nothing to look at, the pattern is not even made.
+            case Cut(_, _, _) if values.is_empty() -> {},
+            case Replace(_, _, _) if values.is_empty() -> {},
             case Length -> {
                 let length = if is_list { values.len() } else if values.is_empty() { 0 } else { characters_in(&values[0].bytes()) }
                 self.add(as_name("{length}").bytes(), if is_quoted { Origin.Quoted } else { Origin.Value })

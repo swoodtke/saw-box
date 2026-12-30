@@ -333,6 +333,9 @@ func terminals() {
     check("{on_terminal("stty cols 9; COLUMNS=30 $b/ls $b/look")} {tidy}", "aaaaaaaa  bbbbbbbb  cccccccc\n")
     check("{on_terminal("stty cols 9; COLUMNS=x $b/ls $b/look")} {tidy}", "aaaaaaaa\nbbbbbbbb\ncccccccc\n")
     check("{on_terminal("stty cols 0; $b/ls $b/look")} {tidy}; rm -r $b/look", "aaaaaaaa  bbbbbbbb  cccccccc\n")
+    // `test` in a script looks at the files of the script.
+    let own = "for i in 0 1 2; do test -t $i; printf %s $?; done; test -t 0 <none; printf %s $?; test -t 1 >none; printf %s $?; test -t 2 2>none; echo $?"
+    check("(cd $b; : >none; echo '{own}' >own; {on_terminal("./sh own")} | tr -dc 01; rm none own)", "000111")
     check("for i in 0 1 2; do $b/test -t $i 2>/dev/null </dev/null | cat; $b/test -t $i 2>/dev/null >/dev/null </dev/null; printf %s $?; done", "111")
 }
 
@@ -504,6 +507,8 @@ func shells() {
     // end of a pipe.
     check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; (sh -c \": >$0; sleep 9\"; echo no); echo $?' $b/ready & {ready}", "trap\n130\n")
     check("exec 2>/dev/null; set -m; (sleep 9 | $b/sh -c 'trap \"echo trap; exit 5\" INT; : >$0; read x; echo no' $b/ready) & {ready}", "trap\n", status: 5)
+    check("exec 2>/dev/null; mkfifo $b/quiet; set -m; $b/sh -c 'trap : INT; : >$0; read x <>$1; echo $?' $b/ready $b/quiet & {ready}", "130\n")
+    check("rm $b/quiet", "")
     check("exec 2>/dev/null; set -m; (sleep 9 | $b/sh -c '/usr/bin/true; : >$0; read x; echo no' $b/ready) & {ready}", "", status: 130)
     check("exec 2>/dev/null; mkfifo $b/pipe; set -m; $b/sh -c '/usr/bin/true; : >$0; echo x >$1; echo no' $b/ready $b/pipe & {ready}", "", status: 130)
     check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; : >$0; . ./$1; echo no' $b/ready $b/pipe & {ready}", "trap\n", status: 2)
