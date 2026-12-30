@@ -1,0 +1,111 @@
+//! The lines that were run before, and the file that keeps them.
+
+import std.data.{Data}
+import std.file.{File}
+import std.path.{Path, SystemText}
+import input.{Input}
+
+// Nobody but the owner reads what was typed.
+static OWNER_ALONE: Int = 0o600
+// What stands in the file for a newline inside an entry.
+static BREAK: UInt8 = 0x01
+
+/// The entries, the oldest first.
+public struct History: NoCopy {
+    private entries: Vector<Data>,
+    // The number of the first one that is kept.
+    private first: Int,
+    private most: Int,
+    private path: SystemText?
+}
+
+extension History {
+    /// An empty one that keeps `most` entries, and nothing beyond this session.
+    public init(most: Int) -> History { History(entries: [], first: 1, most: most.max(1), path: None) }
+
+    /// What a file holds, which new entries go to from now on. One that isn't there is made
+    /// with the first of them.
+    public static func load(path: SystemText, most: Int) -> History {
+        var history = History(most: most)
+        history.path = path
+        guard var input = try? Input.open(path) else { return move history }
+        var entry = Data()
+        while {
+            let piece = try input.read() catch { break }
+            if piece.is_empty() { break }
+            for byte in piece.iter() {
+                if byte != 0x0A {
+                    try! entry.push(if byte == BREAK { 0x0A } else { byte as UInt8 })
+                    continue
+                }
+                history.push(entry)
+                entry = Data()
+            }
+        }
+        history.push(entry)
+        move history
+    }
+
+    func push(&var self, entry: Data) {
+        if entry.is_empty() { return }
+        try! self.entries.push(entry)
+        if self.entries.len() > self.most {
+            let _ = self.entries.remove(at: 0)
+            self.first += 1
+        }
+    }
+
+    /// Adds a line that is about to be run, and answers what `keep` is to write for it, if
+    /// anything. One that begins with a blank is forgotten.
+    public func add(&var self, line: Data) -> (SystemText, Data)? {
+        var end = line.len()
+        while end > 0 && line[end - 1] == 0x0A { end -= 1 }
+        if end == 0 || line[0] == 0x20 || line[0] == 0x09 { return None }
+        let entry = line.slice(0, end)!
+        self.push(entry)
+        guard let path = self.path else { return None }
+        var bytes = Data()
+        for byte in entry.iter() { try! bytes.push(if byte == 0x0A { BREAK } else { byte as UInt8 }) }
+        try! bytes.push(0x0A)
+        (path, bytes)
+    }
+
+    /// How many there are.
+    public func count(&self) -> Int { self.entries.len() }
+
+    /// The entry at a place, from 0.
+    public func entry(&self, at: Int) -> Data { self.entries[at] }
+
+    /// The number that `history` shows for a place.
+    public func number(&self, at: Int) -> Int { self.first + at }
+
+    /// The place of the last entry before `from` that has `text` in it.
+    public func search(&self, text: Data, from: Int) -> Int? {
+        var at = from.min(self.entries.len()) - 1
+        while at >= 0 {
+            if place_of(&text, &self.entries[at]).is_some() { return at }
+            at -= 1
+        }
+        None
+    }
+}
+
+/// Writes what `History.add` answered, in one piece at the end of the file, so that two
+/// shells lose nothing of each other. Without a place for it, an entry is kept for the
+/// session alone.
+public func keep(path: SystemText, bytes: Data) {
+    guard let file = try? File.open_append(Path(path), mode: OWNER_ALONE) else { return }
+    let _ = file.write(bytes)
+}
+
+/// Where `text` begins in `entry`, if it is in it.
+public func place_of(text: &Data, entry: &Data) -> Int? {
+    var at = 0
+    while at + text.len() <= entry.len() {
+        var i = 0
+        while i < text.len() && entry[at + i] == text[i] { i += 1 }
+        if i == text.len() { return at }
+        at += 1
+    }
+    None
+}

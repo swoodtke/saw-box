@@ -1,0 +1,112 @@
+//! A line that is being edited.
+
+import std.data.{Data}
+import characters.{decode}
+import width.{width_of}
+
+/// Text and a place in it, in bytes, which is always the beginning of a character or the
+/// end.
+public struct Line: NoCopy {
+    text: Data,
+    cursor: Int
+}
+
+extension Line {
+    /// An empty one.
+    public init() -> Line { Line(text: Data(), cursor: 0) }
+
+    /// Puts something else there, with the cursor at its end.
+    public func set(&var self, text: Data) {
+        self.text = text
+        self.cursor = text.len()
+    }
+
+    /// Adds `bytes` at the cursor, which goes after them.
+    public func insert(&var self, bytes: Data) {
+        self.replace(self.cursor, self.cursor, bytes)
+        self.cursor += bytes.len()
+    }
+
+    /// Puts `bytes` in the place of a part. The cursor stays where it was.
+    public func replace(&var self, from: Int, end: Int, bytes: Data) {
+        var text = self.text.slice(0, from)!
+        try! text.append(bytes)
+        try! text.append(self.text.slice(end, self.text.len())!)
+        self.text = text
+    }
+
+    /// Takes a part away and returns it. A cursor in it or after it goes with it.
+    public func cut(&var self, from: Int, end: Int) -> Data {
+        let part = self.text.slice(from, end)!
+        self.replace(from, end, Data())
+        if self.cursor >= end { self.cursor -= end - from } else if self.cursor > from { self.cursor = from }
+        part
+    }
+
+    /// The place one step to the right of `at`: after a character and the marks that
+    /// belong to it.
+    public func after(&self, at: Int) -> Int {
+        let end = self.text.len()
+        if at >= end { return end }
+        var next = at + decode(&self.text[..], at, end).1
+        while next < end {
+            let (character, length) = decode(&self.text[..], next, end)
+            if character < 0x80 || width_of(character) != 0 { break }
+            next += length
+        }
+        next
+    }
+
+    /// The place one step to the left.
+    public func before(&self, at: Int) -> Int {
+        var place = at
+        while place > 0 {
+            place -= 1
+            while place > 0 && self.text[place] >= 0x80 && self.text[place] < 0xC0 && at - place < 4 { place -= 1 }
+            // Bytes that make no character are a step each.
+            if place + decode(&self.text[..], place, at).1 < at { place = at - 1 }
+            let (character, _) = decode(&self.text[..], place, at)
+            if place == 0 || character < 0x80 || width_of(character) != 0 { return place }
+            return self.before(place)
+        }
+        0
+    }
+
+    /// The end of the word to the right, and the beginning of the one to the left. Words are
+    /// letters and digits, or whatever stands between blanks with `is_whole`.
+    public func word_after(&self, from: Int, is_whole: Bool = false) -> Int {
+        var at = from
+        while at < self.text.len() && not self.is_in_word(at, is_whole) { at += 1 }
+        while at < self.text.len() && self.is_in_word(at, is_whole) { at += 1 }
+        at
+    }
+
+    /// See `word_after`.
+    public func word_before(&self, from: Int, is_whole: Bool = false) -> Int {
+        var at = from
+        while at > 0 && not self.is_in_word(at - 1, is_whole) { at -= 1 }
+        while at > 0 && self.is_in_word(at - 1, is_whole) { at -= 1 }
+        at
+    }
+
+    func is_in_word(&self, at: Int, is_whole: Bool) -> Bool {
+        let byte = self.text[at]
+        if is_whole { return byte != 0x20 && byte != 0x09 && byte != 0x0A }
+        let letter = byte | 0x20
+        byte >= 0x80 || (letter >= 0x61 && letter <= 0x7A) || (byte >= 0x30 && byte <= 0x39) || byte == 0x5F
+    }
+
+    /// The beginning and the end of the line of the text that the cursor is in.
+    public func line_start(&self) -> Int {
+        var at = self.cursor
+        while at > 0 && self.text[at - 1] != 0x0A { at -= 1 }
+        at
+    }
+
+    /// See `line_start`.
+    public func line_end(&self) -> Int {
+        var at = self.cursor
+        while at < self.text.len() && self.text[at] != 0x0A { at += 1 }
+        at
+    }
+}

@@ -52,11 +52,11 @@ extension Shell {
             // Whoever started the shell wanted it ignored, and so it stays.
             if which.is_ignored() { return true }
             let is_watched = (self.watched & (1 << condition)) != 0
-            if action.is_none() && condition != INTERRUPT {
+            if action.is_none() && condition != INTERRUPT && not self.is_interactive {
                 if is_watched { self.look_away(condition) }
             } else if is_watched {
-                self.board.set_ends(condition, action.is_none())
-            } else if not self.look_out(condition, action.is_none()) {
+                self.board.set_ends(condition, action.is_none() && not self.is_interactive)
+            } else if not self.look_out(condition, action.is_none() && not self.is_interactive) {
                 return false
             }
         }

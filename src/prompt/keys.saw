@@ -1,0 +1,109 @@
+//! The keys that a terminal's bytes stand for.
+
+import std.data.{Data}
+
+/// A key, or what a terminal says of a paste.
+public enum Key {
+    /// A character with its bytes, or a byte that belongs to none.
+    case Text(bytes: Data),
+    /// A letter with Ctrl, as a capital: `A` for Ctrl-A.
+    case Control(letter: UInt8),
+    /// A letter with Alt, or after Escape, as a small one.
+    case Alt(letter: UInt8),
+    case Up, case Down, case Left, case Right, case Home, case End,
+    case WordLeft, case WordRight,
+    case Backspace, case Delete, case Enter, case Tab,
+    case PasteBegins, case PasteEnds,
+    /// One that means nothing here.
+    case Other
+}
+
+static ESCAPE: UInt8 = 0x1B
+// A sequence that is longer than this is none.
+static LONGEST: Int = 32
+
+/// Bytes on their way to be keys.
+public struct Keys: NoCopy { private bytes: Data, private at: Int }
+
+extension Keys {
+    /// None yet.
+    public init() -> Keys { Keys(bytes: Data(), at: 0) }
+
+    /// Adds what was read.
+    public func add(&var self, bytes: Data) {
+        if self.at > 0 {
+            self.bytes = self.bytes.slice(self.at, self.bytes.len())!
+            self.at = 0
+        }
+        try! self.bytes.append(bytes)
+    }
+
+    /// Whether bytes are left that are no whole key yet.
+    public func is_partial(&self) -> Bool { self.at < self.bytes.len() }
+
+    /// The next key, or `None` when more bytes have to come first. With `is_over`, no
+    /// more will: a lone Escape is then a key.
+    public func next(&var self, is_over: Bool = false) -> Key? {
+        let left = self.bytes.len() - self.at
+        if left == 0 { return None }
+        let first = self.bytes[self.at]
+        if first == ESCAPE {
+            if left == 1 { return if is_over { self.take(1, Key.Other) } else { None } }
+            let second = self.bytes[self.at + 1]
+            if second == 0x5B || second == 0x4F { return self.sequence(is_over) }
+            if second == 0x7F || second == 0x08 { return self.take(2, Key.Alt(letter: 0x7F)) }
+            // A second Escape may begin a sequence of its own.
+            if second == ESCAPE { return self.take(1, Key.Other) }
+            let letter = if second >= 0x41 && second <= 0x5A { second | 0x20 } else { second }
+            return self.take(2, if second >= 0x80 { Key.Other } else { Key.Alt(letter: letter) })
+        }
+        if first < 0x20 {
+            return self.take(1, match first {
+                case 0x08 -> Key.Backspace, case 0x09 -> Key.Tab, case 0x0A -> Key.Enter, case 0x0D -> Key.Enter,
+                case _ -> Key.Control(letter: first + 0x40)
+            })
+        }
+        if first == 0x7F { return self.take(1, Key.Backspace) }
+        let length = if first >= 0xF0 && first < 0xF5 { 4 } else if first >= 0xE0 { 3 } else if first >= 0xC2 { 2 } else { 1 }
+        var count = 1
+        while count < length && count < left && self.bytes[self.at + count] >= 0x80 && self.bytes[self.at + count] < 0xC0 { count += 1 }
+        if count == left && count < length && not is_over { return None }
+        if count < length || first >= 0xF5 { count = 1 }
+        self.take(count, Key.Text(bytes: self.bytes.slice(self.at, self.at + count)!))
+    }
+
+    func take(&var self, count: Int, key: Key) -> Key? {
+        self.at += count
+        key
+    }
+
+    // `ESC [ 1 ; 5 C` and its like: numbers, and a letter or a `~` at the end.
+    func sequence(&var self, is_over: Bool) -> Key? {
+        var numbers: Vector<Int> = [0]
+        var end = self.at + 2
+        while end < self.bytes.len() {
+            let byte = self.bytes[end]
+            if byte >= 0x40 && byte <= 0x7E { break }
+            if byte < 0x20 || byte > 0x7E || end - self.at > LONGEST { return self.take(end - self.at, Key.Other) }
+            let last = numbers.len() - 1
+            if byte == 0x3B { try! numbers.push(0) } else if byte >= 0x30 && byte <= 0x39 { numbers[last] = (numbers[last] * 10 + byte as Int - 0x30).min(9999) }
+            end += 1
+        }
+        if end == self.bytes.len() { return if is_over { self.take(end - self.at, Key.Other) } else { None } }
+        // 3 is Alt, 5 is Ctrl, and both make steps of a word.
+        let is_far = numbers.len() > 1 && numbers[1] > 2
+        let key = match self.bytes[end] {
+            case 0x41 -> Key.Up, case 0x42 -> Key.Down,
+            case 0x43 -> if is_far { Key.WordRight } else { Key.Right },
+            case 0x44 -> if is_far { Key.WordLeft } else { Key.Left },
+            case 0x48 -> Key.Home, case 0x46 -> Key.End,
+            case 0x7E -> match numbers[0] {
+                case 1 -> Key.Home, case 7 -> Key.Home, case 4 -> Key.End, case 8 -> Key.End, case 3 -> Key.Delete,
+                case 200 -> Key.PasteBegins, case 201 -> Key.PasteEnds,
+                case _ -> Key.Other
+            },
+            case _ -> Key.Other
+        }
+        self.take(end + 1 - self.at, key)
+    }
+}

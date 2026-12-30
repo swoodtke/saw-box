@@ -1,0 +1,413 @@
+//! The shell at a prompt: where its lines come from, and what Tab knows.
+
+import std.account.{Account}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.file.{File, FileKind}
+import std.mutex.{Mutex}
+import std.path.{Path, SystemText}
+import std.process.{Process}
+import std.systemerror.{SystemError}
+import std.terminal.{Terminal}
+import commands.paths.{base_name}
+import commands.which.{is_program}
+import characters.{decode}
+import names.{as_name, joined}
+import showing.{is_shown}
+import prompt.completion.{Candidate, Names, Sort}
+import prompt.editor.{Editor}
+import prompt.history.{History}
+import prompt.keys.{Keys}
+import prompt.screen.{colour_at, plain}
+import source.{LineSource}
+import state.{State}
+
+// The width of a terminal that doesn't tell, and nothing else does.
+static USUAL_COLUMNS: Int = 80
+
+/// What the shell and its prompt tell each other. A copy is the same.
+@synthesize
+public struct Desk: Copy { private notes: Arc<Mutex<Notes>> }
+
+struct Notes: NoCopy {
+    prompt: Data,
+    more: Data,
+    // The lines of the command that is being typed.
+    typed: Data,
+    // Whether Ctrl-C dropped it, and whether no more can come.
+    is_dropped: Bool,
+    has_ended: Bool,
+    columns: Int,
+    names: ShellNames
+}
+
+/// The names that Tab completes from, as they were when the prompt was shown.
+public struct ShellNames: NoCopy {
+    /// Builtins, functions and aliases.
+    commands: Vector<SystemText>,
+    variables: Vector<SystemText>,
+    path: SystemText?,
+    home: SystemText?
+}
+
+extension Desk {
+    /// An empty one.
+    public init() -> Desk {
+        Desk(notes: try! Arc(value: Mutex(value: Notes(prompt: Data(), more: Data(), typed: Data(), is_dropped: false, has_ended: false, columns: 0,
+                                                       names: ShellNames(commands: [], variables: [], path: None, home: None)))))
+    }
+
+    /// Makes ready for the next command, with what stands before its first line and before
+    /// the others. `columns` is how wide the terminal is, or 0 to ask it.
+    public func prepare(&self, prompt: Data, more: Data, columns: Int, names: ShellNames) {
+        borrow var notes = self.notes.value().lock() {
+            notes.prompt = prompt
+            notes.more = more
+            notes.typed = Data()
+            notes.is_dropped = false
+            notes.columns = columns
+            notes.names = move names
+        }
+    }
+
+    /// The lines that were typed for the last command.
+    public func typed(&self) -> Data { borrow let notes = self.notes.value().lock() { notes.typed } }
+
+    /// Whether Ctrl-C dropped the last one.
+    public func is_dropped(&self) -> Bool { borrow let notes = self.notes.value().lock() { notes.is_dropped } }
+
+    /// Whether there is nothing more to come.
+    public func has_ended(&self) -> Bool { borrow let notes = self.notes.value().lock() { notes.has_ended } }
+
+    func prompt(&self, continues: Bool) -> Data { borrow let notes = self.notes.value().lock() { if continues { notes.more } else { notes.prompt } } }
+
+    func columns(&self) -> Int { borrow let notes = self.notes.value().lock() { notes.columns } }
+
+    func add(&self, line: Data) { borrow var notes = self.notes.value().lock() { try! notes.typed.append(line) } }
+
+    func drop_command(&self) { borrow var notes = self.notes.value().lock() { notes.is_dropped = true } }
+
+    func end(&self) { borrow var notes = self.notes.value().lock() { notes.has_ended = true } }
+}
+
+extension Desk: Names {
+    func names(&self, sort: Sort, front: SystemText) -> Vector<Candidate> { borrow let notes = self.notes.value().lock() { notes.names.names(sort, front) } }
+}
+
+extension ShellNames: Names {
+    func names(&self, sort: Sort, front: SystemText) -> Vector<Candidate> {
+        var found: Vector<Candidate> = []
+        match sort {
+            case Variable -> { for name in self.variables.iter() { if begins_with(name, front) { try! found.push(Candidate(name: name, is_directory: false)) } } },
+            case Command -> {
+                var some: Vector<SystemText> = []
+                for name in self.commands.iter() { if begins_with(name, front) { try! some.push(name) } }
+                if let places = self.path { add_programs(places, front, &var some) }
+                some.sort()
+                for i in 0..some.len() { if i == 0 || some[i] != some[i - 1] { try! found.push(Candidate(name: some[i], is_directory: false)) } }
+            },
+            case File -> { self.add_files(front, false, &var found) },
+            case Directory -> { self.add_files(front, true, &var found) }
+        }
+        move found
+    }
+}
+
+extension ShellNames {
+    func add_files(&self, front: SystemText, only_directories: Bool, found: &var Vector<Candidate>) {
+        var end = front.len()
+        while end > 0 && front.byte_at(end - 1) != 0x2F { end -= 1 }
+        let directory = front.substring(0, end)
+        let start = front.substring(end, front.len())
+        // What it is called stays as it was typed.
+        var place = directory
+        if directory.starts_with("~/") && let home = self.home { place = joined(home, directory.substring(1, directory.len())) }
+        guard let entries = try? Directory.list(if place.is_empty() { Path(".") } else { Path(place) }) else { return }
+        for i in 0..entries.len() {
+            guard let name = entries[i].file_name() else { continue }
+            if not begins_with(name, start) || (name.starts_with(".") && not start.starts_with(".")) { continue }
+            let is_directory = if let data = try? File.metadata(Path(joined(place, name)), follow_links: true) { data.kind == FileKind.Directory } else { false }
+            if only_directories && not is_directory { continue }
+            try! found.push(Candidate(name: joined(directory, name), is_directory: is_directory))
+        }
+    }
+}
+
+func begins_with(name: SystemText, front: SystemText) -> Bool { name.len() >= front.len() && name.substring(0, front.len()) == front }
+
+func add_programs(places: SystemText, front: SystemText, found: &var Vector<SystemText>) {
+    var start = 0
+    for i in 0..=places.len() {
+        if i < places.len() && places.byte_at(i) != 0x3A { continue }
+        let place = if i == start { as_name(".") } else { places.substring(start, i) }
+        start = i + 1
+        guard let entries = try? Directory.list(Path(place)) else { continue }
+        for j in 0..entries.len() {
+            guard let name = entries[j].file_name() else { continue }
+            if begins_with(name, front) && is_program(joined(joined(place, as_name("/")), name)) { try! found.push(name) }
+        }
+    }
+}
+
+/// Lines that somebody types at a terminal.
+public struct Typist: NoCopy {
+    private desk: Desk,
+    private history: Arc<Mutex<History>>,
+    private terminal: Terminal,
+    private editor: Editor,
+    private keys: Keys,
+    // Whether the terminal can draw nothing.
+    private is_plain: Bool
+}
+
+extension Typist {
+    /// One at the terminal that standard input is, or `None` when it is none.
+    public static func sit_down(desk: Desk, history: Arc<Mutex<History>>, is_plain: Bool) -> Typist? {
+        let opened = try? Terminal.of(&File.stdin())
+        guard let there = move opened && let terminal = move there else { return None }
+        Typist(desk: desk, history: history, terminal: move terminal, editor: Editor(columns: USUAL_COLUMNS), keys: Keys(), is_plain: is_plain)
+    }
+
+    func columns(&self) -> Int {
+        let given = self.desk.columns()
+        if given > 0 { return given }
+        if let size = try? self.terminal.size() && size.columns > 0 { size.columns } else { USUAL_COLUMNS }
+    }
+
+    func send(&var self) {
+        let out = self.editor.take_output()
+        if not out.is_empty() { let _ = File.stderr().write(out) }
+    }
+
+    // A line as the terminal itself edits it.
+    func plain_line(&var self, prompt: Data) -> Result<Data, SystemError> {
+        let _ = File.stderr().write(plain(prompt))
+        var input = File.stdin()
+        var line = Data()
+        while {
+            let piece = try input.read(size: 1)
+            if piece.is_empty() {
+                if line.is_empty() { self.desk.end() }
+                break
+            }
+            try! line.append(piece)
+            if piece[0] == 0x0A { break }
+        }
+        self.desk.add(line)
+        line
+    }
+}
+
+extension Typist: LineSource {
+    func next_line(&var self, continues: Bool) -> Result<Data, SystemError> {
+        let prompt = self.desk.prompt(continues)
+        if self.is_plain { return self.plain_line(prompt) }
+        // While it lasts, each key comes as it is typed.
+        let begun = self.terminal.raw()
+        let raw = try move begun catch { return self.plain_line(prompt) }
+        // A paste is then told from what is typed.
+        let _ = File.stderr().write(as_name("\u{1b}[?2004h").bytes())
+        self.editor.set_columns(self.columns())
+        if not continues { let _ = File.stderr().write(own_row(self.columns())) }
+        borrow let history = self.history.value().lock() { self.editor.begin(prompt, &history) }
+        let line = self.edit()
+        let _ = File.stderr().write(as_name("\u{1b}[?2004l").bytes())
+        let _ = move raw
+        line
+    }
+}
+
+extension Typist {
+    func edit(&var self) -> Result<Data, SystemError> {
+        var input = File.stdin()
+        while {
+            while let key = self.keys.next() {
+                let step = borrow let history = self.history.value().lock() { self.editor.press(key, &history, &self.desk) }
+                match step {
+                    case Goes -> {},
+                    case Done -> {
+                        self.send()
+                        var line = self.editor.line.text
+                        try! line.push(0x0A)
+                        self.desk.add(line)
+                        return line
+                    },
+                    case Dropped -> {
+                        self.send()
+                        self.desk.drop_command()
+                        return Data()
+                    },
+                    case Ends -> {
+                        self.send()
+                        return Data()
+                    }
+                }
+            }
+            self.send()
+            // One at a time: what comes after the line may be for the program that it starts.
+            let piece = try input.read(size: 1)
+            if piece.is_empty() {
+                self.desk.end()
+                return Data()
+            }
+            self.keys.add(piece)
+            if not self.editor.is_pasting() { self.editor.resize(self.columns()) }
+        }
+    }
+}
+
+// Takes the cursor to a row of its own. The last command may have written a line without its
+// end, which gets a mark then: the blanks after the mark go over the end of that row. On an
+// empty row they don't, and the prompt takes the place of the mark.
+func own_row(columns: Int) -> Data {
+    var row = as_name("\u{1b}[7m%\u{1b}[m").bytes()
+    for _ in 1..columns { try! row.push(0x20) }
+    try! row.push(0x0D)
+    row
+}
+
+/// A part of a prompt, as `PS1` says it.
+public enum PromptPart {
+    /// As it is to be shown.
+    case Ready(bytes: Data),
+    /// What the shell has to expand first.
+    case Open(text: Data),
+    /// `\[` and `\]`: what is between them takes no place.
+    case HiddenBegins,
+    case HiddenEnds
+}
+
+/// The parts of a prompt, with `\w`, `\u` and their like in it. They are found before
+/// anything is expanded, so that no value can hold one.
+public func parts_of(text: Data, state: &State) -> Vector<PromptPart> {
+    var parts: Vector<PromptPart> = []
+    var open = Data()
+    var at = 0
+    while at < text.len() {
+        if let end = end_of_expansion(&text, at) {
+            // The backslashes in it are the shell's.
+            try! open.append(text.slice(at, end)!)
+            at = end
+            continue
+        }
+        let byte = text[at]
+        at += 1
+        var ready = Data()
+        var part: PromptPart? = None
+        if byte < 0x20 || byte == 0x7F { try! ready.push(byte) } else if byte != 0x5C || at == text.len() {
+            try! open.push(byte)
+            continue
+        } else {
+            let letter = text[at]
+            at += 1
+            match letter {
+                case 0x77 -> { ready = tamed(short_way(&state).bytes()) },
+                case 0x57 -> { ready = tamed(base_name(short_way(&state), as_name("")).bytes()) },
+                case 0x75 -> { ready = tamed(user_name(&state).bytes()) },
+                case 0x68 -> { ready = tamed(host_name().bytes()) },
+                case 0x24 -> { try! ready.push(if is_root() { 0x23 } else { 0x24 }) },
+                case 0x6E -> { try! ready.push(0x0A) },
+                case 0x65 -> { try! ready.push(0x1B) },
+                case 0x61 -> { try! ready.push(0x07) },
+                case 0x5B -> { part = PromptPart.HiddenBegins },
+                case 0x5D -> { part = PromptPart.HiddenEnds },
+                case 0x5C -> { try! ready.push(0x5C) },
+                case _ if letter >= 0x30 && letter <= 0x37 -> {
+                    var number = letter as Int - 0x30
+                    var count = 1
+                    while count < 3 && at < text.len() && text[at] >= 0x30 && text[at] <= 0x37 {
+                        number = number * 8 + text[at] as Int - 0x30
+                        at += 1
+                        count += 1
+                    }
+                    try! ready.push((number & 0xFF) as UInt8)
+                },
+                case _ -> {
+                    try! ready.push(0x5C)
+                    try! ready.push(letter)
+                }
+            }
+        }
+        if not open.is_empty() {
+            try! parts.push(PromptPart.Open(text: open))
+            open = Data()
+        }
+        try! parts.push(part ?? PromptPart.Ready(bytes: ready))
+    }
+    if not open.is_empty() { try! parts.push(PromptPart.Open(text: open)) }
+    move parts
+}
+
+// Where an expansion ends that begins at `at` with `$(`, `${` or a backquote, or `None` where
+// none does. One without an end goes to the end of the text.
+func end_of_expansion(text: &Data, at: Int) -> Int? {
+    var open: UInt8 = 0
+    var close: UInt8 = 0x60
+    var next = at + 1
+    if text[at] == 0x24 && next < text.len() && (text[next] == 0x28 || text[next] == 0x7B) {
+        open = text[next]
+        close = if open == 0x28 { 0x29 } else { 0x7D }
+        next += 1
+    } else if text[at] != 0x60 { return None }
+    var depth = 1
+    // The quote that is open, if one is.
+    var quote: UInt8 = 0
+    while next < text.len() {
+        let byte = text[next]
+        next += 1
+        if byte == 0x5C && quote != 0x27 {
+            next += 1
+        } else if quote != 0 {
+            if byte == quote { quote = 0 }
+        } else if byte == 0x27 || byte == 0x22 {
+            quote = byte
+        } else if byte == close {
+            depth -= 1
+            if depth == 0 { return next }
+        } else if byte == open {
+            depth += 1
+        }
+    }
+    text.len()
+}
+
+/// What came of an expansion, as a prompt may show it: colours and new lines stay, and all
+/// else that a terminal may obey becomes a `?`.
+public func tamed(bytes: Data, keeps_lines: Bool = true) -> Data {
+    var made = Data()
+    var at = 0
+    while at < bytes.len() {
+        if let length = colour_at(&bytes, at) {
+            try! made.append(bytes.slice(at, at + length)!)
+            at += length
+            continue
+        }
+        let (character, length) = decode(&bytes[..], at, bytes.len())
+        if character == 0x0A && keeps_lines || is_shown(character) { try! made.append(bytes.slice(at, at + length)!) } else { try! made.push(0x3F) }
+        at += length
+    }
+    made
+}
+
+// The directory, with a `~` for the home.
+func short_way(state: &State) -> SystemText {
+    guard let way = state.value(&as_name("PWD")) else { return as_name("?") }
+    guard let home = state.value(&as_name("HOME")) else { return way }
+    if home.len() < 2 || not begins_with(way, home) { return way }
+    if way.len() == home.len() { return as_name("~") }
+    if way.byte_at(home.len()) == 0x2F { joined(as_name("~"), way.substring(home.len(), way.len())) } else { way }
+}
+
+func is_root() -> Bool { if let who = try? Process.identity() { who.effective_user == 0 } else { false } }
+
+func user_name(state: &State) -> SystemText {
+    if let who = try? Process.identity() && let known = try? Account.user_name(who.effective_user) && let name = known { return name }
+    state.value(&as_name("USER")) ?? as_name("?")
+}
+
+func host_name() -> SystemText {
+    guard let system = try? Env.system() else { return as_name("?") }
+    let name = as_name(system.host)
+    if let dot = name.index_of(".") { name.substring(0, dot) } else { name }
+}

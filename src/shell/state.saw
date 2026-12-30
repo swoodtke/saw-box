@@ -130,8 +130,9 @@ extension State {
         false
     }
 
-    /// Turns an option on or off.
+    /// Turns an option on or off. At a prompt, `-n` would leave nobody a way back.
     public func set_option(&var self, letter: String, is_on: Bool) {
+        if letter == "n" && is_on && self.has_option("i") { return }
         var options = Data()
         for byte in self.options.iter() { if byte != letter.byte_at(0) { try! options.push(byte as UInt8) } }
         if is_on { try! options.push(letter.byte_at(0) as UInt8) }

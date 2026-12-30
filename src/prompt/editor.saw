@@ -1,0 +1,367 @@
+//! What each key does to the line, and what goes to the terminal for it.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import showing.{tame}
+import width.{width_of}
+import characters.{decode}
+import completion.{Names, complete}
+import history.{History, place_of}
+import keys.{Key}
+import line.{Line}
+import screen.{Screen}
+
+/// How the line stands after a key.
+public enum Step {
+    case Goes,
+    /// Enter: the line is to be run.
+    case Done,
+    /// Ctrl-C: it is dropped.
+    case Dropped,
+    /// Ctrl-D on an empty line.
+    case Ends
+}
+
+/// An editor of one line at a time.
+public struct Editor: NoCopy {
+    line: Line,
+    /// What goes to the terminal.
+    out: Data,
+    private screen: Screen,
+    private columns: Int,
+    private prompt: Data,
+    // What was cut last, for Ctrl-Y. Cuts in a row are one.
+    private cut: Data,
+    private is_cutting: Bool,
+    // The place in the history, and what was typed before it was gone to.
+    private place: Int,
+    private typed: Data,
+    private is_pasting: Bool,
+    // Ctrl-R: what is searched for, and the line from before.
+    private search: Data?,
+    private before_search: Data,
+    // Whether the last key was a Tab that had several answers.
+    private was_tab: Bool
+}
+
+extension Editor {
+    /// One for a terminal that is so wide.
+    public init(columns: Int) -> Editor {
+        Editor(line: Line(), out: Data(), screen: Screen(columns: columns), columns: columns.max(1), prompt: Data(), cut: Data(), is_cutting: false, place: 0, typed: Data(),
+               is_pasting: false, search: None, before_search: Data(), was_tab: false)
+    }
+
+    /// Begins with an empty line, after a prompt.
+    public func begin(&var self, prompt: Data, history: &History) {
+        self.line = Line()
+        self.prompt = prompt
+        self.place = history.count()
+        self.typed = Data()
+        self.search = None
+        self.was_tab = false
+        self.is_cutting = false
+        self.screen.forget()
+        self.draw()
+    }
+
+    /// Says how wide the terminal is before anything is drawn.
+    public func set_columns(&var self, columns: Int) {
+        self.columns = columns.max(1)
+        self.screen = Screen(columns: self.columns)
+    }
+
+    /// Says how wide the terminal has become, with the line on it.
+    public func resize(&var self, columns: Int) {
+        if columns.max(1) == self.columns { return }
+        self.columns = columns.max(1)
+        self.screen.resize(self.columns)
+        self.draw()
+    }
+
+    /// Whether a paste is coming.
+    public func is_pasting(&self) -> Bool { self.is_pasting }
+
+    /// What is to be sent, once.
+    public func take_output(&var self) -> Data {
+        let out = self.out
+        self.out = Data()
+        out
+    }
+
+    func draw(&var self) {
+        if let wanted = self.search {
+            var prompt = try! "(search) ".to_data()
+            try! prompt.append(wanted)
+            try! prompt.append(try! ": ".to_data())
+            try! self.out.append(self.screen.draw(prompt, self.line.text, self.line.cursor))
+            return
+        }
+        try! self.out.append(self.screen.draw(self.prompt, self.line.text, self.line.cursor))
+    }
+
+    /// Does what a key says.
+    public func press(&var self, key: Key, history: &History, names: &any Names) -> Step {
+        let was_cutting = self.is_cutting
+        let was_tab = self.was_tab
+        self.is_cutting = false
+        self.was_tab = false
+        if self.is_pasting {
+            match key {
+                case PasteEnds -> {
+                    self.is_pasting = false
+                    self.draw()
+                },
+                case Enter -> { self.insert(0x0A) },
+                case Tab -> { self.insert(0x09) },
+                case Text(bytes) -> { self.line.insert(bytes) },
+                case _ -> {}
+            }
+            return Step.Goes
+        }
+        if self.search.is_some() && self.go_on_searching(key, &history) { return Step.Goes }
+        let from = self.line.cursor
+        let end = self.line.text.len()
+        match key {
+            case Text(bytes) -> { self.line.insert(bytes) },
+            case PasteBegins -> {
+                self.is_pasting = true
+                return Step.Goes
+            },
+            case Enter -> {
+                self.line.cursor = end
+                self.draw()
+                try! self.out.append(self.screen.finish())
+                return Step.Done
+            },
+            case Tab -> {
+                self.was_tab = self.complete_word(&names, was_tab)
+                if not self.was_tab || was_tab { self.draw() }
+                return Step.Goes
+            },
+            case Left -> { self.line.cursor = self.line.before(from) },
+            case Right -> { self.line.cursor = self.line.after(from) },
+            case WordLeft -> { self.line.cursor = self.line.word_before(from) },
+            case WordRight -> { self.line.cursor = self.line.word_after(from) },
+            case Home -> { self.line.cursor = self.line.line_start() },
+            case End -> { self.line.cursor = self.line.line_end() },
+            case Up -> { self.go_up(&history) },
+            case Down -> { self.go_down(&history) },
+            case Backspace -> { let _ = self.line.cut(self.line.before(from), from) },
+            case Delete -> { let _ = self.line.cut(from, self.line.after(from)) },
+            case Alt(letter) -> match letter {
+                case 0x62 -> { self.line.cursor = self.line.word_before(from) },
+                case 0x66 -> { self.line.cursor = self.line.word_after(from) },
+                case 0x64 -> { self.cut_out(from, self.line.word_after(from), was_cutting, false) },
+                case 0x7F -> { self.cut_out(self.line.word_before(from), from, was_cutting, true) },
+                case _ -> {}
+            },
+            case Control(letter) -> match letter {
+                case 0x41 -> { self.line.cursor = self.line.line_start() },
+                case 0x45 -> { self.line.cursor = self.line.line_end() },
+                case 0x42 -> { self.line.cursor = self.line.before(from) },
+                case 0x46 -> { self.line.cursor = self.line.after(from) },
+                case 0x50 -> { self.go_up(&history) },
+                case 0x4E -> { self.go_down(&history) },
+                case 0x4B -> { self.cut_out(from, self.line.line_end(), was_cutting, false) },
+                case 0x55 -> { self.cut_out(self.line.line_start(), from, was_cutting, true) },
+                case 0x57 -> { self.cut_out(self.line.word_before(from, is_whole: true), from, was_cutting, true) },
+                case 0x59 -> { self.line.insert(self.cut) },
+                case 0x4C -> {
+                    try! self.out.append(try! "\u{1b}[H\u{1b}[2J".to_data())
+                    self.screen.forget()
+                },
+                case 0x52 -> {
+                    self.search = Data()
+                    self.before_search = self.line.text
+                    self.place = history.count()
+                },
+                case 0x43 -> {
+                    self.line.cursor = end
+                    self.draw()
+                    try! self.out.append(try! "^C".to_data())
+                    try! self.out.append(self.screen.finish())
+                    return Step.Dropped
+                },
+                case 0x44 -> {
+                    if end == 0 {
+                        try! self.out.append(self.screen.finish())
+                        return Step.Ends
+                    }
+                    let _ = self.line.cut(from, self.line.after(from))
+                },
+                case _ -> {}
+            },
+            case _ -> {}
+        }
+        self.draw()
+        Step.Goes
+    }
+
+    func insert(&var self, byte: UInt8) {
+        var bytes = Data()
+        try! bytes.push(byte)
+        self.line.insert(bytes)
+    }
+
+    // Cuts a part out, and adds it to what was cut right before.
+    func cut_out(&var self, from: Int, end: Int, goes_on: Bool, is_before: Bool) {
+        self.is_cutting = goes_on || from < end
+        // Nothing doesn't take the place of something.
+        if from == end { return }
+        let part = self.line.cut(from, end)
+        if not goes_on { self.cut = part } else if is_before {
+            var whole = part
+            try! whole.append(self.cut)
+            self.cut = whole
+        } else {
+            try! self.cut.append(part)
+        }
+    }
+
+    // MARK: History
+
+    func go_up(&var self, history: &History) {
+        // In a text of several lines it goes to the one above first.
+        let start = self.line.line_start()
+        if start > 0 {
+            let column = self.line.cursor - start
+            self.line.cursor = start - 1
+            let above = self.line.line_start()
+            self.line.cursor = (above + column).min(start - 1)
+            self.settle()
+            return
+        }
+        if self.place == 0 { return }
+        if self.place == history.count() { self.typed = self.line.text }
+        self.place -= 1
+        self.line.set(history.entry(self.place))
+    }
+
+    func go_down(&var self, history: &History) {
+        let end = self.line.line_end()
+        if end < self.line.text.len() {
+            let column = self.line.cursor - self.line.line_start()
+            self.line.cursor = end + 1
+            self.line.cursor = (end + 1 + column).min(self.line.line_end())
+            self.settle()
+            return
+        }
+        if self.place >= history.count() { return }
+        self.place += 1
+        self.line.set(if self.place == history.count() { self.typed } else { history.entry(self.place) })
+    }
+
+    // Takes the cursor out of the middle of a character.
+    func settle(&var self) {
+        while self.line.cursor > 0 && self.line.cursor < self.line.text.len() && self.line.text[self.line.cursor] >= 0x80 && self.line.text[self.line.cursor] < 0xC0 { self.line.cursor -= 1 }
+    }
+
+    // Answers whether the key was for the search. Any other ends it, and does what it does.
+    func go_on_searching(&var self, key: Key, history: &History) -> Bool {
+        var wanted = self.search!
+        var from = (self.place + 1).min(history.count())
+        match key {
+            case Text(bytes) -> { try! wanted.append(bytes) },
+            case Backspace -> {
+                var end = wanted.len()
+                while end > 0 {
+                    end -= 1
+                    if wanted[end] < 0x80 || wanted[end] >= 0xC0 { break }
+                }
+                wanted = wanted.slice(0, end)!
+                from = history.count()
+            },
+            case Control(letter) if letter == 0x52 -> { from = self.place },
+            case Control(letter) if letter == 0x47 || letter == 0x43 -> {
+                self.search = None
+                self.place = history.count()
+                self.line.set(self.before_search)
+                self.draw()
+                return true
+            },
+            case _ -> {
+                self.search = None
+                self.draw()
+                return false
+            }
+        }
+        self.search = wanted
+        if wanted.is_empty() { self.line.set(self.before_search) } else if let found = history.search(wanted, from) {
+            self.place = found
+            self.line.set(history.entry(found))
+            self.line.cursor = place_of(&wanted, &self.line.text) ?? 0
+        }
+        self.draw()
+        true
+    }
+
+    // MARK: Completion
+
+    // Answers whether there are several answers, which a second Tab shows.
+    func complete_word(&var self, names: &any Names, shows: Bool) -> Bool {
+        guard let completion = complete(&self.line.text.slice(0, self.line.cursor)!, &names) else { return false }
+        let cursor = self.line.cursor
+        let is_same = are_same(&completion.text, &self.line.text.slice(completion.from, cursor)!)
+        if not is_same {
+            self.line.replace(completion.from, cursor, completion.text)
+            self.line.cursor = completion.from + completion.text.len()
+        }
+        if completion.choices.is_empty() { return false }
+        if not is_same {
+            self.draw()
+            return true
+        }
+        if shows {
+            let at = self.line.cursor
+            self.line.cursor = self.line.text.len()
+            self.draw()
+            try! self.out.append(self.screen.finish())
+            try! self.out.append(in_columns(&completion.choices, self.columns))
+            self.line.cursor = at
+        }
+        true
+    }
+}
+
+func are_same(one: &Data, other: &Data) -> Bool {
+    if one.len() != other.len() { return false }
+    for i in 0..one.len() { if one[i] != other[i] { return false } }
+    true
+}
+
+// Names under each other in as many columns as there is room for.
+func in_columns(names: &Vector<SystemText>, columns: Int) -> Data {
+    var shown: Vector<String> = []
+    var widest = 0
+    for name in names.iter() {
+        let text = tame(name.shown())
+        widest = widest.max(width_in(text))
+        try! shown.push(text)
+    }
+    let count = (columns / (widest + 2)).max(1)
+    let rows = (shown.len() + count - 1) / count
+    var out = Data()
+    for row in 0..rows {
+        var at = row
+        while at < shown.len() {
+            for byte in shown[at].bytes() { try! out.push(byte as UInt8) }
+            if at + rows < shown.len() { for _ in width_in(shown[at])..widest + 2 { try! out.push(0x20) } }
+            at += rows
+        }
+        try! out.push(0x0D)
+        try! out.push(0x0A)
+    }
+    out
+}
+
+func width_in(text: String) -> Int {
+    let bytes = try! text.to_data()
+    var width = 0
+    var at = 0
+    while at < bytes.len() {
+        let (character, length) = decode(&bytes[..], at, bytes.len())
+        width += width_of(character).max(0)
+        at += length
+    }
+    width
+}

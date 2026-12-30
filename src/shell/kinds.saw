@@ -21,10 +21,16 @@ public func builtin(name: &SystemText) -> Builtin {
         case "readonly" -> Builtin.Special, case "return" -> Builtin.Special, case "set" -> Builtin.Special, case "shift" -> Builtin.Special,
         case "trap" -> Builtin.Special, case "unset" -> Builtin.Special,
         case "[" -> Builtin.Ordinary, case "alias" -> Builtin.Ordinary, case "cd" -> Builtin.Ordinary, case "command" -> Builtin.Ordinary,
-        case "echo" -> Builtin.Ordinary, case "false" -> Builtin.Ordinary, case "getopts" -> Builtin.Ordinary, case "hash" -> Builtin.Ordinary,
+        case "echo" -> Builtin.Ordinary, case "false" -> Builtin.Ordinary, case "getopts" -> Builtin.Ordinary, case "hash" -> Builtin.Ordinary, case "history" -> Builtin.Ordinary,
         case "kill" -> Builtin.Ordinary, case "local" -> Builtin.Ordinary, case "printf" -> Builtin.Ordinary, case "pwd" -> Builtin.Ordinary, case "read" -> Builtin.Ordinary,
         case "source" -> Builtin.Special, case "test" -> Builtin.Ordinary, case "true" -> Builtin.Ordinary, case "type" -> Builtin.Ordinary, case "umask" -> Builtin.Ordinary,
         case "unalias" -> Builtin.Ordinary, case "wait" -> Builtin.Ordinary,
         case _ -> Builtin.Other
     }
+}
+
+/// The names of all builtins.
+public func builtin_names() -> Vector<String> {
+    [".", ":", "[", "alias", "break", "cd", "command", "continue", "echo", "eval", "exec", "exit", "export", "false", "getopts", "hash", "history", "kill",
+     "local", "printf", "pwd", "read", "readonly", "return", "set", "shift", "source", "test", "trap", "true", "type", "umask", "unalias", "unset", "wait"]
 }

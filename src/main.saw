@@ -20,7 +20,7 @@ func main() -> Int {
     }
     if args.len() == 2 && let status = run_subshell(args[1]) { return status }
     let own_name = if args.is_empty() { "sawbox" } else { base_name(args[0], as_name("")).shown() }
-    if own_name == "sh" { return run_shell(args[0], &args[1..]) }
+    if own_name == "sh" || own_name == "-sh" { return run_shell(args[0], &args[1..]) }
     if is_command(own_name) {
         var streams = Streams.standard(own_name)
         return run_command(&args[1..], &var streams)

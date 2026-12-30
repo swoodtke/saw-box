@@ -1,0 +1,217 @@
+//! What Tab makes of the word before the cursor.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import names.{as_name, joined}
+
+/// What a word may be the beginning of.
+public enum Sort { case Command, case Variable, case File, case Directory }
+
+/// Something that a word may become.
+@synthesize
+public struct Candidate: Copy { name: SystemText, is_directory: Bool }
+
+/// Knows the names that there are.
+public trait Names {
+    /// Those that begin with `front`, which for a file may have directories in it. Then
+    /// each has them too.
+    func names(&self, sort: Sort, front: SystemText) -> Vector<Candidate>
+}
+
+// How the word is quoted where the cursor is.
+enum Quoting { case Nothing, case Single, case Double }
+
+// The word before the cursor.
+struct Found: NoCopy { from: Int, front: SystemText, quoting: Quoting, sort: Sort }
+
+/// What is to be done for a Tab.
+public struct Completion: NoCopy {
+    /// The part of the line, up to the cursor, that `text` takes the place of.
+    from: Int,
+    text: Data,
+    /// What there is to choose from, when that is more than one.
+    choices: Vector<SystemText>
+}
+
+/// Completes the last word of `line`, which ends where the cursor is. `None` when there is
+/// nothing that it could become.
+public func complete(line: &Data, names: &any Names) -> Completion? {
+    guard let found = find_word(&line) else { return None }
+    var candidates = names.names(found.sort, found.front)
+    if candidates.is_empty() { return None }
+    candidates.sort_by { a, b in a.name.compare(&b.name) }
+    var shared = candidates[0].name
+    for i in 1..candidates.len() { shared = common_front(shared, candidates[i].name) }
+    let is_only = candidates.len() == 1
+    var text = Data()
+    if found.sort == Sort.Variable { try! text.append(shared.bytes()) } else {
+        match found.quoting {
+            case Single -> { try! text.push(0x27) },
+            case Double -> { try! text.push(0x22) },
+            case Nothing -> {}
+        }
+        try! text.append(quoted_for(shared, found.quoting))
+    }
+    if is_only {
+        if candidates[0].is_directory { try! text.push(0x2F) } else {
+            match found.quoting {
+                case Single -> { try! text.push(0x27) },
+                case Double -> { if found.sort != Sort.Variable { try! text.push(0x22) } },
+                case Nothing -> {}
+            }
+            // One in quotes may go on after it.
+            if found.sort != Sort.Variable || found.quoting == Quoting.Nothing { try! text.push(0x20) }
+        }
+        return Completion(from: found.from, text: text, choices: [])
+    }
+    var choices: Vector<SystemText> = []
+    for candidate in candidates.iter() {
+        let name = after_slash(candidate.name)
+        try! choices.push(if candidate.is_directory { joined(name, as_name("/")) } else { name })
+    }
+    Completion(from: found.from, text: text, choices: move choices)
+}
+
+func common_front(one: SystemText, other: SystemText) -> SystemText {
+    var end = 0
+    while end < one.len() && end < other.len() && one.byte_at(end) == other.byte_at(end) { end += 1 }
+    // No character is cut in two.
+    while end > 0 && end < one.len() && one.byte_at(end) as UInt8 >= 0x80 && one.byte_at(end) as UInt8 < 0xC0 { end -= 1 }
+    one.substring(0, end)
+}
+
+func after_slash(name: SystemText) -> SystemText {
+    var at = name.len()
+    while at > 0 && name.byte_at(at - 1) != 0x2F { at -= 1 }
+    name.substring(at, name.len())
+}
+
+// A name as it has to stand in quotes of a kind, or without any.
+func quoted_for(name: SystemText, quoting: Quoting) -> Data {
+    var text = Data()
+    // A `~` was typed to mean the home, and stays.
+    for i in 0..name.len() {
+        let byte = name.byte_at(i) as UInt8
+        match quoting {
+            case Single -> {
+                if byte == 0x27 {
+                    let marks: Vector<UInt8> = [0x27, 0x5C, 0x27]
+                    for mark in marks.iter() { try! text.push(mark) }
+                }
+            },
+            case Double -> { if byte == 0x22 || byte == 0x24 || byte == 0x5C || byte == 0x60 { try! text.push(0x5C) } },
+            // A backslash before the end of a line would join it to the next one.
+            case Nothing -> { if byte == 0x0A { try! text.push(0x27) } else if is_special(byte) || (byte == 0x7E && i > 0) || (byte == 0x23 && i == 0) { try! text.push(0x5C) } }
+        }
+        try! text.push(byte)
+        if byte == 0x0A && quoting == Quoting.Nothing { try! text.push(0x27) }
+    }
+    text
+}
+
+func is_special(byte: UInt8) -> Bool {
+    match byte {
+        case 0x20 -> true, case 0x09 -> true, case 0x21 -> true, case 0x22 -> true, case 0x24 -> true, case 0x26 -> true, case 0x27 -> true,
+        case 0x28 -> true, case 0x29 -> true, case 0x2A -> true, case 0x3B -> true, case 0x3C -> true, case 0x3E -> true, case 0x3F -> true,
+        case 0x5B -> true, case 0x5C -> true, case 0x5D -> true, case 0x60 -> true, case 0x7B -> true, case 0x7C -> true, case 0x7D -> true,
+        case _ -> false
+    }
+}
+
+// Reads the line up to its end as the shell would, as far as words and quotes go.
+func find_word(line: &Data) -> Found? {
+    var from = 0
+    var front = Data()
+    var quoting = Quoting.Nothing
+    // Whether a command's name is next, and whether the words are for `cd`.
+    var is_command = true
+    var is_for_directories = false
+    var is_in_word = false
+    var has_quotes = false
+    var is_value = false
+    // Where the name of a variable begins, right after its `$`.
+    var variable = -1
+    var at = 0
+    while at < line.len() {
+        let byte = line[at]
+        if variable >= 0 && not is_name_byte(byte) { variable = -1 }
+        if quoting == Quoting.Nothing && (byte == 0x20 || byte == 0x09 || is_operator(byte)) {
+            if is_in_word {
+                let word = if has_quotes { "" } else { (try? front.to_string()) ?? "" }
+                if is_command && not is_value && not goes_on(word) {
+                    is_command = false
+                    is_for_directories = word == "cd" || word == "rmdir"
+                }
+            }
+            if is_operator(byte) {
+                // What a `<` or a `>` leads to is a file.
+                is_command = byte != 0x3C && byte != 0x3E
+                is_for_directories = false
+            }
+            at += 1
+            from = at
+            front = Data()
+            is_in_word = false
+            has_quotes = false
+            is_value = false
+            continue
+        }
+        is_in_word = true
+        if byte == 0x27 && quoting != Quoting.Double {
+            quoting = if quoting == Quoting.Single { Quoting.Nothing } else { Quoting.Single }
+            has_quotes = true
+        } else if byte == 0x22 && quoting != Quoting.Single {
+            quoting = if quoting == Quoting.Double { Quoting.Nothing } else { Quoting.Double }
+            has_quotes = true
+        } else if byte == 0x5C && quoting != Quoting.Single && at + 1 < line.len() {
+            at += 1
+            has_quotes = true
+            if line[at] != 0x0A { try! front.push(line[at]) }
+        } else if byte == 0x3D && is_command && not has_quotes && is_variable(&front) {
+            // The value of an assignment is a word of its own, and the command still comes.
+            is_value = true
+            from = at + 1
+            front = Data()
+        } else {
+            if byte == 0x24 && quoting != Quoting.Single {
+                variable = at + 1
+                if at + 1 < line.len() && line[at + 1] == 0x7B {
+                    try! front.push(byte)
+                    at += 1
+                    variable = at + 1
+                }
+            }
+            try! front.push(line[at])
+        }
+        at += 1
+    }
+    if variable >= 0 {
+        return Found(from: variable, front: try! SystemText(line.slice(variable, line.len())!), quoting: quoting, sort: Sort.Variable)
+    }
+    guard let name = try? SystemText(front) else { return None }
+    let has_slash = name.index_of("/").is_some()
+    let is_name = is_command && not is_value && not has_slash
+    if is_name && name.is_empty() { return None }
+    Found(from: from, front: name, quoting: quoting, sort: if is_name { Sort.Command } else if is_for_directories { Sort.Directory } else { Sort.File })
+}
+
+func is_name_byte(byte: UInt8) -> Bool {
+    let letter = byte | 0x20
+    (letter >= 0x61 && letter <= 0x7A) || (byte >= 0x30 && byte <= 0x39) || byte == 0x5F
+}
+
+func is_operator(byte: UInt8) -> Bool { byte == 0x3B || byte == 0x26 || byte == 0x7C || byte == 0x28 || byte == 0x29 || byte == 0x3C || byte == 0x3E || byte == 0x0A }
+
+// Whether a command's name still comes after `word`.
+func goes_on(word: String) -> Bool {
+    match word {
+        case "if" -> true, case "then" -> true, case "else" -> true, case "elif" -> true, case "while" -> true, case "until" -> true, case "do" -> true,
+        case "!" -> true, case "\{" -> true, case "command" -> true, case "exec" -> true, case "env" -> true, case "nohup" -> true, case "xargs" -> true,
+        case _ -> false
+    }
+}
+
+func is_variable(front: &Data) -> Bool {
+    for i in 0..front.len() { if not is_name_byte(front[i]) { return false } }
+    not front.is_empty()
+}

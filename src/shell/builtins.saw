@@ -93,6 +93,29 @@ extension Shell {
                 }
                 return Outcome.Done
             },
+            // `history [COUNT]`
+            case "history" -> {
+                state.status = 0
+                var count = Int.max
+                if args.len() > 1 {
+                    guard let given = digits(args[1]) else {
+                        self.mistake("history", "{args[1].shown()}: not a number", &var state)
+                        return Outcome.Done
+                    }
+                    count = given
+                }
+                var text = Data()
+                borrow let history = self.history.value().lock() {
+                    for i in (history.count() - count.min(history.count()))..history.count() {
+                        let number = "{history.number(i)}"
+                        add(&var text, "{try! " ".repeat((5 - number.len()).max(0))}{number}  ")
+                        try! text.append(history.entry(i))
+                        add(&var text, "\n")
+                    }
+                }
+                self.write("history", text, &var state)
+                return Outcome.Done
+            },
             case "wait" -> {
                 self.wait(&args, &var state)
                 return Outcome.Done

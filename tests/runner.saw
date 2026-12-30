@@ -312,6 +312,13 @@ func pipelines() {
     // Each part is a shell of its own, the last too.
     check("x=1; echo a | x=2; echo $x; \{ x=3; } | \{ x=4; }; echo $x", "1\n1\n")
     check("echo a | /bin/cat >f; /bin/cat f; echo b | /bin/cat <f", "a\na\n")
+    // What needs no other shell, among those that do.
+    check("echo a | echo b | /bin/cat; echo c | /bin/cat | echo d; printf '%s\\n' x | /usr/bin/tr x y; echo $(echo e | echo f)", "b\nd\ny\nf\n")
+    check("printf '%60000s' | /usr/bin/wc -c; printf '%60000s' | echo on; x=$(printf '%60000s.'); echo $\{#x}; printf '%60000s' | (exit 2); echo $?", "   60000\non\n60001\n2\n")
+    check("echo a >f | /bin/cat; /bin/cat f; echo b >&2 | /bin/cat; echo no <none | /bin/cat; echo $?", "a\n0\n", complaint: "b\nsh: line 1: none: No such file or directory\n")
+    check("false; true | echo $?; false; echo $? | /bin/cat; (exit 3); /usr/bin/true | (echo $?) | /bin/cat; echo a | false; echo $?; false | true; echo $?", "1\n1\n3\n1\n0\n")
+    check("echo() \{ printf 'mine\\n'; }; echo | /bin/cat; echo $(echo); [ a ] | /bin/cat; pwd | /usr/bin/wc -l", "mine\nmine\n       1\n")
+    check("set -x; echo a | /bin/cat; x=$(echo b)", "a\n", complaint: "+ /bin/cat\n+ echo a\n+ echo b\n+ x=b\n")
     check("echo a | exit 3; echo $?; exit 4 | true; echo on", "3\non\n")
     check("f() \{ echo $1; /bin/cat; }; echo in | f one | /bin/cat", "one\nin\n")
     check("/bin/cat <<A | /usr/bin/tr a b\naa\nA", "bb\n")
@@ -477,6 +484,7 @@ func traps() {
     check("trap 'echo hup' HUP; /bin/sh -c \"kill -HUP $$; sleep 0.05; echo child\"; echo after", "child\nhup\nafter\n")
     // But `wait` doesn't.
     check("trap 'echo woke' USR2; /bin/sleep 5 & p=$!; (/bin/sleep 0.05; kill -USR2 $$) & wait $p; [ $? -gt 128 ] && echo early; kill $p; wait $p; echo $?", "woke\nearly\n143\n")
+    check("trap '' USR2; /bin/sh -c '/bin/sleep 0.2; exit 3' & p=$!; (/bin/sleep 0.05; kill -USR2 $$) & wait $p; echo $?", "3\n")
     // One that is ignored is so for programs and subshells too.
     check("trap '' TERM; kill $$; echo on; /bin/sh -c 'kill $$; echo child'; (kill $(/bin/sh -c 'echo $PPID'); echo sub); trap - TERM; /bin/sh -c 'kill $$; echo no'; echo $?", "on\nchild\nsub\n143\n")
     // A subshell has no trap of its own yet, and still tells those of the shell.

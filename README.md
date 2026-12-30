@@ -77,6 +77,20 @@ A trap can be for `EXIT`, `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2` and `WINC
 here-document has to reach its last line, or it is an error. `exec` runs a program and
 ends with it, and does not take its place yet.
 
+At a prompt a line is edited with the arrow keys and the usual keys with Ctrl and
+Alt, Tab completes commands, files and variables, and a paste waits for Enter.
+History is in `~/.sh_history`, or where `HISTFILE` says, and only its owner may
+read it. Other shells may write that file too, and nothing makes it shorter. A
+line that begins with a blank is not kept. `HISTSIZE` says how many lines come
+back. `PS1` has its parameters expanded, and knows `\w`, `\W`, `\u`, `\h`, `\$`,
+`\n`, `\e`, `\a` and `\033`. Colours need nothing around them, and what else takes
+no place stands between `\[` and `\]`. No name and no value can bring anything but
+a colour. A login shell reads `/etc/profile` and `~/.profile`, and each at a
+prompt the file that `ENV` names.
+
+A program that ends with the terminal in raw mode leaves it so, until `stty sane`: a
+shell mends that, and `std` can't yet. Ctrl-Z stops the shell with the program.
+
 ## What it can't do yet
 
 Each of these waits for something in Saw's standard library:

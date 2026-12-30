@@ -61,6 +61,9 @@ In the repository's root: `blade build`, `blade run ARGS`, `blade test`,
   table from number to open file, and a command gets a copy with its redirections.
 - A subshell is sawbox started again, with a file that `handover.saw` writes and
   reads. What a shell knows and a subshell is to know goes into both ways there.
+- `src/prompt/` is the prompt without a terminal: keys, the line, what is drawn,
+  history and completion, each tested on memory. `src/shell/interactive.saw` joins it
+  to a terminal and to the shell.
 - Signals are noted by tasks (`signals.saw`), which run while the shell waits. It
   looks between two commands. So a builtin must not wait where no task can run: a
   file whose name a script gives is opened by `opening.saw`.

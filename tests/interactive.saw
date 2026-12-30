@@ -1,0 +1,133 @@
+//! What joins the prompt to the shell: the text of the prompt, and the names for Tab.
+
+import sawbox.names.{as_name}
+import sawbox.prompt.completion.{complete}
+import sawbox.shell.interactive.{ShellNames}
+import sawbox.shell.runner.{Runner}
+import sawbox.shell.state.{State}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.path.{Path}
+import std.process.{Command, Process}
+
+func bytes(text: String) -> Data { try! text.to_data() }
+
+func main() {
+    var command = Command(program: "/bin/sh")
+    try! command.args(["-c", "rm -rf .build/test-interactive && mkdir -p .build/test-interactive"])
+    assert((try! command.output()).success())
+    try! Directory.set_current(Path(".build/test-interactive"))
+    prompts()
+    files()
+    commands()
+}
+
+// MARK: The prompt
+
+// What `PS1` shows, with a mark for each byte that a terminal would obey.
+func shown(text: String) -> String {
+    var runner = Runner()
+    runner.shell.program = "{(try! Directory.current()).shown()}/../host/sawbox"
+    var state = State(as_name("sh"))
+    let given: Vector<(String, String)> = [
+        ("HOME", "/home/a"), ("PWD", "/home/a/src"), ("USER", "a"), ("x", "a b"), ("ask", "\u{1b}[6n"), ("red", "\u{1b}[31m"), ("marks", "\u{1}\u{1b}[5i\u{2}"), ("tricks", "\\[\\e[6n\\]\\w"),
+        ("lines", "1\n2"), ("eight", "\u{9b}6n")
+    ]
+    for (name, value) in given.iter() { try! state.set(as_name(name), as_name(value)) }
+    state.status = 4
+    // How a directory is called is anybody's choice.
+    if text.contains("BAD") { try! state.set(as_name("PWD"), as_name("/x\u{1b}[6n\u{1}$(echo no)\\e")) }
+    if text.contains("NEXT") { try! state.set(as_name("PWD"), as_name("/home/ab")) }
+    if text.contains("HOME") { try! state.set(as_name("PWD"), as_name("/home/a")) }
+    var made = Data()
+    for byte in runner.prompt(as_name(text), &var state).iter() { if byte < 0x20 && byte != 0x0A { try! made.append(bytes("^{byte as Int}")) } else { try! made.push(byte as UInt8) } }
+    try! made.to_string()
+}
+
+func prompts() {
+    let is_root = (try! Process.identity()).effective_user == 0
+    let mark = if is_root { "#" } else { "$" }
+    let wanted: Vector<(String, String)> = [
+        ("\\w \\$ ", "~/src {mark} "), ("\\W> ", "src> "), ("HOME \\w", "HOME ~"), ("NEXT \\w", "NEXT /home/ab"), ("a\\nb", "a\nb"), ("$x $? $\{x}", "a b 4 a b"), ("\\\\w \\q $", "\\w \\q $"),
+        ("$(echo \"a)\" '\\n')\\n", "a) \\n\n"), ("`echo in`\\e[1m", "in^27[1m"), ("$\{none:-\\w}", "\\w"), ("$(echo", "$(echo"), ("$(echo \\)\\\\w)", ")\\w"), ("$(echo '\\')\\w", "\\~/src"), ("$(echo ')')\\w", ")~/src"),
+        // Colours, and what stands between marks.
+        ("\\[\\e[1;31m\\]x\\[\\e[0m\\]", "^1^27[1;31m^2x^1^27[0m^2"), ("\\033[1m\\7", "^27[1m^7"), ("\\[\\e]0;$x\\a\\]>", "^1^27]0;a b^7^2>"), ("\\]\\[\\[a", "^1a"), ("$red>", "^27[31m>"),
+        // No value brings anything else along, or an escape of its own.
+        ("$ask>", "?[6n>"), ("$marks", "??[5i?"), ("$tricks", "\\[\\e[6n\\]\\w"), ("$eight", "?6n"), ("$lines", "1\n2"), ("\\[$lines$ask\\]", "^11?2?[6n^2"), ("BAD\\w", "BAD/x?[6n?$(echo no)\\e")
+    ]
+    for (text, want) in wanted.iter() {
+        let got = shown(text)
+        assert(got == want, "PS1=<{text}> shows <{got}>, not <{want}>")
+    }
+}
+
+// MARK: Names
+
+func known() -> ShellNames {
+    let here = (try! Directory.current()).shown()
+    ShellNames(commands: [as_name("echo"), as_name("run"), as_name("ru")], variables: [as_name("HOME"), as_name("HOW"), as_name("x")], path: as_name("{here}/on:{here}/two:none"), home: as_name("{here}/home"))
+}
+
+func make(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.args(["-c", line])
+    assert((try! command.output()).success(), line)
+}
+
+func after_tab(typed: String) -> String {
+    let line = bytes(typed)
+    guard let found = complete(&line, &known()) else { return "-" }
+    let front = try! (line.slice(0, found.from)!).to_string()
+    var got = "{front}{try! found.text.to_string()}"
+    for name in found.choices.iter() { got = "{got}|{name.shown()}" }
+    got
+}
+
+func check(typed: String, want: String) {
+    let got = after_tab(typed)
+    assert(got == want, "Tab after <{typed}>: <{got}>, not <{want}>")
+}
+
+func files() {
+    make("mkdir -p deep/er home/own .dir; touch data '#tag' .hidden .hide deep/file home/one ünder über 'a b' \"$(printf 'x\\npwned')\"; ln -s deep link")
+    check("cat d", "cat d|data|deep/")
+    check("cat da", "cat data ")
+    // Hidden ones have to be asked for.
+    check("cat ", "cat |#tag|a b|data|deep/|home/|link/|x\npwned|über|ünder")
+    check("cat .h", "cat .hid|.hidden|.hide")
+    check("cat .d", "cat .dir/")
+    // Only directories are for `cd`, and links to them.
+    check("cd d", "cd deep/")
+    check("cd li", "cd link/")
+    check("cd da", "-")
+    check("cat deep/", "cat deep/|er/|file")
+    // The `~` stays as it was typed.
+    check("cat ~/o", "cat ~/o|one|own/")
+    check("cat ~/on", "cat ~/one ")
+    check("cat \\#", "cat \\#tag ")
+    check("cat '#", "cat '#tag' ")
+    // Two bytes begin with the same one, and the character stays whole.
+    make("mkdir half; touch half/aé half/aè")
+    check("cat half/", "cat half/a|aè|aé")
+    // What is behind a new line in a name is no command.
+    check("cat x", "cat x'\n'pwned ")
+    check("cat x'\n'p", "cat x'\n'pwned ")
+    check("cat 'x", "cat 'x\npwned' ")
+    // A backslash there joins two lines.
+    check("cat da\\\nt", "cat data ")
+    check("y=da", "y=data ")
+    check("y=1 z=da", "y=1 z=data ")
+    check("y=deep/f", "y=deep/file ")
+    check("y=1 ec", "y=1 echo ")
+    check("export y=da", "-")
+}
+
+func commands() {
+    make("mkdir on two; for i in on/run on/ruler two/run two/rung on/sub; do : >$i; chmod +x $i; done; : >on/rubble; mkdir on/rule; chmod 755 on/rule")
+    // Each name once, and only what can be run.
+    check("ru", "ru|ru|ruler|run|rung")
+    check("rul", "ruler ")
+    check("su", "sub ")
+    check("rubb", "-")
+    check("echo $HO", "echo $HO|HOME|HOW")
+}

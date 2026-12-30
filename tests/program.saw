@@ -22,8 +22,9 @@ func shell(line: String) -> CommandOutput {
 
 func check(line: String, want: String, status: Int = 0) {
     let got = shell(line)
-    assert(got.stdout == want, "{line}: wrote <{got.stdout}>, not <{want}>")
-    assert(got.exit_code as Int == status, "{line}: status {got.exit_code}, not {status}")
+    // A long message is cut at its end.
+    assert(got.stdout == want, "wrote <{got.stdout}>, not <{want}>: {line}\nand complained <{got.stderr}>")
+    assert(got.exit_code as Int == status, "status {got.exit_code}, not {status}: {line}\nand complained <{got.stderr}>")
 }
 
 func main() {
@@ -53,6 +54,7 @@ func main() {
     odd_path()
     following()
     shells()
+    typing()
     let _ = shell("rm -r $b")
 }
 
@@ -500,21 +502,26 @@ func shells() {
     // A program that has a use for Ctrl-C keeps the script going, and one that ends by it
     // ends the script.
     check("exec 2>/dev/null; set -m; $b/sh -c 'sh -c \"trap got=1 INT; : >$0; while [ -z \\\"\\$got\\\" ]; do sleep 0.05; done; echo caught\"; echo on' $b/ready & {ready}", "caught\non\n")
+    // It is over with that, and not for the next program.
+    check("exec 2>/dev/null; set -m; $b/sh -c 'sh -c \"trap got=1 INT; : >$0; while [ -z \\\"\\$got\\\" ]; do sleep 0.05; done; echo caught\" && sh -c \"kill -INT \\$\\$\"; echo $?' $b/ready & {ready}", "caught\n130\n")
     check("exec 2>/dev/null; set -m; $b/sh -c 'sh -c \": >$0; sleep 9\"; echo no' $b/ready & {ready}", "", status: 130)
     check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; sh -c \": >$0; sleep 9\"; echo on' $b/ready & {ready}", "trap\non\n")
     check("exec 2>/dev/null; set -m; $b/sh -c '/usr/bin/true; : >$0; while :; do :; done' $b/ready & {ready}", "", status: 130)
     // Under a trap Ctrl-C still ends a subshell, and what waits for input or for the other
     // end of a pipe.
     check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; (sh -c \": >$0; sleep 9\"; echo no); echo $?' $b/ready & {ready}", "trap\n130\n")
-    check("exec 2>/dev/null; set -m; (sleep 9 | $b/sh -c 'trap \"echo trap; exit 5\" INT; : >$0; read x; echo no' $b/ready) & {ready}", "trap\n", status: 5)
-    check("exec 2>/dev/null; mkfifo $b/quiet; set -m; $b/sh -c 'trap : INT; : >$0; read x <>$1; echo $?' $b/ready $b/quiet & {ready}", "130\n")
-    check("rm $b/quiet", "")
-    check("exec 2>/dev/null; set -m; (sleep 9 | $b/sh -c '/usr/bin/true; : >$0; read x; echo no' $b/ready) & {ready}", "", status: 130)
-    check("exec 2>/dev/null; mkfifo $b/pipe; set -m; $b/sh -c '/usr/bin/true; : >$0; echo x >$1; echo no' $b/ready $b/pipe & {ready}", "", status: 130)
-    check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; : >$0; . ./$1; echo no' $b/ready $b/pipe & {ready}", "trap\n", status: 2)
-    check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; : >$0; read x <$1; echo $?' $b/ready $b/pipe & {ready}", "trap\n1\n")
+    // It may come before they wait. So their trap ends them, or it comes again until they end.
+    let again = "for i in $(seq 1000); do [ -e $b/ready ] && break; sleep 0.01; done; for i in $(seq 50); do kill -INT -$! || break; sleep 0.2; done; wait $!; s=$?; rm $b/ready; exit $s"
+    let alone = "exec 2>/dev/null; set -m; $b/sh -c"
+    check("mkfifo $b/quiet $b/pipe", "")
+    check("{alone} 'trap \"echo trap; exit 5\" INT; : >$0; read x <>$1; echo no' $b/ready $b/quiet & {ready}", "trap\n", status: 5)
+    check("{alone} 'trap : INT; : >$0; read x <>$1; echo $?' $b/ready $b/quiet & {again}", "130\n")
+    check("{alone} '/usr/bin/true; : >$0; read x <>$1; echo no' $b/ready $b/quiet & {ready}", "", status: 130)
+    check("{alone} '/usr/bin/true; : >$0; echo x >$1; echo no' $b/ready $b/pipe & {ready}", "", status: 130)
+    check("{alone} 'trap \"echo trap; exit 5\" INT; : >$0; . ./$1; echo no' $b/ready $b/pipe & {ready}", "trap\n", status: 5)
+    check("{alone} 'trap : INT; : >$0; read x <$1; echo $?' $b/ready $b/pipe & {again}", "1\n")
     // Both ends find each other as ever.
-    check("$b/sh -c 'trap : INT; (echo through >$0) & read x <$0; echo $x; wait' $b/pipe; rm $b/pipe", "through\n")
+    check("$b/sh -c 'trap : INT; (echo through >$0) & read x <$0; echo $x; wait' $b/pipe; rm $b/pipe $b/quiet", "through\n")
     // An endless line leaves Ctrl-C its turn.
     check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"exit 6\" INT; : >$0; read x </dev/zero; echo no' $b/ready & {ready}", "", status: 6)
     // What it was started with goes to its programs, a subshell's too, and `PPID` is set.
@@ -525,4 +532,63 @@ func shells() {
     check("mkdir $b/here; for i in here none; do TMPDIR=$b/$i $b/sh -c 'x=$(head -c 70000 /dev/zero | tr \"\\0\" a); (echo $\{#x})'; done; ls $b/here; rmdir $b/here", "70000\n70000\n")
     // One that was sent to the program alone is not for the script.
     check("$b/sh -c 'sh -c \"kill -INT \\$\\$\"; echo $?'", "130\n")
+}
+
+// Somebody at the prompt of `sh`. What is typed goes on when the file `out` has as many
+// lines as it should by then. The last step waits for the end as well: macOS's `script`
+// may pass on the end of its input before what came last.
+func typing() {
+    let start = "h=$(cd $b && pwd)/home; mkdir $h; cd $h; : >out; : >log; export HOME=$h; say() \{ printf \"$1\"; }; lines() \{ for i in $(seq 200); do [ $(wc -l <out) -ge $1 ] && return; sleep 0.05; done; }; shown() \{ for i in $(seq 200); do grep -qF \"$1\" log && return; sleep 0.05; done; }"
+    let ends = "if [ $(uname) = Linux ]; then script -qec '../sh; echo end $? >>out' /dev/null; else script -q /dev/null /bin/sh -c '../sh; echo end $? >>out'; fi >log 2>&1"
+    let steps: Vector<String> = [
+        "say 'echo one >>out\\r'; lines 1",
+        // The line before, and one that Tab completes.
+        "say '\\033[A\\r'; lines 2", "say 'echo tab >>ou\\t\\r'; lines 3",
+        "say 'if true\\r'; shown '> '; say 'then echo two >>out; fi\\r'; lines 4",
+        // Ctrl-C ends what is running, a loop as well, and drops what is typed.
+        "say 'echo go >>out; sleep 9\\r'; lines 5; sleep 0.2; say '\\003'; say 'echo $? >>out\\r'; lines 6",
+        "say 'echo go >>out; while :; do :; done\\r'; lines 7; say '\\003'; say 'echo $? >>out\\r'; lines 8",
+        "say 'echo no >>out\\003'; say ' echo hidden >>out\\r'; lines 9",
+        // A line without its end stays, and gets a mark.
+        "say 'printf partial\\r'; shown \"partial$(printf '\\033')[7m%\"",
+        // A mistake ends nothing.
+        "say 'echo )\\r'; shown 'syntax error: unexpected'; say 'export 1x; readonly r; r=1\\r'; say 'echo $? >>out\\r'; lines 10",
+        "say '\\022tab\\r'; lines 11", "say 'history | tail -n 1 >>out\\r'; lines 12", "say 'kill $$; exit 5\\r'; lines 13"
+    ]
+    check("(exec 2>/dev/null; {start}; (shown '~ $ '; {steps.join("; ")}) | {ends}; cat out; echo; cat .sh_history; ls -l .sh_history | cut -c 1-10; grep -c 'line 1' log; grep -c 'partial.*7m%' log); rm -r $b/home",
+          "one\none\ntab\ntwo\ngo\n130\ngo\n130\nhidden\n2\ntab\n   14  history | tail -n 1 >>out\nend 5\n\necho one >>out\necho one >>out\necho tab >>out \nif true\u{1}then echo two >>out; fi\necho go >>out; sleep 9\necho $? >>out\necho go >>out; while :; do :; done\necho $? >>out\nprintf partial\necho )\nexport 1x; readonly r; r=1\necho $? >>out\necho tab >>out \nhistory | tail -n 1 >>out\nkill $$; exit 5\n-rw-------\n0\n1\n")
+    // It also ends what waits for a line or for the other end of a pipe, and `set -n` takes
+    // nobody's shell away.
+    let waits: Vector<String> = [
+        "say 'set -n; echo go >>out; read x\\r'; lines 1; sleep 0.2; say '\\003'; asks 2; say 'echo $? >>out\\r'; lines 2",
+        "say 'mkfifo p; echo go >>out; echo x >p\\r'; lines 3; sleep 0.2; say '\\003'; asks 4; say 'echo $? >>out; exit 3\\r'; lines 4"
+    ]
+    // Each prompt has the terminal tell of a paste.
+    let asks = "asks() \{ for i in $(seq 200); do [ $(grep -c 2004h log) -ge $1 ] && return; sleep 0.05; done; }"
+    check("(exec 2>/dev/null; {start}; {asks}; (shown '~ $ '; {waits.join("; ")}) | {ends}; cat out); rm -r $b/home", "go\n130\ngo\n130\nend 3\n")
+    // What is typed ahead is for the program that is about to run.
+    let ahead: Vector<String> = [
+        "say 'echo go >>out; sleep 0.5\\n'; lines 1; say 'read a; read b; echo \"$a-$b\" >>out\\nhello\\necho no\\n'; lines 2; say 'exit\\n'; lines 3"
+    ]
+    check("(exec 2>/dev/null; {start}; (shown '~ $ '; {ahead.join("; ")}) | {ends}; cat out); rm -r $b/home", "go\nhello-echo no\nend 0\n")
+    let little: Vector<String> = [
+        "say 'echo $? >>out\\r'; lines 2",
+        // Ctrl-C on a line leaves its status, and drops the lines before it.
+        "say 'abc\\003'; asks 3; say 'echo $? >>out\\r'; lines 3",
+        "say 'if true\\r'; asks 5; say 'then\\003'; asks 6; say 'echo dropped >>out\\r'; lines 4",
+        "say 'kill -QUIT $$; echo quit >>out\\r'; lines 5",
+        // What a prompt runs is not what `$?` tells of.
+        "say 'PS1=\\047$(true)> \\047; false\\r'; asks 9; say 'echo $? >>out; exit\\r'; lines 7"
+    ]
+    let setting = "export h HISTFILE=$h/mine COLUMNS=9 ENV='$h/env'; echo 'echo env >>out; false' >env"
+    let looks = "tail -n 1 mine; ls .sh_history; grep -c 2004l log | grep -c '^[1-9]'; tr '\\r' '|' <log | grep -c 'm        |' | grep -c '^[1-9]'"
+    check("(exec 2>/dev/null; {start}; {asks}; {setting}; (shown '~ $ '; {little.join("; ")}) | {ends}; cat out; echo; {looks}); rm -r $b/home",
+          "env\n0\n130\ndropped\nquit\n1\nend 0\n\necho $? >>out; exit\n1\n1\n")
+    // The files that are read first may end the shell, or put a program in its place.
+    check("mkdir $b/home; echo 'exit 4' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo no'; echo $?; echo 'x=on; false' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo $x $?'; HOME=$b/home $b/sh -c 'echo $x'; rm -r $b/home", "4\non 0\n\n")
+    check("(exec 2>/dev/null; {start}; echo 'exec /bin/sh -c \"echo inner >>out; exit 7\"' >.profile; sleep 1 | {ends.replace("../sh;", "../sh -l;")}; cat out); rm -r $b/home", "inner\nend 7\n")
+    check("(exec 2>/dev/null; {start}; echo 'trap \"echo bye >>out\" EXIT; exit 5' >env; export ENV=$h/env; sleep 1 | {ends}; cat out); rm -r $b/home", "bye\nend 5\n")
+    // One that can draw nothing gets plain lines, and one without a terminal none.
+    check("(exec 2>/dev/null; {start}; echo \"PS1='\\[\\e[1m\\]plain> '\" >env; export TERM=dumb ENV=$h/env; (shown 'plain> '; say 'echo dumb >>out\\n'; lines 1; say 'exit 4\\n'; lines 2) | {ends}; cat out; grep -c '^plain> ' log; grep -c \"$(printf '\\033')\" log); rm -r $b/home", "dumb\nend 4\n2\n0\n", status: 0)
+    check("mkdir $b/home; echo 'echo in' | HOME=$b/home $b/sh; ls -A $b/home; rm -r $b/home", "in\n")
 }

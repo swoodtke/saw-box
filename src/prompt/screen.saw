@@ -1,0 +1,230 @@
+//! Draws a prompt and the line after it, over as many rows as they take.
+
+import std.data.{Data}
+import characters.{decode}
+import showing.{is_shown}
+import width.{width_of}
+
+/// What stands in a prompt before and after bytes that take no place.
+public static HIDES: UInt8 = 0x01
+public static SHOWS: UInt8 = 0x02
+
+// A row and a column, from 0.
+@synthesize
+struct Place: Copy { row: Int, column: Int }
+
+/// What stands on the terminal now.
+public struct Screen: NoCopy {
+    private columns: Int,
+    private prompt: Data,
+    private text: Data,
+    private cursor: Int
+}
+
+extension Screen {
+    /// Nothing drawn yet, on a terminal that is so wide.
+    public init(columns: Int) -> Screen { Screen(columns: columns.max(1), prompt: Data(), text: Data(), cursor: 0) }
+
+    /// Says how wide the terminal has become. What stood there is taken to have flowed into
+    /// rows of the new width, as terminals do.
+    public func resize(&var self, columns: Int) { self.columns = columns.max(1) }
+
+    /// The bytes that turn what stands there into `prompt` and `text`, with the cursor
+    /// before the byte `cursor` of the text.
+    public func draw(&var self, prompt: Data, text: Data, cursor: Int) -> Data {
+        var out = Data()
+        let is_added = self.cursor == self.text.len() && cursor == text.len() && begins_with(&text, &self.text) && are_same(&prompt, &self.prompt)
+        if is_added && not self.is_new() {
+            // Most keys add a character at the end, and need nothing but that.
+            let end = self.place_after(&text, text.len())
+            let start = self.place_after(&self.text, self.text.len())
+            if end.row == start.row && end.column < self.columns {
+                let from = self.text.len()
+                self.text = text
+                self.cursor = cursor
+                let _ = self.write(&text, from, start, false, &var out)
+                return out
+            }
+        }
+        self.go_to_top(&var out)
+        add(&var out, "\u{1b}[J")
+        self.prompt = prompt
+        self.text = text
+        self.cursor = cursor
+        var place = self.write(&prompt, 0, Place(row: 0, column: 0), true, &var out)
+        place = self.write(&text, 0, place, false, &var out)
+        // A terminal waits at the end of a full row, and goes on only with the next
+        // character.
+        if place.column == self.columns {
+            add(&var out, " \r")
+            place = Place(row: place.row + 1, column: 0)
+        }
+        self.travel(place, self.cursor_place(), &var out)
+        out
+    }
+
+    /// The bytes that leave the text as it is and go to the row below it.
+    public func finish(&var self) -> Data {
+        var out = Data()
+        self.travel(self.cursor_place(), self.end_place(), &var out)
+        add(&var out, "\r\n")
+        self.forget()
+        out
+    }
+
+    /// The bytes that take all of it away, for something else to stand there.
+    public func clear(&var self) -> Data {
+        var out = Data()
+        self.go_to_top(&var out)
+        add(&var out, "\u{1b}[J")
+        self.forget()
+        out
+    }
+
+    /// Takes the terminal to be empty where the cursor is, as after another program wrote.
+    public func forget(&var self) {
+        self.prompt = Data()
+        self.text = Data()
+        self.cursor = 0
+    }
+
+    func is_new(&self) -> Bool { self.prompt.is_empty() && self.text.is_empty() }
+
+    func go_to_top(&self, out: &var Data) {
+        let place = self.cursor_place()
+        add(&var out, "\r")
+        if place.row > 0 { add(&var out, "\u{1b}[{place.row}A") }
+    }
+
+    func travel(&self, from: Place, to: Place, out: &var Data) {
+        if from.row > to.row { add(&var out, "\u{1b}[{from.row - to.row}A") }
+        if from.row < to.row { add(&var out, "\u{1b}[{to.row - from.row}B") }
+        if from.column != to.column || from.row != to.row {
+            add(&var out, "\r")
+            if to.column > 0 { add(&var out, "\u{1b}[{to.column}C") }
+        }
+    }
+
+    func cursor_place(&self) -> Place { self.settled(self.place_after(&self.text, self.cursor), self.cursor) }
+
+    func end_place(&self) -> Place { self.settled(self.place_after(&self.text, self.text.len()), self.text.len()) }
+
+    // A place past the end of a row is the first one of the next row. The cursor also goes
+    // with a character that has no room before the end.
+    func settled(&self, place: Place, at: Int) -> Place {
+        if place.column >= self.columns { return Place(row: place.row + 1, column: 0) }
+        if at < self.text.len() && self.text[at] != 0x0A {
+            let (shown, _) = shown_at(&self.text, at)
+            if place.column > 0 && place.column + shown.1 > self.columns { return Place(row: place.row + 1, column: 0) }
+        }
+        place
+    }
+
+    // Where the cursor is after the prompt and `end` bytes of `text`.
+    func place_after(&self, text: &Data, end: Int) -> Place {
+        var nothing = Data()
+        let place = self.write(&self.prompt, 0, Place(row: 0, column: 0), true, &var nothing)
+        self.write(&text.slice(0, end)!, 0, place, false, &var nothing)
+    }
+
+    // Writes `text` from the byte `from` on, and answers where that ends. The column may be
+    // the one past the last. What a prompt may do to the terminal a text may not.
+    func write(&self, text: &Data, from: Int, start: Place, is_prompt: Bool, out: &var Data) -> Place {
+        var place = start
+        var at = from
+        while at < text.len() {
+            if text[at] == 0x0A {
+                add(&var out, "\r\n")
+                place = Place(row: place.row + 1, column: 0)
+                at += 1
+                continue
+            }
+            if is_prompt && let length = hidden_at(&text, at) {
+                try! out.append(inside_marks(text.slice(at, at + length)!))
+                at += length
+                continue
+            }
+            let (shown, length) = shown_at(&text, at)
+            if place.column + shown.1 > self.columns && place.column > 0 {
+                // Blanks fill the row, so that no terminal has a way of its own with it.
+                for _ in place.column..self.columns { try! out.push(0x20) }
+                place = Place(row: place.row + 1, column: 0)
+            }
+            try! out.append(shown.0)
+            place.column += shown.1
+            at += length
+        }
+        place
+    }
+}
+
+// What stands on the screen for the character at `at`, how wide that is, and how many bytes
+// it is of.
+func shown_at(text: &Data, at: Int) -> ((Data, Int), Int) {
+    let byte = text[at]
+    if byte < 0x20 || byte == 0x7F {
+        var mark = Data()
+        try! mark.push(0x5E)
+        try! mark.push(byte ^ 0x40)
+        return ((mark, 2), 1)
+    }
+    let (character, length) = decode(&text[..], at, text.len())
+    // A byte that is part of no character can't be shown as it is.
+    if byte >= 0x80 && length == 1 { return ((try! "\u{FFFD}".to_data(), 1), 1) }
+    // Nor is one shown that a terminal may obey.
+    if not is_shown(character) { return ((try! "\u{FFFD}".to_data(), 1), length) }
+    ((text.slice(at, at + length)!, width_of(character)), length)
+}
+
+// How many bytes begin at `at` that take no place in a prompt: a colour, as `ESC [ 1 m`, or
+// what stands between two marks. `None` where there is something to see.
+func hidden_at(text: &Data, at: Int) -> Int? {
+    if text[at] == HIDES {
+        var end = at + 1
+        while end < text.len() && text[end] != SHOWS { end += 1 }
+        return (end + 1).min(text.len()) - at
+    }
+    if text[at] == SHOWS { return 1 }
+    colour_at(&text, at)
+}
+
+/// How many bytes a colour has that begins at `at`, or `None` where none does.
+public func colour_at(text: &Data, at: Int) -> Int? {
+    if text[at] != 0x1B || at + 1 >= text.len() || text[at + 1] != 0x5B { return None }
+    var end = at + 2
+    while end < text.len() && text[end] >= 0x30 && text[end] <= 0x3B { end += 1 }
+    if end < text.len() && text[end] == 0x6D { end + 1 - at } else { None }
+}
+
+// The same bytes without the marks.
+func inside_marks(bytes: Data) -> Data {
+    var inside = Data()
+    for byte in bytes.iter() { if byte != HIDES && byte != SHOWS { try! inside.push(byte as UInt8) } }
+    inside
+}
+
+/// A prompt for a terminal that can do nothing but write: what takes no place is left out.
+public func plain(prompt: Data) -> Data {
+    var out = Data()
+    var at = 0
+    while at < prompt.len() {
+        if let length = hidden_at(&prompt, at) {
+            at += length
+            continue
+        }
+        let (shown, length) = if prompt[at] == 0x0A { ((prompt.slice(at, at + 1)!, 0), 1) } else { shown_at(&prompt, at) }
+        try! out.append(shown.0)
+        at += length
+    }
+    out
+}
+
+func begins_with(text: &Data, front: &Data) -> Bool {
+    if front.len() > text.len() { return false }
+    for i in 0..front.len() { if text[i] != front[i] { return false } }
+    true
+}
+
+func are_same(one: &Data, other: &Data) -> Bool { one.len() == other.len() && begins_with(&one, &other) }
+
+func add(out: &var Data, text: String) { for byte in text.bytes() { try! out.push(byte as UInt8) } }

@@ -39,6 +39,9 @@ public struct Output: NoCopy {
     // The first error in writing out what was gathered. Those bytes are gone, so
     // every later `flush` answers it, whoever ignored it before.
     private failure: OutputError?
+    /// Whether it is no mistake that nobody reads it any more, as in a pipeline of the
+    /// shell, where a program would end without a word.
+    may_break: Bool
 }
 
 extension Output {
@@ -48,16 +51,16 @@ extension Output {
 
     /// Output that is kept until it passes `room` bytes, and then fails.
     public static func limited(room: Int) -> Output {
-        Output(pending: Data(), file: None, room: room, failure: None)
+        Output(pending: Data(), file: None, room: room, failure: None, may_break: false)
     }
 
     /// Output to `file`. What is gathered at the end is written by `flush` alone.
     public static func to(file: File) -> Output {
-        Output(pending: Data(), file: move file, room: 0, failure: None)
+        Output(pending: Data(), file: move file, room: 0, failure: None, may_break: false)
     }
 
     /// Output that has nowhere to go: whatever is written fails.
-    public static func closed() -> Output { Output(pending: Data(), file: None, room: 0, failure: OutputError(reason: "Bad file descriptor")) }
+    public static func closed() -> Output { Output(pending: Data(), file: None, room: 0, failure: OutputError(reason: "Bad file descriptor"), may_break: false) }
 
     /// Output to the file at `path`, which is made, or emptied when it is there.
     public static func create(path: SystemText) -> Result<Output, SystemError> {
@@ -266,6 +269,12 @@ extension Streams {
         let _ = self.out.flush()
         let _ = self.err.write("{self.name}: {tame(problem)}\n")
         let _ = self.err.flush()
+    }
+
+    /// Complains that standard output can't be written, unless nobody is to hear of it.
+    public func complain_of_output(&var self, error: OutputError) {
+        if self.out.may_break && error.reason == "Broken pipe" { return }
+        self.complain("standard output: {error}")
     }
 
     /// Writes `usage: ` and `synopsis` to standard error.

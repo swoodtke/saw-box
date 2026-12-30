@@ -1,13 +1,15 @@
 //! What a shell is made of beside its `State`, and how it complains.
 
 import std.data.{Data}
+import std.mutex.{Mutex}
 import std.path.{SystemText}
 import std.process.{Child}
 import input.{reason}
 import streams.{Streams}
+import prompt.history.{History}
 import aliases.{Aliases}
 import files.{Files}
-import signals.{Board, CONDITIONS, condition_number, look_out}
+import signals.{Board, CONDITIONS, INTERRUPT, condition_number, look_out}
 import state.{ExpansionError, Kept, State}
 import tree.{Command}
 
@@ -64,6 +66,14 @@ public struct Shell: NoCopy {
     board: Board,
     watched: Int,
     lookouts: Vector<Lookout>,
+    /// Whether somebody sits at a prompt, and Ctrl-C has just taken them back to it.
+    is_interactive: Bool,
+    /// Whether what is run comes from there, and not from a file.
+    is_at_prompt: Bool,
+    is_interrupted: Bool,
+    history: Arc<Mutex<History>>,
+    /// Whether what a builtin writes goes to another command, which may have enough of it.
+    may_break: Bool,
     /// Whether an expansion has left the status of a command of its own.
     has_substituted: Bool
 }
@@ -72,7 +82,7 @@ extension Shell {
     /// A shell with the program's own streams and nothing defined.
     public init() -> Shell {
         Shell(functions: {:}, aliases: Aliases(), files: Files(), loops: 0, calls: 0, frames: [], depth: 0, program: "", keeps_line: false, conditions: 0, is_background: false, jobs: [], ended: [],
-              traps: [None, None, None, None, None, None, None, None], shows_old_traps: false, board: Board(), watched: 0, lookouts: [], has_substituted: false)
+              traps: [None, None, None, None, None, None, None, None], shows_old_traps: false, board: Board(), watched: 0, lookouts: [], is_interactive: false, is_at_prompt: false, is_interrupted: false, history: try! Arc(value: Mutex(value: History(most: 1))), may_break: false, has_substituted: false)
     }
 
     func deinit(&var self) {
@@ -92,6 +102,8 @@ extension Shell {
     public func trapped(&self) -> Int? {
         let arrived = self.board.arrived()
         if arrived == 0 { return None }
+        // At a prompt Ctrl-C needs none.
+        if self.is_interactive && (arrived & (1 << INTERRUPT)) != 0 && self.traps[INTERRUPT].is_none() { return 128 + condition_number(INTERRUPT) }
         for i in 1..CONDITIONS { if (arrived & (1 << i)) != 0 && self.action(i).is_some() { return 128 + condition_number(i) } }
         None
     }
@@ -100,11 +112,14 @@ extension Shell {
     public func streams(&var self, name: String) -> Result<Streams, ExpansionError> {
         let out = try self.files.output(1) catch { return ExpansionError(what: "standard output: {reason(error)}") }
         let err = try self.files.output(2) catch { return ExpansionError(what: "standard error: {reason(error)}") }
-        Streams(name: name, out: move out, err: move err, given: None)
+        var streams = Streams(name: name, out: move out, err: move err, given: None)
+        streams.out.may_break = self.may_break
+        move streams
     }
 
-    /// Writes what is wrong to standard error, with the line that is run.
-    public func complain(&var self, problem: String, state: &State) { self.complain_plainly("line {state.line}: {problem}", &state) }
+    /// Writes what is wrong to standard error, with the line that is run, unless somebody
+    /// has just typed it.
+    public func complain(&var self, problem: String, state: &State) { self.complain_plainly(if self.is_at_prompt { problem } else { "line {state.line}: {problem}" }, &state) }
 
     /// The same without the line, for an error that says it itself.
     public func complain_plainly(&var self, problem: String, state: &State) {
@@ -154,7 +169,7 @@ extension Shell {
         }
         try streams.out.write_bytes(text) catch {}
         try streams.out.finish() catch {
-            self.complain("{name}: standard output: {error}", &state)
+            if not self.may_break || error.reason != "Broken pipe" { self.complain("{name}: standard output: {error}", &state) }
             state.status = 1
         }
     }

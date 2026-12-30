@@ -62,11 +62,11 @@ public func is_command(name: String) -> Bool { command_names().contains(&name) }
 /// returns its exit status.
 public func run_command(args: &[SystemText], streams: &var Streams) -> Int {
     let status = try start(&args, &var streams) catch {
-        streams.complain("standard output: {error}")
+        streams.complain_of_output(error)
         return output_failed(streams.name)
     }
     try streams.out.finish() catch {
-        streams.complain("standard output: {error}")
+        streams.complain_of_output(error)
         return output_failed(streams.name)
     }
     status

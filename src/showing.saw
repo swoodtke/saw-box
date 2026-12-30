@@ -51,8 +51,8 @@ public func quoted(name: SystemText, quoting: Quoting) -> Data {
     text
 }
 
-// Whether a terminal shows a character, and doesn't do as it says.
-func is_shown(character: Int) -> Bool { character < STRAY && character >= 0x20 && not (character >= 0x7F && character < 0xA0) }
+/// Whether a terminal shows a character, and doesn't do as it says.
+public func is_shown(character: Int) -> Bool { character < STRAY && character >= 0x20 && not (character >= 0x7F && character < 0xA0) }
 
 func push_escape(text: &var Data, byte: UInt8) {
     try! text.push(0x5C)

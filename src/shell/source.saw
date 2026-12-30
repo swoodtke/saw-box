@@ -45,6 +45,17 @@ extension ReadError: Error {
     }
 }
 
+extension ReadError {
+    /// What is wrong, without the number of the line.
+    public func what(&self) -> String {
+        match self {
+            case Syntax(_, what) -> "syntax error: {what}",
+            case Unfinished(_, what) -> "syntax error: {what}",
+            case Source(error) -> "{error}"
+        }
+    }
+}
+
 /// What stands for a byte where there are no more.
 public static END: Int = -1
 

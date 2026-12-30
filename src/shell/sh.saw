@@ -4,12 +4,15 @@ import std.data.{Data}
 import std.directory.{Directory}
 import std.env.{Env}
 import std.file.{File}
+import std.mutex.{Mutex}
 import std.path.{Path, SystemText}
 import std.process.{Process}
 import std.systemerror.{SystemError}
 import input.{Input, reason}
-import names.{as_name}
+import names.{as_name, joined}
 import builtins.{is_option, leads_here, option_letter, script_path}
+import prompt.history.{History}
+import interactive.{Desk, Typist}
 import handover.{unpack}
 import runner.{Runner, subshell_argument}
 import source.{LineSource}
@@ -19,6 +22,8 @@ import tree.{is_name}
 // The status of a script that is not there, and of a mistake in the arguments.
 static NOT_THERE: Int = 127
 static BAD_USE: Int = 2
+// How many lines are kept to come back to, unless `HISTSIZE` says.
+static USUAL_HISTORY: Int = 1000
 
 // A script that comes from standard input, a byte at a time: what follows a command
 // may be for the command to read.
@@ -53,8 +58,7 @@ public func run_subshell(argument: SystemText) -> Int? {
     runner.shell.program = own_program()
     runner.shell.files.take_given()
     let _ = runner.run_text(script, state.line.max(1), &var state)
-    runner.run_exit_trap(&var state)
-    state.status
+    end(&var runner, &var state)
 }
 
 func read_all(file: &var File) -> Result<Data, SystemError> {
@@ -89,6 +93,8 @@ public func run_shell(name: SystemText, args: &[SystemText]) -> Int {
     state.process = Process.id()
     var takes_text = false
     var takes_input = false
+    var is_asked = false
+    var is_login = name.starts_with("-")
     var at = 0
     while at < args.len() {
         let word = args[at].shown()
@@ -105,7 +111,7 @@ public func run_shell(name: SystemText, args: &[SystemText]) -> Int {
         }
         for i in 1..word.len() {
             let letter = word.substring(i, i + 1)
-            if letter == "c" && is_on { takes_text = true } else if letter == "s" && is_on { takes_input = true } else if is_option(letter) { state.set_option(letter, is_on) } else {
+            if letter == "c" && is_on { takes_text = true } else if letter == "s" && is_on { takes_input = true } else if letter == "i" && is_on { is_asked = true } else if letter == "l" && is_on { is_login = true } else if is_option(letter) { state.set_option(letter, is_on) } else {
                 runner.shell.complain_plainly("{word.substring(0, 1)}{letter}: not supported", &state)
                 return BAD_USE
             }
@@ -113,6 +119,10 @@ public func run_shell(name: SystemText, args: &[SystemText]) -> Int {
         at += 1
     }
     take_environment(&var state)
+    if is_login {
+        if not run_startup(as_name("/etc/profile"), &var runner, &var state) { return end(&var runner, &var state) }
+        if let home = state.value(&as_name("HOME")) && not run_startup(joined(home, as_name("/.profile")), &var runner, &var state) { return end(&var runner, &var state) }
+    }
     if takes_text {
         if at == args.len() {
             runner.shell.complain_plainly("-c: no script", &state)
@@ -126,8 +136,7 @@ public func run_shell(name: SystemText, args: &[SystemText]) -> Int {
         }
         take_parameters(&args, at, &var state)
         let _ = runner.run_text(script, 1, &var state)
-        runner.run_exit_trap(&var state)
-        return state.status
+        return end(&var runner, &var state)
     }
     if not takes_input && at < args.len() {
         let file = args[at]
@@ -135,13 +144,58 @@ public func run_shell(name: SystemText, args: &[SystemText]) -> Int {
         guard let script = script_of(file, &var runner, &state) else { return NOT_THERE }
         state.name = file
         let _ = runner.run_text(script, 1, &var state)
-        runner.run_exit_trap(&var state)
-        return state.status
+        return end(&var runner, &var state)
     }
     take_parameters(&args, at, &var state)
+    if is_asked || (File.stdin().is_terminal() && File.stderr().is_terminal()) {
+        if let status = sit_down(&var runner, &var state) { return status }
+    }
     let _ = runner.run_source(Box<any LineSource>.make(Typed(file: File.stdin())), 1, &var state)
+    end(&var runner, &var state)
+}
+
+// Runs a file that sets things up, if it is there. Answers whether the shell goes on.
+func run_startup(path: SystemText, runner: &var Runner, state: &var State) -> Bool {
+    guard let text = read_file(path) else { return true }
+    match runner.run_text(text, 1, &var state) { case Err(stop) -> { match stop { case Exit -> { return false }, case _ -> {} } }, case Ok(_) -> {} }
+    state.status = 0
+    true
+}
+
+func end(runner: &var Runner, state: &var State) -> Int {
     runner.run_exit_trap(&var state)
     state.status
+}
+
+func read_file(path: SystemText) -> Data? {
+    let opened = try? File.open(Path(path))
+    guard var file = move opened else { return None }
+    try? read_all(&var file)
+}
+
+// Runs what is typed at the terminal, and returns the status of the shell. `None` when there
+// is no terminal.
+func sit_down(runner: &var Runner, state: &var State) -> Int? {
+    let desk = Desk()
+    let most = if let given = state.value(&as_name("HISTSIZE")) { given.shown().to_int() ?? USUAL_HISTORY } else { USUAL_HISTORY }
+    var path = state.value(&as_name("HISTFILE"))
+    if path.is_none() && let home = state.value(&as_name("HOME")) { path = joined(home, as_name("/.sh_history")) }
+    if let file = path { runner.shell.history = try! Arc(value: Mutex(value: History.load(file, most))) } else { runner.shell.history = try! Arc(value: Mutex(value: History(most: most))) }
+    let is_plain = if let kind = state.value(&as_name("TERM")) { kind.is("dumb") } else { false }
+    guard let typist = Typist.sit_down(desk, runner.shell.history, is_plain) else { return None }
+    state.set_option("n", false)
+    state.set_option("i", true)
+    runner.shell.is_interactive = true
+    // These would end a shell that somebody is sitting at.
+    for condition in 2..5 { let _ = runner.shell.look_out(condition, false) }
+    if state.value(&as_name("PS1")).is_none() { let _ = state.set(as_name("PS1"), as_name("\\w \\$ ")) }
+    if state.value(&as_name("PS2")).is_none() { let _ = state.set(as_name("PS2"), as_name("> ")) }
+    if let file = state.value(&as_name("ENV")) {
+        let name = try! SystemText(runner.expanded(file, &var state))
+        if not run_startup(name, &var runner, &var state) { return end(&var runner, &var state) }
+    }
+    runner.run_prompt(desk, Box<any LineSource>.make(move typist), &var state)
+    end(&var runner, &var state)
 }
 
 func take_parameters(args: &[SystemText], from: Int, state: &var State) { for i in from..args.len() { try! state.parameters.push(args[i]) } }
