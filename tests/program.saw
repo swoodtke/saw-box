@@ -592,11 +592,13 @@ func typing() {
         "say 'PS1=\\047$(true)> \\047; false\\r'; asks 9; say 'echo $? >>out; exit\\r'; lines 7"
     ]
     let setting = "export h HISTFILE=$h/mine COLUMNS=9 ENV='$h/env'; echo 'echo env >>out; false' >env"
-    let looks = "tail -n 1 mine; ls .sh_history; grep -c 2004l log | grep -c '^[1-9]'; tr '\\r' '|' <log | grep -c 'm        |' | grep -c '^[1-9]'"
+    let looks = "tail -n 1 mine; ls .sh_history; grep -c 2004h log | grep -c '^[1-9]'; grep -c 2004l log | grep -c '^[1-9]'; tr '\\r' '|' <log | grep -c 'm        |' | grep -c '^[1-9]'"
     check("(exec 2>/dev/null; {start}; {asks}; {setting}; (shown '~ $ '; {little.join("; ")}) | {ends}; cat out; echo; {looks}); rm -r $b/home",
-          "env\n0\n130\ndropped\nquit\n1\nend 0\n\necho $? >>out; exit\n1\n1\n")
+          "env\n0\n130\ndropped\nquit\n1\nend 0\n\necho $? >>out; exit\n1\n1\n1\n")
     // The files that are read first may end the shell, or put a program in its place.
     check("mkdir $b/home; echo 'exit 4' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo no'; echo $?; echo 'x=on; false' >$b/home/.profile; HOME=$b/home $b/sh -l -c 'echo $x $?'; HOME=$b/home $b/sh -c 'echo $x'; rm -r $b/home", "4\non 0\n\n")
+    // A name that begins with `-` is how `login` asks for them.
+    check("mkdir $b/home; ln $b/sh $b/home/-sh; echo x=on >$b/home/.profile; (export HOME=$b/home PATH=$b/home:$PATH; -sh -c 'echo $x'); rm -r $b/home", "on\n")
     check("(exec 2>/dev/null; {start}; echo 'exec /bin/sh -c \"echo inner >>out; exit 7\"' >.profile; sleep 1 | {ends.replace("../sh;", "../sh -l;")}; cat out); rm -r $b/home", "inner\nend 7\n")
     check("(exec 2>/dev/null; {start}; echo 'trap \"echo bye >>out\" EXIT; exit 5' >env; export ENV=$h/env; sleep 1 | {ends}; cat out); rm -r $b/home", "bye\nend 5\n")
     // One that can draw nothing gets plain lines, and one without a terminal none.

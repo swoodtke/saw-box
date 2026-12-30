@@ -761,6 +761,19 @@ extension Reader {
     }
 }
 
+/// How many bytes the expansion has that `text` begins with, a `$` or a backquote first, or
+/// `None` when it has no end or a mistake in it. It is read as a here-document has it.
+public func expansion_length(text: Data) -> Int? {
+    var reader = Reader(text: text)
+    let first = reader.bytes.peek_raw()
+    if first == END { return None }
+    reader.bytes.keep()
+    var word = Growing()
+    let read = if first == 0x60 { reader.read_backquotes(&var word, is_quoted: true, can_escape_quote: false) } else { reader.read_dollar(&var word, is_quoted: true) }
+    try read catch { return None }
+    reader.bytes.kept().len()
+}
+
 // The byte that the escape at `at` stands for, and where the next one is, or `None`
 // for a backslash that is just one.
 func escaped(text: &Data, at: Int) -> (Int, Int)? {

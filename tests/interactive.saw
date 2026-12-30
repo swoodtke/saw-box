@@ -50,6 +50,8 @@ func prompts() {
     let wanted: Vector<(String, String)> = [
         ("\\w \\$ ", "~/src {mark} "), ("\\W> ", "src> "), ("HOME \\w", "HOME ~"), ("NEXT \\w", "NEXT /home/ab"), ("a\\nb", "a\nb"), ("$x $? $\{x}", "a b 4 a b"), ("\\\\w \\q $", "\\w \\q $"),
         ("$(echo \"a)\" '\\n')\\n", "a) \\n\n"), ("`echo in`\\e[1m", "in^27[1m"), ("$\{none:-\\w}", "\\w"), ("$(echo", "$(echo"), ("$(echo \\)\\\\w)", ")\\w"), ("$(echo '\\')\\w", "\\~/src"), ("$(echo ')')\\w", ")~/src"),
+        // The shell's reader says where an expansion ends.
+        ("$(case $x in a) echo no;; *) echo \\w;; esac)\\W", "wsrc"), ("`case x in x) echo \")\";; esac`\\W", ")src"), ("$(echo a # )\n)\\W", "asrc"), ("$((1 + (2)))\\W", "3src"), ("`echo '\\w'`\\W", "\\wsrc"), ("$(echo \\w", "$(echo \\w"),
         // Colours, and what stands between marks.
         ("\\[\\e[1;31m\\]x\\[\\e[0m\\]", "^1^27[1;31m^2x^1^27[0m^2"), ("\\033[1m\\7", "^27[1m^7"), ("\\[\\e]0;$x\\a\\]>", "^1^27]0;a b^7^2>"), ("\\]\\[\\[a", "^1a"), ("$red>", "^27[31m>"),
         // No value brings anything else along, or an escape of its own.

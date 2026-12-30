@@ -20,6 +20,7 @@ import prompt.editor.{Editor}
 import prompt.history.{History}
 import prompt.keys.{Keys}
 import prompt.screen.{colour_at, plain}
+import reader.{expansion_length}
 import source.{LineSource}
 import state.{State}
 
@@ -340,36 +341,11 @@ public func parts_of(text: Data, state: &State) -> Vector<PromptPart> {
 }
 
 // Where an expansion ends that begins at `at` with `$(`, `${` or a backquote, or `None` where
-// none does. One without an end goes to the end of the text.
+// none does. One that can't be read goes to the end of the text.
 func end_of_expansion(text: &Data, at: Int) -> Int? {
-    var open: UInt8 = 0
-    var close: UInt8 = 0x60
-    var next = at + 1
-    if text[at] == 0x24 && next < text.len() && (text[next] == 0x28 || text[next] == 0x7B) {
-        open = text[next]
-        close = if open == 0x28 { 0x29 } else { 0x7D }
-        next += 1
-    } else if text[at] != 0x60 { return None }
-    var depth = 1
-    // The quote that is open, if one is.
-    var quote: UInt8 = 0
-    while next < text.len() {
-        let byte = text[next]
-        next += 1
-        if byte == 0x5C && quote != 0x27 {
-            next += 1
-        } else if quote != 0 {
-            if byte == quote { quote = 0 }
-        } else if byte == 0x27 || byte == 0x22 {
-            quote = byte
-        } else if byte == close {
-            depth -= 1
-            if depth == 0 { return next }
-        } else if byte == open {
-            depth += 1
-        }
-    }
-    text.len()
+    let next = if at + 1 < text.len() { text[at + 1] } else { 0 }
+    if text[at] != 0x60 && not (text[at] == 0x24 && (next == 0x28 || next == 0x7B)) { return None }
+    if let length = expansion_length(text.slice(at, text.len())!) { at + length } else { text.len() }
 }
 
 /// What came of an expansion, as a prompt may show it: colours and new lines stay, and all
