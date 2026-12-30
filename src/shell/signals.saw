@@ -1,0 +1,115 @@
+//! What a shell does about signals.
+//!
+//! Each signal that it looks out for has a task, which notes on a board that it came.
+//! The tasks run whenever the shell waits for something, and it looks at the board
+//! between two commands.
+
+import std.mutex.{Mutex}
+import std.signal.{Signal, SignalWatch, SystemSignal}
+
+/// How many conditions a trap can be for: the end of the shell, and seven signals.
+public static CONDITIONS: Int = 8
+/// The place of the end among them, and that of Ctrl-C.
+public static AT_EXIT: Int = 0
+public static INTERRUPT: Int = 2
+
+struct Notes: NoCopy {
+    // A bit for each condition whose signal came and has not been seen to.
+    arrived: Int,
+    // One for each signal that ends the shell, as it would without a task.
+    ends: Int,
+    // Whether a program is running that Ctrl-C is for first.
+    is_program_running: Bool
+}
+
+/// What has come. A copy is the same board.
+@synthesize
+public struct Board: Copy { private notes: Arc<Mutex<Notes>> }
+
+/// The name of a condition, as `trap` writes it.
+public func condition_name(condition: Int) -> String {
+    match condition {
+        case 0 -> "EXIT", case 1 -> "HUP", case 2 -> "INT", case 3 -> "QUIT", case 4 -> "TERM", case 5 -> "USR1", case 6 -> "USR2",
+        case _ -> "WINCH"
+    }
+}
+
+/// The signal of a condition, or `None` for the end.
+public func condition_signal(condition: Int) -> Signal? {
+    match condition {
+        case 0 -> None, case 1 -> Signal.Hangup, case 2 -> Signal.Interrupt, case 3 -> Signal.Quit, case 4 -> Signal.Terminate,
+        case 5 -> Signal.User1, case 6 -> Signal.User2, case _ -> Signal.WindowChanged
+    }
+}
+
+/// The number that this system has for the signal of a condition.
+public func condition_number(condition: Int) -> Int { if let which = SystemSignal.named(condition_name(condition)) { which.number() } else { 0 } }
+
+extension Board {
+    /// An empty one.
+    public init() -> Board { Board(notes: try! Arc(value: Mutex(value: Notes(arrived: 0, ends: 0, is_program_running: false)))) }
+
+    /// Begins to watch the signal of a condition, for `look_out`. One that `ends` the shell
+    /// does so as soon as it comes, unless a program is running. `None` when the system
+    /// can't.
+    public func watch(&self, condition: Int, ends: Bool) -> SignalWatch? {
+        guard let which = condition_signal(condition) else { return None }
+        let _ = self.take(condition)
+        self.set_ends(condition, ends)
+        var tries = 0
+        while {
+            let begun = SignalWatch.watch(which)
+            match move begun {
+                case Ok(watch) -> { return move watch },
+                // One that was given up may still have to end.
+                case Err(_) -> {
+                    if tries == 100 { return None }
+                    tries += 1
+                    sleep(Duration.ms(1))
+                }
+            }
+        }
+    }
+
+    // Notes that a signal came. Answers whether it ends the shell instead.
+    func note(&self, bit: Int) -> Bool {
+        borrow var notes = self.notes.value().lock() {
+            if (notes.ends & bit) != 0 && not notes.is_program_running { return true }
+            notes.arrived = notes.arrived | bit
+        }
+        false
+    }
+
+    /// Says whether a signal that is watched ends the shell.
+    public func set_ends(&self, condition: Int, ends: Bool) {
+        let bit = 1 << condition
+        borrow var notes = self.notes.value().lock() { notes.ends = if ends { notes.ends | bit } else { notes.ends & (Int.max ^ bit) } }
+    }
+
+    /// The conditions whose signals came, a bit for each.
+    public func arrived(&self) -> Int { borrow let notes = self.notes.value().lock() { notes.arrived } }
+
+    /// Takes a condition's note away, and says whether there was one.
+    public func take(&self, condition: Int) -> Bool {
+        let bit = 1 << condition
+        borrow var notes = self.notes.value().lock() {
+            let was_there = (notes.arrived & bit) != 0
+            notes.arrived = notes.arrived & (Int.max ^ bit)
+            was_there
+        }
+    }
+
+    /// Says that a program begins or ends that the shell waits for.
+    public func set_running(&self, is_running: Bool) { borrow var notes = self.notes.value().lock() { notes.is_program_running = is_running } }
+}
+
+/// The task that notes what a watch tells of, until it is cancelled.
+public func look_out(watch: SignalWatch, board: Board, condition: Int) {
+    while not cancelled() {
+        try watch.next() catch { return }
+        if board.note(1 << condition) { break }
+    }
+    // Without the watch the signal does what it does to any program.
+    let _ = move watch
+    if not cancelled() && let which = condition_signal(condition) { let _ = which.send_to_self() }
+}

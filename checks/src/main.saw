@@ -54,6 +54,14 @@ func cases() -> Vector<Case> {
         Case("kill -l 9 TERM", "", "KILL\n15\n", 0),
         Case("uname -x", "", "", 1),
         Case("tty", "", "not a tty\n", 1),
+        // A tab is no blank here, but one to the shell.
+        Case("sh -c echo\tin;exit\t3", "", "in\n", 3),
+        Case("sh -c x=$(echo\ta;echo\tb);echo\t\"$x\"|cat;f()\{\t(return\t4);};f", "", "a\nb\n", 4),
+        Case("sh -c cat\t<<<text;i=0;while\t[\t$i\t-lt\t3\t];do\ti=$((i+1));echo\t$i;done|tail\t-n\t1", "", "text\n3\n", 0),
+        Case("sh -c trap\t'echo\tbye'\tEXIT;false\t&\twait\t$!;echo\t$?;exec\t3>/tmp/sh;echo\tx\t>&3;cat\t</tmp/sh;rm\t/tmp/sh", "", "1\nx\nbye\n", 0),
+        Case("sh", "read\tx\nline\necho\t$x", "line\n", 0),
+        // More than a pipe takes, so it goes by a file whose name is gone.
+        Case("sh", "x=0123456789abcdef\nfor\ti\tin\t1\t2\t3\t4\t5\t6\t7\t8\t9;\tdo\tx=$x$x;\tdone\n(echo\t$\{#x})\nwc\t-c\t<<A\n$x\nA", "8192\n8193\n", 0),
         Case("sed -n -e s/p/P/gp -e $= W", "", "Pear\naPPle\naPPle\n4\n", 0),
         Case("md5sum", "abc", "900150983cd24fb0d6963f7d28e17f72  -\n", 0),
         Case("sha1sum", "abc", "a9993e364706816aba3e25717850c26c9cd0d89d  -\n", 0),

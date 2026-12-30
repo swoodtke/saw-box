@@ -1,0 +1,59 @@
+//! What a shell hands to a subshell.
+
+import sawbox.names.{as_name}
+import sawbox.shell.handover.{packed, unpack}
+import sawbox.shell.printer.{printed}
+import sawbox.shell.runner.{Runner}
+import sawbox.shell.shell.{Shell}
+import sawbox.shell.state.{State}
+import std.data.{Data}
+import std.path.{SystemText}
+
+func bytes(text: String) -> Data { try! text.to_data() }
+
+func same(one: Data, other: Data) -> Bool {
+    if one.len() != other.len() { return false }
+    for i in 0..one.len() { if one[i] != other[i] { return false } }
+    true
+}
+
+func main() {
+    var runner = Runner()
+    var state = State(as_name("a script"))
+    state.process = 77
+    // It need not be text, and may hold a newline.
+    var raw = Data()
+    try! raw.push(0xFF)
+    try! raw.push(0x0A)
+    let odd = try! SystemText(raw)
+    state.parameters = [as_name("a b"), as_name(""), odd]
+    let script = "x='it''s = 1' y=; readonly r=5 q; export e=6 y z; set -Cf; unset IFS; f() \{ echo \"$1\" | cat <<A; }\n$x\nA\ng() ( : ) >o; f=1; false"
+    let _ = runner.run_text(bytes(script), 1, &var state)
+    runner.shell.aliases.set(as_name("ll"), bytes("ls -l=1"))
+    state.background = 99
+    state.line = 12
+    let text = packed(&runner.shell, &state, bytes("echo the rest\n"))
+    var shell = Shell()
+    var other = State(as_name("sh"))
+    let rest = unpack(text, &var shell, &var other)!
+    assert(same(rest, bytes("echo the rest\n")), "the script")
+    // The other way again, it is the same to the byte.
+    assert(same(packed(&shell, &other, rest), text), "all there is")
+    assert(other.name == as_name("a script") && other.status == 1 && other.process == 77 && other.background == 99 && other.line == 12)
+    assert(other.parameters.len() == 3 && other.parameters[0] == as_name("a b") && other.parameters[1].is_empty() && other.parameters[2] == odd)
+    assert(other.has_option("C") && other.has_option("f") && not other.has_option("e"))
+    assert(other.value(&as_name("x"))! == as_name("its = 1") && other.value(&as_name("y"))!.is_empty() && other.value(&as_name("IFS")).is_none())
+    let fixed = other.variable(&as_name("q"))!
+    assert(fixed.is_fixed && not fixed.is_exported && fixed.value.is_none())
+    let given = other.variable(&as_name("e"))!
+    assert(given.is_exported && not given.is_fixed && given.value! == as_name("6"))
+    assert(shell.functions.len() == 2 && same(printed(&shell.functions.get(as_name("f"))!.value()), printed(&runner.shell.functions.get(as_name("f"))!.value())))
+    assert(same(shell.aliases.value(&as_name("ll"))!, bytes("ls -l=1")))
+    // Nothing else is taken for one.
+    let others: Vector<String> = ["", "x", "sawbox subshell", "sawbox subshel\0xecho", "sawbox subshell\0n1\0", "sawbox subshell\0?1\0xecho"]
+    for wrong in others.iter() {
+        var into = Shell()
+        var there = State(as_name("sh"))
+        assert(unpack(bytes(wrong), &var into, &var there).is_none(), "<{wrong}>")
+    }
+}

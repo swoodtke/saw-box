@@ -1,0 +1,110 @@
+//! Opening files, and making some without a name, for a shell that has signals to see to.
+
+import std.channel.{Channel}
+import std.data.{Data}
+import std.env.{Env}
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
+import std.process.{Process}
+import std.systemerror.{SystemError, SystemErrorKind}
+import names.{as_name}
+
+// As much as every pipe takes before anybody reads it.
+static SURE_ROOM: Int = 4096
+// The longest that a signal waits to be seen to, in thousandths of a second.
+static LONGEST_NAP: UInt64 = 20
+// How many names are tried for a file that is to have none.
+static MOST_TRIES: Int = 1000
+
+/// What a file is opened for.
+@synthesize
+public enum Opening: Copy {
+    case Reading,
+    /// It is made if it is not there, and emptied if it is.
+    case Writing,
+    /// The same without the emptying, and what is written goes to the end.
+    case Appending,
+    /// It is made if it is not there.
+    case Both
+}
+
+/// How a wait goes on after a while: longer each time, so that what is over soon is seen
+/// soon.
+public func longer(nap: UInt64) -> UInt64 { (nap * 2).min(LONGEST_NAP) }
+
+/// Opens a file. One that has to wait for its other end, as a pipe with a name does, waits
+/// where signals can come, and is given up when `is_stopped` says so: that is `None`.
+public func open_file(path: SystemText, opening: Opening, is_stopped: () -> Bool) -> Result<File?, SystemError> {
+    let is_pipe = if let known = try? File.metadata(Path(path), follow_links: true) { known.kind == FileKind.Pipe } else { false }
+    if not is_pipe {
+        let file = try open_at_once(path, opening)
+        return Optional<File>.Some(move file)
+    }
+    let answers = try! Channel<Result<File, SystemError>>()
+    var opener = try! Thread.spawn { [path, opening, answers] in let _ = answers.send(open_at_once(path, opening)) }
+    var nap: UInt64 = 1
+    while {
+        let answer = answers.try_receive()
+        if let opened = try? move answer {
+            opener.join()
+            let file = try move opened
+            return Optional<File>.Some(move file)
+        }
+        if is_stopped() {
+            // Both ends at once wait for nobody, and let the other one go.
+            let _both = try? File.open_update(Path(path))
+            opener.join()
+            return None
+        }
+        sleep(Duration.ms(nap))
+        nap = longer(nap)
+    }
+}
+
+func open_at_once(path: SystemText, opening: Opening) -> Result<File, SystemError> {
+    match opening {
+        case Reading -> File.open(Path(path)),
+        case Writing -> File.create(Path(path)),
+        case Appending -> File.open_append(Path(path)),
+        case Both -> File.open_update(Path(path))
+    }
+}
+
+/// A file to read `bytes` from. All of them are there at once, whoever ends first.
+public func document(bytes: Data) -> Result<File, SystemError> {
+    if bytes.len() <= SURE_ROOM {
+        let (reader, writer) = try File.pipe()
+        let _ = try writer.write(bytes)
+        return move reader
+    }
+    let (reader, writer) = try nameless()
+    let _ = try writer.write(bytes)
+    move reader
+}
+
+// A new file, open to be read and to be written, whose name is gone already.
+func nameless() -> Result<(File, File), SystemError> {
+    if let place = try? Env.get("TMPDIR") && not place.is_empty() && let files = try? nameless_in(place) { return move files }
+    nameless_in("/tmp")
+}
+
+func nameless_in(place: String) -> Result<(File, File), SystemError> {
+    var tries = 0
+    while {
+        let path = Path(as_name("{place}/sawbox-{Process.id()}-{tries}"))
+        let made = File.create_new(path, mode: 0o600)
+        match move made {
+            case Ok(writer) -> {
+                let opened = File.open(path)
+                let removed = File.remove(path)
+                let reader = try move opened
+                try removed
+                return (move reader, move writer)
+            },
+            case Err(error) -> {
+                tries += 1
+                if error.kind() != SystemErrorKind.AlreadyExists || tries == MOST_TRIES { return error }
+            }
+        }
+    }
+}

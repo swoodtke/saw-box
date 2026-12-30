@@ -29,7 +29,10 @@ public struct State: NoCopy {
     /// `$!`, once something has been started with `&`.
     background: Int?,
     /// The line of the command that is run, which is `$LINENO`.
-    line: Int
+    line: Int,
+    /// How far `getopts` is in a word of several options. Whoever sets `OPTIND` begins
+    /// anew.
+    option_place: Int
 }
 
 /// Why a word can't be expanded, or a variable can't be set.
@@ -42,7 +45,7 @@ extension ExpansionError: Error {
 extension State {
     /// The state of a shell called `name` with nothing in it but `IFS` and `LINENO`.
     public init(name: SystemText) -> State {
-        var state = State(variables: {:}, options: Data(), parameters: [], name: name, status: 0, process: 0, background: None, line: 1)
+        var state = State(variables: {:}, options: Data(), parameters: [], name: name, status: 0, process: 0, background: None, line: 1, option_place: 0)
         try! state.set(as_name("IFS"), as_name(" \t\n"))
         try! state.set(as_name("LINENO"), as_name(""))
         move state
@@ -63,12 +66,16 @@ extension State {
         variable.value = value
         if self.has_option("a") { variable.is_exported = true }
         self.variables[name] = variable
+        self.see_change(&name)
     }
+
+    func see_change(&var self, name: &SystemText) { if name.is("OPTIND") { self.option_place = 0 } }
 
     /// Takes a variable away.
     public func unset(&var self, name: SystemText) -> Result<Void, ExpansionError> {
         if let variable = self.variables.get(name) && variable.is_fixed { return ExpansionError(what: "{name.shown()}: is read-only") }
         let _ = self.variables.remove(name)
+        self.see_change(&name)
     }
 
     /// Lets nothing change a variable any more.
@@ -91,6 +98,7 @@ extension State {
     /// Puts a variable back as `variable` had it, whatever is there now.
     public func restore(&var self, name: SystemText, variable: Variable?) {
         if let old = variable { self.variables[name] = old } else { let _ = self.variables.remove(name) }
+        self.see_change(&name)
     }
 
     /// The names of all variables, sorted.

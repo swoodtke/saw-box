@@ -52,6 +52,7 @@ func main() {
     empty_names()
     odd_path()
     following()
+    shells()
     let _ = shell("rm -r $b")
 }
 
@@ -476,4 +477,47 @@ func interrupt(options: Vector<String>) -> (String, ExitStatus) {
 
 func value<T>(answer: Timed<T>) -> T {
     match move answer { case Value(found) -> found, case TimedOut -> panic("tee takes too long") }
+}
+
+// `sh` as a program: how it takes its script, and Ctrl-C. Each group that gets one is a job
+// of the line itself, which `set -m` gives a group of its own.
+func shells() {
+    check("echo 'echo $0 $1; cat' >$b/s; echo in | $b/sh $b/s x; echo 'echo $0 $#' | $b/sh; echo 'echo $0 $1' | $b/sh -s y; $b/sh -c 'echo $0 $1' n z", ".build/test-links/s x\nin\n.build/test-links/sh 0\n.build/test-links/sh y\nn z\n")
+    check("mkdir $b/on; echo 'echo $0' >$b/on/script; PATH=$b/on:$PATH; $b/sh script; rm -r $b/on", "script\n")
+    // What follows a command is left for it to read.
+    check("printf 'cat\\nrest\\n' | $b/sh; printf 'read x\\none\\necho $x' | $b/sh; printf 'exit 3\\nno' | $b/sh", "rest\none\n", status: 3)
+    check("$b/sh -ec 'false; echo no'; echo $?; $b/sh -o errexit -c 'false; echo no'; echo $?; $b/sh +e -c 'false; echo on'", "1\n1\non\n")
+    check("exec 2>&1; $b/sh $b/none; echo $?; $b/sh -c; echo $?; $b/sh -q; echo $?", ".build/test-links/sh: .build/test-links/none: No such file or directory\n127\n.build/test-links/sh: -c: no script\n2\n.build/test-links/sh: -q: not supported\n2\n")
+    // It takes its variables from there, but not how words are split.
+    check("env -i a=5 IFS=x PATH=/usr/bin:/bin $b/sh -c 'v=1x2; echo $a $v; env | sort'", "5 1x2\nPATH=/usr/bin:/bin\na=5\n")
+    check("trap '' HUP; $b/sh -c 'trap \"echo no\" HUP; kill -HUP $$; trap; echo on'", "on\n")
+    // An argument that looks like what a subshell is started with is any other's.
+    check("$b/echo --sawbox-subshell=3; $b/echo --sawbox-subshell=3 3</dev/null", "--sawbox-subshell=3\n--sawbox-subshell=3\n")
+    let ready = "for i in $(seq 1000); do [ -e $b/ready ] && break; sleep 0.01; done; kill -INT -$!; wait $!; s=$?; rm $b/ready; exit $s"
+    // A program that has a use for Ctrl-C keeps the script going, and one that ends by it
+    // ends the script.
+    check("exec 2>/dev/null; set -m; $b/sh -c 'sh -c \"trap got=1 INT; : >$0; while [ -z \\\"\\$got\\\" ]; do sleep 0.05; done; echo caught\"; echo on' $b/ready & {ready}", "caught\non\n")
+    check("exec 2>/dev/null; set -m; $b/sh -c 'sh -c \": >$0; sleep 9\"; echo no' $b/ready & {ready}", "", status: 130)
+    check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; sh -c \": >$0; sleep 9\"; echo on' $b/ready & {ready}", "trap\non\n")
+    check("exec 2>/dev/null; set -m; $b/sh -c '/usr/bin/true; : >$0; while :; do :; done' $b/ready & {ready}", "", status: 130)
+    // Under a trap Ctrl-C still ends a subshell, and what waits for input or for the other
+    // end of a pipe.
+    check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; (sh -c \": >$0; sleep 9\"; echo no); echo $?' $b/ready & {ready}", "trap\n130\n")
+    check("exec 2>/dev/null; set -m; (sleep 9 | $b/sh -c 'trap \"echo trap; exit 5\" INT; : >$0; read x; echo no' $b/ready) & {ready}", "trap\n", status: 5)
+    check("exec 2>/dev/null; set -m; (sleep 9 | $b/sh -c '/usr/bin/true; : >$0; read x; echo no' $b/ready) & {ready}", "", status: 130)
+    check("exec 2>/dev/null; mkfifo $b/pipe; set -m; $b/sh -c '/usr/bin/true; : >$0; echo x >$1; echo no' $b/ready $b/pipe & {ready}", "", status: 130)
+    check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; : >$0; . ./$1; echo no' $b/ready $b/pipe & {ready}", "trap\n", status: 2)
+    check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"echo trap\" INT; : >$0; read x <$1; echo $?' $b/ready $b/pipe & {ready}", "trap\n1\n")
+    // Both ends find each other as ever.
+    check("$b/sh -c 'trap : INT; (echo through >$0) & read x <$0; echo $x; wait' $b/pipe; rm $b/pipe", "through\n")
+    // An endless line leaves Ctrl-C its turn.
+    check("exec 2>/dev/null; set -m; $b/sh -c 'trap \"exit 6\" INT; : >$0; read x </dev/zero; echo no' $b/ready & {ready}", "", status: 6)
+    // What it was started with goes to its programs, a subshell's too, and `PPID` is set.
+    check("$b/sh -c 'sh -c \"echo a >&7\"; (sh -c \"echo b >&7\")' 7>$b/seven; cat $b/seven; rm $b/seven; $b/sh -c 'echo $PPID' >$b/id; [ $(cat $b/id) = $$ ] && echo parent; rm $b/id", "a\nb\nparent\n")
+    // It may end before those that it told something long.
+    check("$b/sh -c 'x=$(head -c 70000 /dev/zero | tr \"\\0\" a); (sleep 0.1; echo $\{#x} >$0) &' $b/long; for i in $(seq 1000); do [ -s $b/long ] && break; sleep 0.01; done; cat $b/long; rm $b/long", "70000\n")
+    // Nothing of that is left in `TMPDIR`, which need not be there.
+    check("mkdir $b/here; for i in here none; do TMPDIR=$b/$i $b/sh -c 'x=$(head -c 70000 /dev/zero | tr \"\\0\" a); (echo $\{#x})'; done; ls $b/here; rmdir $b/here", "70000\n70000\n")
+    // One that was sent to the program alone is not for the script.
+    check("$b/sh -c 'sh -c \"kill -INT \\$\\$\"; echo $?'", "130\n")
 }

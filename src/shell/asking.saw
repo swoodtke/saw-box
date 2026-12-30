@@ -1,0 +1,396 @@
+//! The builtins that read input and options, and those that say what a name means.
+
+import std.data.{Data}
+import std.file.{File}
+import std.mutex.{Mutex}
+import std.path.{SystemText}
+import std.process.{Process}
+import std.task.{yield_now}
+import characters.{decode}
+import commands.which.{is_program}
+import input.{reason}
+import names.{as_name, joined}
+import fields.{Separators}
+import kinds.{builtin}
+import opening.{longer}
+import shell.{Shell, add, digits, quoted}
+import state.{State}
+import tree.{is_name, reserved_word}
+
+static RIGHTS: Int = 0o777
+// How much `read` takes before it lets others do something.
+static BYTES_A_TURN: Int = 1024
+
+/// The directories of the system's own programs.
+public func usual_path() -> SystemText { as_name("/usr/bin:/bin:/usr/sbin:/sbin") }
+
+/// The program that `name` starts by a value of `PATH`, or `None` where there is none.
+public func find_program(name: SystemText, path: SystemText?) -> SystemText? {
+    if name.index_of("/").is_some() { return if is_program(name) { name } else { None } }
+    guard let places = path else { return None }
+    var start = 0
+    for i in 0..=places.len() {
+        if i < places.len() && places.byte_at(i) != 0x3A { continue }
+        let place = places.substring(start, i)
+        start = i + 1
+        let found = if place.is_empty() { joined(as_name("./"), name) } else { joined(joined(place, as_name("/")), name) }
+        if is_program(found) { return found }
+    }
+    None
+}
+
+// A line that `read` has read. What had a backslash before it separates nothing, and has a
+// mark. `problem` is what ended it, if anything did.
+struct Typed: NoCopy { line: Data, marks: Data, is_whole: Bool, problem: String? }
+
+func read_line(given: File, is_raw: Bool) -> Typed {
+    var file = move given
+    var typed = Typed(line: Data(), marks: Data(), is_whole: false, problem: None)
+    var is_escaped = false
+    var count = 0
+    while {
+        // Input that is always there leaves the tasks no turn by itself.
+        count += 1
+        if count % BYTES_A_TURN == 0 {
+            yield_now()
+            if cancelled() { return move typed }
+        }
+        // One at a time: what comes after the line is for whoever reads next.
+        let piece = try file.read(size: 1) catch {
+            typed.problem = reason(error)
+            return move typed
+        }
+        if piece.is_empty() { return move typed }
+        let byte = piece[0]
+        if is_escaped {
+            is_escaped = false
+            if byte == 0x0A { continue }
+            try! typed.line.push(byte)
+            try! typed.marks.push(1)
+            continue
+        }
+        if byte == 0x0A {
+            typed.is_whole = true
+            return move typed
+        }
+        if byte == 0x5C && not is_raw {
+            is_escaped = true
+            continue
+        }
+        if byte == 0 { continue }
+        try! typed.line.push(byte)
+        try! typed.marks.push(0)
+    }
+}
+
+func read_aside(file: File, is_raw: Bool, is_done: Arc<Mutex<Bool>>) -> Typed {
+    let typed = read_line(move file, is_raw)
+    borrow var done = is_done.value().lock() { done = true }
+    move typed
+}
+
+extension Shell {
+    // MARK: read
+
+    /// `read [-r] [NAME...]`: reads a line and splits it. Without a name it goes to
+    /// `REPLY`.
+    public func read(&var self, args: &Vector<SystemText>, state: &var State) {
+        var is_raw = false
+        var at = 1
+        while at < args.len() && args[at].starts_with("-") && args[at].len() > 1 {
+            let option = args[at].shown()
+            at += 1
+            if option == "--" { break }
+            if option != "-r" { return self.mistake("read", "{option}: not supported", &var state) }
+            is_raw = true
+        }
+        var names: Vector<SystemText> = []
+        for i in at..args.len() {
+            if not is_name(&args[i].bytes()[..]) { return self.mistake("read", "{args[i].shown()}: not a name", &var state) }
+            try! names.push(args[i])
+        }
+        if names.is_empty() { try! names.push(as_name("REPLY")) }
+        guard let shared = self.files.file(0) else { return self.mistake("read", "standard input: Bad file descriptor", &var state) }
+        let file = try shared.value().duplicate() catch { return self.mistake("read", "standard input: {reason(error)}", &var state) }
+        var status: Int? = None
+        var typed = Typed(line: Data(), marks: Data(), is_whole: false, problem: None)
+        if self.watched == 0 { typed = read_line(move file, is_raw) } else {
+            // It is read aside, so that a signal can end it.
+            let is_done = try! Arc(value: Mutex(value: false))
+            let group = TaskGroup()
+            let reading = group.spawn(read_aside(move file, is_raw, is_done))
+            var nap: UInt64 = 1
+            yield_now()
+            while not is_done.value().get() {
+                if let ended = self.trapped() {
+                    status = ended
+                    reading.cancel()
+                    break
+                }
+                sleep(Duration.ms(nap))
+                nap = longer(nap)
+            }
+            typed = reading.join()
+        }
+        if let problem = typed.problem && status.is_none() { return self.mistake("read", "standard input: {problem}", &var state) }
+        let values = shares(&typed.line, &typed.marks, &Separators(state.value(&as_name("IFS"))), names.len())
+        for i in 0..names.len() { try state.set(names[i], values[i]) catch { return self.mistake("read", error.what, &var state) } }
+        state.status = status ?? (if typed.is_whole { 0 } else { 1 })
+    }
+
+    // MARK: getopts
+
+    /// `getopts LETTERS NAME [ARGUMENT...]`: gives `NAME` the next option.
+    public func next_option(&var self, args: &Vector<SystemText>, state: &var State) {
+        if args.len() < 3 { return self.mistake("getopts", "needs the letters of the options and a name", &var state) }
+        let letters = args[1].bytes()
+        let name = args[2]
+        var given: Vector<SystemText> = []
+        if args.len() > 3 { for i in 3..args.len() { try! given.push(args[i]) } } else { given = state.parameters.copy() }
+        let is_silent = letters.len() > 0 && letters[0] == 0x3A
+        var index = if let value = state.value(&as_name("OPTIND")) { digits(value) ?? 1 } else { 1 }
+        if index < 1 { index = 1 }
+        var place = state.option_place
+        let _ = state.unset(as_name("OPTARG"))
+        if place == 0 {
+            if index > given.len() || given[index - 1].len() < 2 || not given[index - 1].starts_with("-") { return self.end_options(name, index, &var state) }
+            if given[index - 1].is("--") { return self.end_options(name, index + 1, &var state) }
+            place = 1
+        }
+        let word = given[index - 1]
+        let letter = word.byte_at(place) as UInt8
+        place += 1
+        var found = as_name("?")
+        let shown = word.substring(place - 1, place)
+        let kind = place_of(letter, &letters)
+        let is_at_end = place == word.len()
+        if is_at_end {
+            index += 1
+            place = 0
+        }
+        if kind < 0 {
+            if is_silent { let _ = state.set(as_name("OPTARG"), shown) } else { self.complain("unknown option -{shown.shown()}", &state) }
+        } else if kind + 1 < letters.len() && letters[kind + 1] == 0x3A {
+            var value: SystemText? = None
+            if not is_at_end {
+                value = word.substring(place, word.len())
+                index += 1
+                place = 0
+            } else if index <= given.len() {
+                value = given[index - 1]
+                index += 1
+            }
+            if let text = value {
+                let _ = state.set(as_name("OPTARG"), text)
+                found = shown
+            } else if is_silent {
+                let _ = state.set(as_name("OPTARG"), shown)
+                found = as_name(":")
+            } else {
+                self.complain("option -{shown.shown()} needs a value", &state)
+            }
+        } else {
+            found = shown
+        }
+        let _ = state.set(as_name("OPTIND"), as_name("{index}"))
+        state.option_place = place
+        try state.set(name, found) catch { return self.mistake("getopts", error.what, &var state) }
+        state.status = 0
+    }
+
+    func end_options(&var self, name: SystemText, index: Int, state: &var State) {
+        let _ = state.set(as_name("OPTIND"), as_name("{index}"))
+        let _ = state.set(name, as_name("?"))
+        state.status = 1
+    }
+
+    // MARK: umask
+
+    /// `umask [-S] [MODE]`: the rights that a new file does not get. A mode in letters
+    /// says which ones it does get.
+    public func creation_mask(&var self, args: &Vector<SystemText>, state: &var State) {
+        var in_letters = false
+        var at = 1
+        if at < args.len() && args[at].is("-S") {
+            in_letters = true
+            at += 1
+        }
+        let mask = try Process.creation_mask() catch { return self.mistake("umask", reason(error), &var state) }
+        state.status = 0
+        if at == args.len() {
+            var text = Data()
+            if in_letters { add(&var text, "u={letters_of(mask >> 6)},g={letters_of(mask >> 3)},o={letters_of(mask)}\n") } else { add(&var text, "0{(mask >> 6) & 7}{(mask >> 3) & 7}{mask & 7}\n") }
+            return self.write("umask", text, &var state)
+        }
+        let word = args[at].shown()
+        guard let wanted = octal(args[at]) ?? in_words(&args[at], mask) else { return self.mistake("umask", "{word}: not a mode", &var state) }
+        try Process.set_creation_mask(wanted) catch { return self.mistake("umask", reason(error), &var state) }
+    }
+
+    // MARK: Names
+
+    /// `alias [NAME[=VALUE]...]`
+    public func alias(&var self, args: &Vector<SystemText>, state: &var State) {
+        state.status = 0
+        var text = Data()
+        if args.len() == 1 { for (name, value) in self.aliases.all().iter() { add_alias(&var text, name, value) } }
+        for i in 1..args.len() {
+            let word = args[i]
+            // One that begins with it is no definition.
+            if let equals = word.index_of("=") && equals > 0 {
+                self.aliases.set(word.substring(0, equals), word.substring(equals + 1, word.len()).bytes())
+                continue
+            }
+            if let value = self.aliases.value(&word) { add_alias(&var text, word, value) } else {
+                self.complain("alias: {word.shown()}: not found", &state)
+                state.status = 1
+            }
+        }
+        if not text.is_empty() { self.write("alias", text, &var state) }
+    }
+
+    /// `unalias -a | NAME...`
+    public func unalias(&var self, args: &Vector<SystemText>, state: &var State) {
+        if args.len() == 1 { return self.mistake("unalias", "which one?", &var state) }
+        state.status = 0
+        for i in 1..args.len() {
+            if i == 1 && args[i].is("-a") {
+                self.aliases.clear()
+                continue
+            }
+            if not self.aliases.remove(&args[i]) {
+                self.complain("unalias: {args[i].shown()}: not found", &state)
+                state.status = 1
+            }
+        }
+    }
+
+    /// Says what each name is, from the word at `first` on: in a sentence, as `type` does,
+    /// or as one would write it, as `command -v` does.
+    public func explain(&var self, args: &Vector<SystemText>, first: Int, in_sentences: Bool, path: SystemText?, state: &var State) {
+        var text = Data()
+        state.status = 0
+        for i in first..args.len() {
+            let name = args[i]
+            let shown = name.shown()
+            let is_word = reserved_word(&name.bytes()).is_some()
+            if not is_word && let value = self.aliases.value(&name) {
+                if in_sentences {
+                    add(&var text, "{shown} is an alias for ")
+                    try! text.append(value)
+                    add(&var text, "\n")
+                } else {
+                    add(&var text, "alias ")
+                    add_alias(&var text, name, value)
+                }
+                continue
+            }
+            let what = if is_word { "a shell keyword" } else {
+                match builtin(&name) {
+                    case Special -> "a special shell builtin",
+                    case Ordinary -> if self.functions.get(name).is_some() { "a function" } else { "a shell builtin" },
+                    case Other -> if self.functions.get(name).is_some() { "a function" } else { "" }
+                }
+            }
+            if not what.is_empty() {
+                add(&var text, if in_sentences { "{shown} is {what}\n" } else { "{shown}\n" })
+                continue
+            }
+            if let found = find_program(name, path) {
+                if in_sentences { add(&var text, "{shown} is ") }
+                try! text.append(found.bytes())
+                add(&var text, "\n")
+                continue
+            }
+            if in_sentences { self.complain("{shown}: not found", &state) }
+            state.status = 1
+        }
+        self.write("command", text, &var state)
+    }
+}
+
+func add_alias(text: &var Data, name: SystemText, value: Data) {
+    try! text.append(name.bytes())
+    add(&var text, "=")
+    try! text.append(quoted(try! SystemText(value)))
+    add(&var text, "\n")
+}
+
+// Where a letter stands in those of `getopts`, or -1.
+func place_of(letter: UInt8, letters: &Data) -> Int {
+    if letter == 0x3A { return -1 }
+    for i in 0..letters.len() { if letters[i] == letter { return i } }
+    -1
+}
+
+func octal(word: SystemText) -> Int? {
+    if word.is_empty() { return None }
+    var value = 0
+    for i in 0..word.len() {
+        if word.byte_at(i) < 0x30 || word.byte_at(i) > 0x37 { return None }
+        value = value * 8 + word.byte_at(i) as Int - 0x30
+        if value > RIGHTS { return None }
+    }
+    value
+}
+
+func letters_of(mask: Int) -> String {
+    let rights = 7 - (mask & 7)
+    "{if (rights & 4) == 4 { "r" } else { "" }}{if (rights & 2) == 2 { "w" } else { "" }}{if (rights & 1) == 1 { "x" } else { "" }}"
+}
+
+// The mask that letters such as `u=rwx,go-w` make of an old one.
+func in_words(word: &SystemText, mask: Int) -> Int? {
+    var rights = RIGHTS ^ (mask & RIGHTS)
+    var at = 0
+    while {
+        var who = 0
+        while at < word.len() {
+            match word.byte_at(at) {
+                case 0x75 -> { who |= 0o700 },
+                case 0x67 -> { who |= 0o070 },
+                case 0x6F -> { who |= 0o007 },
+                case 0x61 -> { who |= 0o777 },
+                case _ -> { break }
+            }
+            at += 1
+        }
+        if who == 0 { who = 0o777 }
+        if at == word.len() { return None }
+        let how = word.byte_at(at)
+        if how != 0x2B && how != 0x2D && how != 0x3D { return None }
+        at += 1
+        var what = 0
+        while at < word.len() && word.byte_at(at) != 0x2C {
+            match word.byte_at(at) {
+                case 0x72 -> { what |= 0o444 },
+                case 0x77 -> { what |= 0o222 },
+                case 0x78 -> { what |= 0o111 },
+                case _ -> { return None }
+            }
+            at += 1
+        }
+        rights = match how { case 0x2B -> rights | (who & what), case 0x2D -> rights & (RIGHTS ^ (who & what)), case _ -> (rights & (RIGHTS ^ who)) | (who & what) }
+        if at == word.len() { return RIGHTS ^ rights }
+        at += 1
+    }
+}
+
+// The value of each of `count` names for a line of `read`. Bytes that `marks` has a 1 for
+// separate nothing.
+func shares(line: &Data, marks: &Data, separators: &Separators, count: Int) -> Vector<SystemText> {
+    var values: Vector<SystemText> = []
+    var at = separators.after_blanks(&line, &marks, 0)
+    for i in 0..count {
+        var end = at
+        while end < line.len() && not separators.is_at(&line, &marks, end) { end += decode(&line[..], end, line.len()).1 }
+        let next = separators.after_one(&line, &marks, end)
+        if i + 1 == count && next < line.len() {
+            // The last gets all that is left, but for the blanks at its end.
+            end = separators.before_blanks(&line, &marks, at)
+        }
+        try! values.push(try! SystemText(line.slice(at, end.max(at))!))
+        at = next
+    }
+    move values
+}

@@ -16,6 +16,9 @@ public trait Substituter {
     /// What `script` writes. It is run in a shell of its own, which changes nothing in
     /// `state` but the status.
     func output(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError>
+
+    /// Whether a signal has come that is to be seen to before anything is waited for.
+    func is_stopped(&self) -> Bool
 }
 
 // What an expansion is for, which decides whether it can be more than one field.

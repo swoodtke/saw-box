@@ -1,0 +1,113 @@
+//! `trap`.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import std.signal.{SystemSignal}
+import names.{as_name}
+import shell.{Shell, add, digits, quoted}
+import signals.{AT_EXIT, CONDITIONS, INTERRUPT, condition_name, condition_signal}
+import state.{State}
+
+extension Shell {
+    /// `trap [-p] [CONDITION...]`, `trap [ACTION | -] CONDITION...`
+    public func trap(&var self, args: &Vector<SystemText>, state: &var State) {
+        state.status = 0
+        var at = 1
+        let lists = args.len() > 1 && args[1].is("-p")
+        if lists { at += 1 }
+        if at < args.len() && args[at].is("--") { at += 1 }
+        if lists || at == args.len() { return self.list_traps(&args, at, lists, &var state) }
+        // A number first says that all are conditions, and to be as they were.
+        var action: SystemText? = None
+        if digits(args[at]).is_none() {
+            if not args[at].is("-") { action = args[at] }
+            at += 1
+            if at == args.len() { return self.mistake("trap", "for which condition?", &var state) }
+        }
+        // What a subshell shows of the shell before it is over with the first trap of its own.
+        if self.shows_old_traps {
+            self.shows_old_traps = false
+            for i in 0..CONDITIONS { if let old = self.traps[i] && not old.is_empty() { self.traps[i] = None } }
+        }
+        for i in at..args.len() {
+            let word = args[i].shown()
+            guard let condition = read_condition(args[i]) else {
+                // As it was is what every signal is that no trap can be for.
+                if action.is_none() && is_signal(args[i]) { continue }
+                self.complain("trap: {word}: {if is_signal(args[i]) { "no trap can be for it: not supported" } else { "no such condition" }}", &state)
+                state.status = 1
+                continue
+            }
+            if not self.set_trap(condition, action) {
+                self.complain("trap: {word}: the signal can't be watched", &state)
+                state.status = 1
+            }
+        }
+    }
+
+    // Gives a condition an action, an empty one to ignore it, or none.
+    func set_trap(&var self, condition: Int, action: SystemText?) -> Bool {
+        if condition != AT_EXIT {
+            guard let which = condition_signal(condition) else { return false }
+            // Whoever started the shell wanted it ignored, and so it stays.
+            if which.is_ignored() { return true }
+            let is_watched = (self.watched & (1 << condition)) != 0
+            if action.is_none() && condition != INTERRUPT {
+                if is_watched { self.look_away(condition) }
+            } else if is_watched {
+                self.board.set_ends(condition, action.is_none())
+            } else if not self.look_out(condition, action.is_none()) {
+                return false
+            }
+        }
+        self.traps[condition] = action
+        true
+    }
+
+    func list_traps(&var self, args: &Vector<SystemText>, from: Int, lists_all: Bool, state: &var State) {
+        var text = Data()
+        for i in from..args.len() {
+            guard let condition = read_condition(args[i]) else {
+                self.complain("trap: {args[i].shown()}: no such condition", &state)
+                state.status = 1
+                continue
+            }
+            add_trap(&var text, condition, self.traps[condition] ?? as_name("-"))
+        }
+        if from == args.len() {
+            for i in 0..CONDITIONS {
+                if let action = self.traps[i] { add_trap(&var text, i, action) } else if lists_all { add_trap(&var text, i, as_name("-")) }
+            }
+        }
+        self.write("trap", text, &var state)
+    }
+}
+
+func add_trap(text: &var Data, condition: Int, action: SystemText) {
+    add(&var text, "trap -- ")
+    try! text.append(if action.is("-") { action.bytes() } else { quoted(action) })
+    add(&var text, " {condition_name(condition)}\n")
+}
+
+// The name of a signal without its `SIG`, in capitals, from a name or a number.
+func signal_name(word: SystemText) -> String? {
+    if let number = digits(word) {
+        guard let which = SystemSignal.numbered(number) else { return None }
+        guard let name = which.name() else { return None }
+        return name.substring(3, name.len())
+    }
+    let name = word.shown().to_uppercase()
+    if name.starts_with("SIG") { name.substring(3, name.len()) } else { name }
+}
+
+func read_condition(word: SystemText) -> Int? {
+    if word.is("0") { return AT_EXIT }
+    guard let name = signal_name(word) else { return None }
+    for i in 0..CONDITIONS { if condition_name(i) == name { return i } }
+    None
+}
+
+func is_signal(word: SystemText) -> Bool {
+    guard let name = signal_name(word) else { return false }
+    SystemSignal.named(name).is_some()
+}

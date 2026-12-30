@@ -61,6 +61,22 @@ Linux writes it. `$!N` does the same everywhere. In a set, such as `[^\n]`, a
 backslash is a backslash and the `n` a letter, as POSIX says and macOS does;
 Linux takes the two for a newline.
 
+## The shell
+
+`sh` runs scripts as POSIX says, and knows what people type from bash: `local`,
+`source`, `function f`, `[[ … ]]` with `=~`, `((…))`, `{a,b}`, `{1..5}`, `<<<`,
+`&>`, `${x:1:2}` and `${x/a/b}`. By POSIX `a &>f` is something else, `a &` and then
+`>f`. There are no arrays, so `=~` answers yes or no and keeps no groups.
+
+`( … )`, `$( … )` and the parts of a pipeline are other shells: sawbox starts itself
+again and hands over all that the shell knows. In `ps` each is an `sh`. An error in
+one names the line where it began.
+
+`times` and `ulimit` are missing, and so are the options of `set` but for `-aCefnux`.
+A trap can be for `EXIT`, `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2` and `WINCH`. A
+here-document has to reach its last line, or it is an error. `exec` runs a program and
+ends with it, and does not take its place yet.
+
 ## What it can't do yet
 
 Each of these waits for something in Saw's standard library:

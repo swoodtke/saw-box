@@ -1,0 +1,183 @@
+//! What a shell is made of beside its `State`, and how it complains.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import std.process.{Child}
+import input.{reason}
+import streams.{Streams}
+import aliases.{Aliases}
+import files.{Files}
+import signals.{Board, CONDITIONS, condition_number, look_out}
+import state.{ExpansionError, Kept, State}
+import tree.{Command}
+
+/// What ends more than the command that says it.
+public enum Stop {
+    /// `break` and `continue`, with how many loops they are for.
+    case Break(loops: Int),
+    case Continue(loops: Int),
+    case Return,
+    case Exit,
+    /// A mistake that ends a script, but not what `command` was put before.
+    case Mistake
+}
+
+/// The task that looks out for the signal of a condition.
+public struct Lookout: NoCopy { condition: Int, task: Task<Void> }
+
+func stop(lookout: Lookout) {
+    let going = move lookout
+    going.task.cancel()
+}
+
+/// A shell that runs commands. What a word of a script can see of it is in a `State`.
+public struct Shell: NoCopy {
+    functions: Map<SystemText, Arc<Command>>,
+    aliases: Aliases,
+    /// The files that a command gets which has no redirections.
+    files: Files,
+    /// How many loops the command is in, and how many calls of functions.
+    loops: Int,
+    calls: Int,
+    /// What each function that is running has hidden with variables of its own.
+    frames: Vector<Vector<Kept>>,
+    /// How many commands it is in, itself included.
+    depth: Int,
+    /// The file of the program that this shell is, which every subshell starts again.
+    program: String,
+    /// Whether the line of the state stays as it is. A subshell runs text whose lines are
+    /// not those of the script, so it tells the line it began in.
+    keeps_line: Bool,
+    /// How many conditions the command is part of, whose failure `set -e` lets pass.
+    conditions: Int,
+    /// Whether what is started now is to go on by itself, after `&`.
+    is_background: Bool,
+    /// What goes on by itself, and how what did has ended, until somebody asks.
+    jobs: Vector<Child>,
+    ended: Vector<(Int, Int)>,
+    /// The action for each condition of `trap`: none, or an empty one to ignore it.
+    traps: Vector<SystemText?>,
+    /// Whether they are those of the shell that this is a subshell of, which only `trap`
+    /// without conditions still shows.
+    shows_old_traps: Bool,
+    /// What signals came, and a bit for each condition whose signal is looked out for.
+    board: Board,
+    watched: Int,
+    lookouts: Vector<Lookout>,
+    /// Whether an expansion has left the status of a command of its own.
+    has_substituted: Bool
+}
+
+extension Shell {
+    /// A shell with the program's own streams and nothing defined.
+    public init() -> Shell {
+        Shell(functions: {:}, aliases: Aliases(), files: Files(), loops: 0, calls: 0, frames: [], depth: 0, program: "", keeps_line: false, conditions: 0, is_background: false, jobs: [], ended: [],
+              traps: [None, None, None, None, None, None, None, None], shows_old_traps: false, board: Board(), watched: 0, lookouts: [], has_substituted: false)
+    }
+
+    func deinit(&var self) {
+        while let lookout = self.lookouts.pop() { stop(move lookout) }
+        while let child = self.jobs.pop() { (move child).detach() }
+    }
+
+    /// What the trap for a condition does, or `None` without one. One that was the trap of
+    /// the shell before this one does nothing here, and neither does one that ignores.
+    public func action(&self, condition: Int) -> SystemText? {
+        guard let action = self.traps[condition] else { return None }
+        if action.is_empty() || self.shows_old_traps { None } else { action }
+    }
+
+    /// The status of a wait that a signal has ended for which there is a trap, or `None` as
+    /// long as none has come.
+    public func trapped(&self) -> Int? {
+        let arrived = self.board.arrived()
+        if arrived == 0 { return None }
+        for i in 1..CONDITIONS { if (arrived & (1 << i)) != 0 && self.action(i).is_some() { return 128 + condition_number(i) } }
+        None
+    }
+
+    /// Streams for a command that runs in the shell.
+    public func streams(&var self, name: String) -> Result<Streams, ExpansionError> {
+        let out = try self.files.output(1) catch { return ExpansionError(what: "standard output: {reason(error)}") }
+        let err = try self.files.output(2) catch { return ExpansionError(what: "standard error: {reason(error)}") }
+        Streams(name: name, out: move out, err: move err, given: None)
+    }
+
+    /// Writes what is wrong to standard error, with the line that is run.
+    public func complain(&var self, problem: String, state: &State) { self.complain_plainly("line {state.line}: {problem}", &state) }
+
+    /// The same without the line, for an error that says it itself.
+    public func complain_plainly(&var self, problem: String, state: &State) {
+        var streams = try self.streams(state.name.shown()) catch { return }
+        streams.complain(problem)
+    }
+
+    /// Complains of an error after which a script does not go on.
+    public func give_up(&var self, problem: String, state: &var State) -> Stop {
+        self.complain(problem, &state)
+        state.status = 2
+        Stop.Mistake
+    }
+
+    /// Looks out for the signal of a condition, or says that it can't.
+    public func look_out(&var self, condition: Int, ends: Bool) -> Bool {
+        guard let watch = self.board.watch(condition, ends) else { return false }
+        try! self.lookouts.push(Lookout(condition: condition, task: Task.spawn(look_out(move watch, self.board, condition))))
+        self.watched = self.watched | (1 << condition)
+        true
+    }
+
+    /// Looks out for it no more, so that the signal does what it did before.
+    public func look_away(&var self, condition: Int) {
+        for i in 0..self.lookouts.len() {
+            if self.lookouts[i].condition != condition { continue }
+            stop(self.lookouts.remove(at: i))
+            break
+        }
+        self.watched = self.watched & (Int.max ^ (1 << condition))
+        // The task ends when it next runs.
+        sleep(Duration.ms(1))
+    }
+
+    /// Complains of a builtin, which fails.
+    public func mistake(&var self, name: String, problem: String, state: &var State) {
+        self.complain("{name}: {problem}", &state)
+        state.status = 2
+    }
+
+    /// Writes `text` for the builtin `name`, whose status is 1 when that can't be done.
+    public func write(&var self, name: String, text: Data, state: &var State) {
+        var streams = try self.streams(name) catch {
+            self.complain("{name}: {error.what}", &state)
+            state.status = 1
+            return
+        }
+        try streams.out.write_bytes(text) catch {}
+        try streams.out.finish() catch {
+            self.complain("{name}: standard output: {error}", &state)
+            state.status = 1
+        }
+    }
+}
+
+/// Adds a text to bytes.
+public func add(text: &var Data, more: String) { for byte in more.bytes() { try! text.push(byte as UInt8) } }
+
+/// A value between quotes, so that the shell reads it as it is.
+public func quoted(value: SystemText) -> Data {
+    var text = Data()
+    try! text.push(0x27)
+    for i in 0..value.len() {
+        let byte = value.byte_at(i) as UInt8
+        if byte == 0x27 { add(&var text, "'\\''") } else { try! text.push(byte) }
+    }
+    try! text.push(0x27)
+    text
+}
+
+/// A number of digits alone.
+public func digits(word: SystemText) -> Int? {
+    if word.is_empty() { return None }
+    for i in 0..word.len() { if word.byte_at(i) < 0x30 || word.byte_at(i) > 0x39 { return None } }
+    word.shown().to_int()
+}

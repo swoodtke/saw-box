@@ -54,6 +54,16 @@ In the repository's root: `blade build`, `blade run ARGS`, `blade test`,
   makes the tree of `tree.saw` from the bytes of `source.saw`, and `printer.saw`
   text from a tree, which has to be read as the same tree again. A new kind of
   node goes into all of them, and into the notation of `tests/reader.saw`.
+- `runner.saw` there runs a tree. Its `Runner` has a `Shell`, which holds what no word
+  of a script can see, and works on a `State`, which holds the rest. The builtins are
+  methods of `Shell`, in `builtins.saw`, `asking.saw` and `traps.saw`, and
+  `kinds.saw` names them. The shell never moves its own streams: `files.saw` is a
+  table from number to open file, and a command gets a copy with its redirections.
+- A subshell is sawbox started again, with a file that `handover.saw` writes and
+  reads. What a shell knows and a subshell is to know goes into both ways there.
+- Signals are noted by tasks (`signals.saw`), which run while the shell waits. It
+  looks between two commands. So a builtin must not wait where no task can run: a
+  file whose name a script gives is opened by `opening.saw`.
 
 ## Writing Saw
 

@@ -1,0 +1,241 @@
+//! The shell's table of open files.
+
+import sawbox.names.{as_name}
+import sawbox.shell.expansion.{Substituter}
+import sawbox.shell.files.{Files}
+import sawbox.shell.reader.{Reader}
+import sawbox.shell.state.{ExpansionError, State}
+import sawbox.shell.tree.{Script}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.file.{File}
+import std.path.{Path}
+import std.process.{Command}
+
+func bytes(text: String) -> Data { try! text.to_data() }
+
+struct Nobody: NoCopy {}
+
+extension Nobody: Substituter {
+    func is_stopped(&self) -> Bool { false }
+
+    func output(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError> { bytes("made\n") }
+}
+
+// Makes the redirections that stand in `line`, and answers what went wrong, or
+// nothing.
+func apply(line: String, files: &var Files, state: &var State) -> String {
+    var nobody = Nobody()
+    let script = try! Reader(text: bytes("{line}\n")).read_all()
+    for i in 0..script.items[0].parts[0].pipeline.commands[0].redirections.len() {
+        try files.redirect(&script.items[0].parts[0].pipeline.commands[0].redirections[i], &var state, &var nobody) catch { return error.what }
+    }
+    ""
+}
+
+func holds(name: String, want: String) {
+    var file = try! File.open(Path(name))
+    let got = try! (try! file.read()).to_string()
+    assert(got == want, "{name} holds <{got}>, not <{want}>")
+}
+
+func write(files: &var Files, number: Int, text: String) {
+    var out = try! files.output(number)
+    try! out.write(text)
+    try! out.finish()
+}
+
+func read(files: &var Files, number: Int) -> String {
+    var text = Data()
+    let file = files.file(number)!
+    var copy = try! file.value().duplicate()
+    while {
+        let piece = try! copy.read(size: 1000)
+        if piece.is_empty() { break }
+        try! text.append(piece)
+    }
+    try! text.to_string()
+}
+
+func shell(line: String) {
+    var command = Command(program: "/bin/sh")
+    try! command.args(["-c", line])
+    assert((try! command.output()).success(), line)
+}
+
+func main() {
+    // Started by `inherited`, below.
+    if (try! Env.args()).len() > 1 { return child() }
+    let program = try! Env.executable_path()
+    shell("rm -rf .build/test-shell-files && mkdir -p .build/test-shell-files")
+    try! Directory.set_current(Path(".build/test-shell-files"))
+    writing()
+    reading()
+    numbers()
+    keeping()
+    documents()
+    programs()
+    inherited(program)
+}
+
+func writing() {
+    var state = State(as_name("sh"))
+    var files = Files()
+    assert(apply("x >a 2>b 5>>a", &var files, &var state) == "")
+    write(&var files, 1, "one\n")
+    write(&var files, 2, "two\n")
+    write(&var files, 5, "five\n")
+    holds("a", "one\nfive\n")
+    holds("b", "two\n")
+    // `>` empties a file, and `>>` and `<>` don't.
+    assert(apply("x >a >>b", &var files, &var state) == "")
+    holds("a", "")
+    write(&var files, 1, "more\n")
+    holds("b", "two\nmore\n")
+    assert(apply("x 1<>b", &var files, &var state) == "")
+    write(&var files, 1, "T")
+    holds("b", "Two\nmore\n")
+    // A name is expanded, and neither split nor matched.
+    assert(apply("x >\"$(y)\" 3>c*", &var files, &var state) == "")
+    write(&var files, 1, "x")
+    holds("made", "x")
+    holds("c*", "")
+    assert(apply("x >none/a", &var files, &var state) == "none/a: No such file or directory")
+}
+
+func reading() {
+    var state = State(as_name("sh"))
+    var files = Files()
+    shell("printf 12345 >in")
+    assert(apply("x <in 4<in", &var files, &var state) == "")
+    assert(read(&var files, 0) == "12345")
+    assert(read(&var files, 4) == "12345")
+    assert(apply("x <none", &var files, &var state) == "none: No such file or directory")
+}
+
+func numbers() {
+    var state = State(as_name("sh"))
+    var files = Files()
+    // Two numbers of one file share its place in it, and the order counts.
+    assert(apply("x >d 2>&1", &var files, &var state) == "")
+    write(&var files, 1, "a")
+    write(&var files, 2, "b")
+    write(&var files, 1, "c")
+    holds("d", "abc")
+    assert(apply("x 3>&1 >e 4>&1", &var files, &var state) == "")
+    write(&var files, 3, "3")
+    write(&var files, 4, "4")
+    holds("d", "abc3")
+    holds("e", "4")
+    // One that is closed stays so, and nothing can be written there.
+    assert(apply("x 3>&-", &var files, &var state) == "")
+    assert(files.file(3).is_none())
+    assert(apply("x 4>&3", &var files, &var state) == "3: Bad file descriptor")
+    assert(apply("x 4>&77", &var files, &var state) == "77: Bad file descriptor")
+    assert(apply("x 4>&19", &var files, &var state) == "19: Bad file descriptor")
+    assert(apply("x 4>&+5", &var files, &var state) == "+5: not the number of an open file")
+    assert(apply("x 6<&0", &var files, &var state) == "")
+    assert(apply("x 4>&y", &var files, &var state) == "y: not the number of an open file")
+    var out = try! files.output(3)
+    let _ = out.write("x")
+    assert(out.finish().is_err(), "closed output")
+    // To itself is no change.
+    assert(apply("x 4>&4", &var files, &var state) == "")
+    write(&var files, 4, "5")
+    holds("e", "45")
+    // A copy has the same files, and its changes are its own.
+    var copy = files.copied()
+    assert(apply("x 4>f", &var copy, &var state) == "")
+    write(&var copy, 4, "copy")
+    write(&var files, 4, "6")
+    holds("f", "copy")
+    holds("e", "456")
+}
+
+// `set -C`
+func keeping() {
+    var state = State(as_name("sh"))
+    var files = Files()
+    state.set_option("C", true)
+    shell("echo kept >g; rm -f h")
+    assert(apply("x >g", &var files, &var state) == "g: the file is there, and set -C keeps it")
+    holds("g", "kept\n")
+    assert(apply("x >h", &var files, &var state) == "")
+    write(&var files, 1, "new")
+    holds("h", "new")
+    assert(apply("x >/dev/null", &var files, &var state) == "")
+    assert(apply("x >>g", &var files, &var state) == "")
+    assert(apply("x >|g", &var files, &var state) == "")
+    holds("g", "")
+}
+
+func documents() {
+    var state = State(as_name("sh"))
+    var files = Files()
+    assert(apply("x <<A 3<<'B'\n1 $(y)\nA\n$(y)\nB", &var files, &var state) == "")
+    assert(read(&var files, 0) == "1 made\n")
+    assert(read(&var files, 3) == "$(y)\n")
+    // One that no pipe takes at once.
+    let long = try! "0123456789abcde\n".repeat(20_000)
+    assert(apply("x <<A\n{long}A", &var files, &var state) == "")
+    assert(read(&var files, 0) == long, "a long document")
+    // Nobody has to read it to the end, or at all.
+    assert(apply("x <<A\n{long}A", &var files, &var state) == "")
+}
+
+func programs() {
+    var state = State(as_name("sh"))
+    var files = Files()
+    assert(apply("x >i 2>&1 3<<A 5>j\ndocument\nA", &var files, &var state) == "")
+    run("cat <&3; echo err >&2; echo five >&5", &files)
+    holds("i", "document\nerr\n")
+    holds("j", "five\n")
+    // One that was closed is not open there.
+    assert(apply("x 3>&- 5>&-", &var files, &var state) == "")
+    run("(echo six >&5) 2>/dev/null || echo closed", &files)
+    holds("i", "document\nerr\nclosed\n")
+    assert(apply("x >&-", &var files, &var state) == "")
+    refused(&files, "1: a program can't be started with it closed: not supported")
+    // What was opened to be written can't be read.
+    assert(apply("x >k 0>&1", &var files, &var state) == "")
+    refused(&files, "0: Invalid argument")
+}
+
+func refused(files: &Files, want: String) {
+    var command = Command(program: "true")
+    let given = files.give(&var command)
+    match given {
+        case Ok(_) -> panic("no error, and not: {want}"),
+        case Err(error) -> assert(error.what == want, "{error.what}, and not: {want}")
+    }
+}
+
+// What the program was started with is there by its number.
+func inherited(program: String) {
+    var command = Command(program: program)
+    try! command.args(["child"])
+    let (reader, writer) = try! File.pipe()
+    let _ = try! writer.write(bytes("given\n"))
+    let _ = move writer
+    try! command.pass(move reader, number: 7)
+    let got = try! command.output()
+    assert(got.success() && got.stdout == "given\n", "a file of the parent: {got.stdout} {got.stderr}")
+}
+
+func child() {
+    var files = Files()
+    assert(files.file(7).is_none(), "nobody has asked for it yet")
+    files.take_given()
+    assert(files.file(8).is_none(), "8 was never open")
+    // What is started here gets it as well.
+    run("read x <&7; echo $x", &files)
+}
+
+func run(line: String, files: &Files) {
+    var command = Command(program: "/bin/sh")
+    try! command.args(["-c", line])
+    try! files.give(&var command)
+    let child = try! command.spawn()
+    assert((try! child.wait()).success(), line)
+}

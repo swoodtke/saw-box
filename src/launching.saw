@@ -46,9 +46,9 @@ func spawn(program: SystemText, script: SystemText?, command: &Vector<SystemText
     process.spawn()
 }
 
-// Has a command ignore what its caller ignores, as under `nohup`. It would start
-// with nothing ignored.
-func pass_ignored(process: &var Command) -> Result<Void, SystemError> {
+/// Has a command ignore what its caller ignores, as under `nohup`. It would start
+/// with nothing ignored.
+public func pass_ignored(process: &var Command) -> Result<Void, SystemError> {
     let kinds: Vector<(Signal, String)> = [(Signal.Hangup, "HUP"), (Signal.Interrupt, "INT"), (Signal.Quit, "QUIT"), (Signal.Terminate, "TERM"),
                                            (Signal.User1, "USR1"), (Signal.User2, "USR2")]
     for (kind, name) in kinds.iter() { if kind.is_ignored() && let which = SystemSignal.named(name) { try process.ignore_signal(which) } }

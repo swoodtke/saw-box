@@ -51,7 +51,7 @@ public static UNKNOWN_STATUS: Int = 127
 public func command_names() -> Vector<String> {
     ["[", "basename", "cat", "chmod", "clear", "cmp", "cp", "cut", "date", "dirname", "echo",
      "egrep", "env", "false", "fgrep", "find", "grep", "head", "kill", "ln", "ls", "md5sum", "mkdir", "mv", "od", "printenv", "printf", "pwd", "readlink", "realpath", "rm",
-     "rmdir", "sed", "seq", "sha1sum", "sha256sum", "sleep", "sort", "stat", "tail", "tee",
+     "rmdir", "sed", "seq", "sh", "sha1sum", "sha256sum", "sleep", "sort", "stat", "tail", "tee",
      "test", "touch", "tr", "true", "tty", "uname", "uniq", "wc", "which", "xargs", "yes"]
 }
 

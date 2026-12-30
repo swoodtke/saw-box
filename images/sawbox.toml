@@ -44,6 +44,7 @@ files = [
   { path = "/bin/rmdir", link = "/bin/sawbox" },
   { path = "/bin/sed", link = "/bin/sawbox" },
   { path = "/bin/seq", link = "/bin/sawbox" },
+  { path = "/bin/sh", link = "/bin/sawbox" },
   { path = "/bin/sha1sum", link = "/bin/sawbox" },
   { path = "/bin/sha256sum", link = "/bin/sawbox" },
   { path = "/bin/sleep", link = "/bin/sawbox" },

@@ -1,0 +1,561 @@
+//! The commands that are part of the shell, since they ask it something or change it.
+
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
+import commands.table.{run_command}
+import input.{reason}
+import names.{as_name, components, joined}
+import asking.{find_program}
+import opening.{Opening, open_file}
+import traps
+import shell.{Shell, Stop, add, digits, quoted}
+import state.{Kept, State, Variable}
+import tree.{is_name}
+
+// How much of a file is read at once.
+static PIECE: Int = 1 << 16
+
+/// What is left to do for a builtin when it is done itself.
+public enum Outcome {
+    case Done,
+    /// The text of `eval`, to be run as if it stood there.
+    case Evaluate(text: Data),
+    /// What a file holds that `.` was given.
+    case Source(text: Data)
+}
+
+extension Shell {
+    /// Runs a builtin with the files that the shell has now. The status is in `state`.
+    public func run_builtin(&var self, args: &Vector<SystemText>, state: &var State) -> Result<Outcome, Stop> {
+        let name = args[0].shown()
+        match name {
+            case ":" -> {
+                state.status = 0
+                return Outcome.Done
+            },
+            case "break" -> self.leave_loop(&args, true, &var state),
+            case "continue" -> self.leave_loop(&args, false, &var state),
+            case "return" -> self.leave(&args, Stop.Return, &var state),
+            case "exit" -> self.leave(&args, Stop.Exit, &var state),
+            case "eval" -> {
+                var text = Data()
+                for i in 1..args.len() {
+                    if i > 1 { try! text.push(0x20) }
+                    try! text.append(args[i].bytes())
+                }
+                Outcome.Evaluate(text: text)
+            },
+            case "." -> self.run_file(&args, &var state),
+            case "source" -> self.run_file(&args, &var state),
+            case "local" -> self.hide(&args, &var state),
+            // With a program, it is the runner's.
+            case "exec" -> {
+                state.status = 0
+                return Outcome.Done
+            },
+            case "read" -> {
+                self.read(&args, &var state)
+                return Outcome.Done
+            },
+            case "getopts" -> {
+                self.next_option(&args, &var state)
+                return Outcome.Done
+            },
+            case "trap" -> {
+                self.trap(&args, &var state)
+                return Outcome.Done
+            },
+            case "umask" -> {
+                self.creation_mask(&args, &var state)
+                return Outcome.Done
+            },
+            case "alias" -> {
+                self.alias(&args, &var state)
+                return Outcome.Done
+            },
+            case "unalias" -> {
+                self.unalias(&args, &var state)
+                return Outcome.Done
+            },
+            case "type" -> {
+                self.explain(&args, 1, true, state.value(&as_name("PATH")), &var state)
+                return Outcome.Done
+            },
+            // Nothing is remembered, so there is nothing to forget.
+            case "hash" -> {
+                state.status = 0
+                for i in 1..args.len() {
+                    if args[i].is("-r") || find_program(args[i], state.value(&as_name("PATH"))).is_some() { continue }
+                    self.complain("hash: {args[i].shown()}: not found", &state)
+                    state.status = 1
+                }
+                return Outcome.Done
+            },
+            case "wait" -> {
+                self.wait(&args, &var state)
+                return Outcome.Done
+            },
+            case "pwd" -> {
+                self.say_directory(&args, &var state)
+                return Outcome.Done
+            },
+            case "export" -> self.mark(&args, &var state),
+            case "readonly" -> self.mark(&args, &var state),
+            case "unset" -> self.unset(&args, &var state),
+            case "shift" -> {
+                let count = if args.len() > 1 { digits(args[1]) } else { 1 }
+                guard let given = count else { return self.fail("shift", "{args[1].shown()}: not a number", &var state) }
+                // There is nothing to shift then, which a loop may go by.
+                if given > state.parameters.len() {
+                    state.status = 1
+                    return Outcome.Done
+                }
+                var rest: Vector<SystemText> = []
+                for i in given..state.parameters.len() { try! rest.push(state.parameters[i]) }
+                state.parameters = move rest
+                state.status = 0
+                return Outcome.Done
+            },
+            case "set" -> self.set(&args, &var state),
+            case "cd" -> {
+                self.change_directory(&args, &var state)
+                return Outcome.Done
+            },
+            case _ -> {
+                // One of sawbox's own commands, run here to save starting it.
+                var streams = try self.streams(name) catch {
+                    self.complain("{name}: {error.what}", &state)
+                    state.status = 1
+                    return Outcome.Done
+                }
+                state.status = run_command(&args[1..], &var streams)
+                return Outcome.Done
+            }
+        }
+    }
+
+    // An error in a special builtin, which ends the script.
+    func fail(&var self, name: String, problem: String, state: &var State) -> Result<Outcome, Stop> {
+        self.complain("{name}: {problem}", &state)
+        state.status = 2
+        Stop.Mistake
+    }
+
+    func run_file(&var self, args: &Vector<SystemText>, state: &var State) -> Result<Outcome, Stop> {
+        if args.len() < 2 { return self.fail(".", "no file is named", &var state) }
+        let name = args[1]
+        var way = script_path(name, state.value(&as_name("PATH")))
+        // `source` looks here as well, and POSIX has `.` not do so.
+        if way.is_none() && args[0].is("source") { way = name }
+        guard let path = way else { return self.fail(".", "{name.shown()}: not found", &var state) }
+        let opened = try open_file(path, Opening.Reading, { [&self] in self.trapped().is_some() }) catch { return self.fail(".", "{name.shown()}: {reason(error)}", &var state) }
+        guard var input = move opened else { return self.fail(".", "{name.shown()}: Interrupted system call", &var state) }
+        var text = Data()
+        while {
+            let piece = try input.read(size: PIECE) catch { return self.fail(".", "{name.shown()}: {reason(error)}", &var state) }
+            if piece.is_empty() { break }
+            try! text.append(piece)
+        }
+        Outcome.Source(text: text)
+    }
+
+    func leave_loop(&var self, args: &Vector<SystemText>, breaks: Bool, state: &var State) -> Result<Outcome, Stop> {
+        let name = args[0].shown()
+        var count = 1
+        if args.len() > 1 {
+            guard let given = digits(args[1]) else { return self.fail(name, "{args[1].shown()}: not a number", &var state) }
+            if given == 0 { return self.fail(name, "0: a loop is counted from 1", &var state) }
+            count = given
+        }
+        state.status = 0
+        // Without a loop there is nothing to leave.
+        if self.loops == 0 { return Outcome.Done }
+        count = count.min(self.loops)
+        if breaks { Stop.Break(loops: count) } else { Stop.Continue(loops: count) }
+    }
+
+    func leave(&var self, args: &Vector<SystemText>, stop: Stop, state: &var State) -> Result<Outcome, Stop> {
+        if args.len() > 1 {
+            guard let given = digits(args[1]) else { return self.fail(args[0].shown(), "{args[1].shown()}: not a number", &var state) }
+            state.status = given & 0xFF
+        }
+        stop
+    }
+
+    // `export` and `readonly`
+    func mark(&var self, args: &Vector<SystemText>, state: &var State) -> Result<Outcome, Stop> {
+        let name = args[0].shown()
+        let exports = name == "export"
+        var at = 1
+        if args.len() > at && args[at].is("-p") { at += 1 } else if args.len() > at && args[at].is("--") { at += 1 }
+        state.status = 0
+        if at == args.len() { return self.list(name, exports, &var state) }
+        for i in at..args.len() {
+            let word = args[i]
+            let equals = word.index_of("=")
+            let variable = word.substring(0, equals ?? word.len())
+            if not is_name(&variable.bytes()[..]) { return self.fail(name, "{variable.shown()}: not a name", &var state) }
+            if let place = equals { try state.set(variable, word.substring(place + 1, word.len())) catch { return self.fail(name, error.what, &var state) } }
+            if exports { state.export(variable) } else { state.fix(variable) }
+        }
+        return Outcome.Done
+    }
+
+    // `local NAME[=VALUE]...`: a variable that is the function's own until it ends.
+    func hide(&var self, args: &Vector<SystemText>, state: &var State) -> Result<Outcome, Stop> {
+        state.status = 0
+        if self.frames.is_empty() {
+            self.mistake("local", "it is for a function", &var state)
+            return Outcome.Done
+        }
+        for i in 1..args.len() {
+            let word = args[i]
+            let equals = word.index_of("=")
+            let name = word.substring(0, equals ?? word.len())
+            if not is_name(&name.bytes()[..]) {
+                self.mistake("local", "{name.shown()}: not a name", &var state)
+                return Outcome.Done
+            }
+            let old = state.variable(&name)
+            if let variable = old && variable.is_fixed {
+                self.mistake("local", "{name.shown()}: is read-only", &var state)
+                return Outcome.Done
+            }
+            let last = self.frames.len() - 1
+            var is_there = false
+            for kept in self.frames[last].iter() { if kept.name == name { is_there = true } }
+            if not is_there {
+                try! self.frames[last].push(Kept(name: name, variable: old))
+                // It has no value yet, but goes to programs as the other did.
+                let is_exported = if let variable = old { variable.is_exported } else { false }
+                state.restore(name, Variable(value: None, is_fixed: false, is_exported: is_exported))
+            }
+            if let place = equals { let _ = state.set(name, word.substring(place + 1, word.len())) }
+        }
+        return Outcome.Done
+    }
+
+    // Writes the variables that are marked so, as commands that would mark them again.
+    func list(&var self, name: String, exports: Bool, state: &var State) -> Result<Outcome, Stop> {
+        var text = Data()
+        for each in state.names().iter() {
+            guard let variable = state.variable(&each) else { continue }
+            if not (if exports { variable.is_exported } else { variable.is_fixed }) { continue }
+            add(&var text, "{name} ")
+            try! text.append(each.bytes())
+            if let value = variable.value {
+                add(&var text, "=")
+                try! text.append(quoted(value))
+            }
+            add(&var text, "\n")
+        }
+        self.write(name, text, &var state)
+        return Outcome.Done
+    }
+
+    func unset(&var self, args: &Vector<SystemText>, state: &var State) -> Result<Outcome, Stop> {
+        var is_function = false
+        var at = 1
+        while at < args.len() && args[at].starts_with("-") && args[at].len() > 1 {
+            let option = args[at].shown()
+            at += 1
+            match option {
+                case "-f" -> { is_function = true },
+                case "-v" -> { is_function = false },
+                case "--" -> { break },
+                case _ -> { return self.fail("unset", "unknown option {option}", &var state) }
+            }
+        }
+        state.status = 0
+        for i in at..args.len() {
+            if is_function {
+                let _ = self.functions.remove(args[i])
+                continue
+            }
+            if not is_name(&args[i].bytes()[..]) { return self.fail("unset", "{args[i].shown()}: not a name", &var state) }
+            try state.unset(args[i]) catch { return self.fail("unset", error.what, &var state) }
+        }
+        return Outcome.Done
+    }
+
+    func set(&var self, args: &Vector<SystemText>, state: &var State) -> Result<Outcome, Stop> {
+        state.status = 0
+        if args.len() == 1 {
+            var text = Data()
+            for each in state.names().iter() {
+                guard let value = state.value(&each) else { continue }
+                try! text.append(each.bytes())
+                add(&var text, "=")
+                try! text.append(quoted(value))
+                add(&var text, "\n")
+            }
+            self.write("set", text, &var state)
+            return Outcome.Done
+        }
+        var at = 1
+        var has_parameters = false
+        while at < args.len() {
+            let word = args[at].shown()
+            if word == "--" {
+                at += 1
+                has_parameters = true
+                break
+            }
+            let is_on = word.starts_with("-")
+            if word.len() < 2 || not (is_on || word.starts_with("+")) { break }
+            if word == "-o" || word == "+o" {
+                at += 1
+                if at == args.len() { return self.list_options(is_on, &var state) }
+                let long = args[at].shown()
+                guard let letter = option_letter(long) else { return self.fail("set", "-o {long}: not supported", &var state) }
+                state.set_option(letter, is_on)
+                at += 1
+                continue
+            }
+            for i in 1..word.len() {
+                let letter = word.substring(i, i + 1)
+                if not is_option(letter) { return self.fail("set", "{word.substring(0, 1)}{letter}: not supported", &var state) }
+                state.set_option(letter, is_on)
+            }
+            at += 1
+        }
+        if at == args.len() && not has_parameters { return Outcome.Done }
+        var parameters: Vector<SystemText> = []
+        for i in at..args.len() { try! parameters.push(args[i]) }
+        state.parameters = move parameters
+        return Outcome.Done
+    }
+
+    // `set -o` and `set +o`, which writes what would set them so again.
+    func list_options(&var self, in_words: Bool, state: &var State) -> Result<Outcome, Stop> {
+        var text = Data()
+        for letter in option_letters().iter() {
+            let is_on = state.has_option(letter)
+            let name = option_name(letter)
+            add(&var text, if in_words { "{name}\t{if is_on { "on" } else { "off" }}\n" } else { "set {if is_on { "-" } else { "+" }}o {name}\n" })
+        }
+        self.write("set", text, &var state)
+        return Outcome.Done
+    }
+
+    // MARK: Directories
+
+    // `pwd [-L | -P]`
+    func say_directory(&var self, args: &Vector<SystemText>, state: &var State) {
+        var is_physical = false
+        for i in 1..args.len() {
+            if args[i].is("-P") { is_physical = true } else if args[i].is("-L") { is_physical = false } else { return self.mistake("pwd", "{args[i].shown()}: not supported", &var state) }
+        }
+        var name: SystemText? = None
+        if not is_physical { name = state.value(&as_name("PWD")) }
+        if let way = name && not leads_here(way) { name = None }
+        if name.is_none() { name = physical() }
+        guard let found = name else { return self.mistake("pwd", "the directory has no name any more", &var state) }
+        var text = found.bytes()
+        try! text.push(0x0A)
+        state.status = 0
+        self.write("pwd", text, &var state)
+    }
+
+    // `cd [-L | -P] [DIRECTORY | -]`
+    func change_directory(&var self, args: &Vector<SystemText>, state: &var State) {
+        var is_physical = false
+        var at = 1
+        while at < args.len() && args[at].starts_with("-") && args[at].len() > 1 {
+            let option = args[at].shown()
+            at += 1
+            match option {
+                case "-P" -> { is_physical = true },
+                case "-L" -> { is_physical = false },
+                case "--" -> { break },
+                case _ -> { return self.mistake("cd", "{option}: not supported", &var state) }
+            }
+        }
+        state.status = 1
+        if args.len() > at + 1 { return self.complain("cd: more than one directory", &state) }
+        var target = if at < args.len() { args[at] } else { state.value(&as_name("HOME")) ?? as_name("") }
+        if target.is_empty() { return self.complain(if at < args.len() { "cd: a directory without a name" } else { "cd: HOME is not set" }, &state) }
+        // Whoever can't have known where it goes is told.
+        var is_told = target.is("-")
+        if is_told {
+            guard let old = state.value(&as_name("OLDPWD")) else { return self.complain("cd: OLDPWD is not set", &state) }
+            target = old
+        } else if let found = shortcut(target, state.value(&as_name("CDPATH"))) {
+            target = found
+            is_told = true
+        }
+        let before = state.value(&as_name("PWD"))
+        // The way there by its name: `..` after a link leads back to where the link is.
+        var way: SystemText? = None
+        if not is_physical {
+            if target.starts_with("/") { way = tidied(target) } else if let here = before && leads_here(here) { way = tidied(joined(joined(here, as_name("/")), target)) }
+        }
+        try Directory.set_current(Path(way ?? target)) catch { return self.complain("cd: {target.shown()}: {reason(error)}", &state) }
+        state.status = 0
+        if let old = before { let _ = state.set(as_name("OLDPWD"), old) }
+        if let name = way ?? physical() { let _ = state.set(as_name("PWD"), name) }
+        if is_told {
+            var text = (way ?? target).bytes()
+            try! text.push(0x0A)
+            self.write("cd", text, &var state)
+        }
+    }
+
+    // MARK: wait
+
+    // `wait [PROCESS...]`: the status is that of the last one, and 0 without any.
+    func wait(&var self, args: &Vector<SystemText>, state: &var State) {
+        state.status = 0
+        if args.len() == 1 {
+            while not self.jobs.is_empty() {
+                if let status = self.trapped() {
+                    state.status = status
+                    return
+                }
+                let _ = self.wait_a_moment(0)
+            }
+            self.ended.clear()
+            return
+        }
+        for i in 1..args.len() {
+            guard let id = digits(args[i]) else { return self.mistake("wait", "{args[i].shown()}: not the number of a process", &var state) }
+            // One that it doesn't know may have ended long ago.
+            state.status = self.status_of(id) ?? 127
+        }
+    }
+
+    func status_of(&var self, id: Int) -> Int? {
+        for i in 0..self.ended.len() { if self.ended[i].0 == id { return self.ended[i].1 } }
+        while {
+            var at = -1
+            for i in 0..self.jobs.len() { if self.jobs[i].pid() == id { at = i } }
+            if at < 0 { return None }
+            if let status = self.trapped() { return status }
+            if let status = self.wait_a_moment(at) { return status }
+        }
+    }
+
+    // Waits for the job at `at`, but not long, since a signal may come. Answers its status
+    // when it has ended.
+    func wait_a_moment(&var self, at: Int) -> Int? {
+        var status = 127
+        let asked = self.jobs[at].wait(timeout: Duration.ms(if self.watched == 0 { 10_000 } else { 20 }))
+        match asked {
+            case Ok(answer) -> { match answer { case Value(ended) -> { status = ended.shell_code() as Int }, case TimedOut -> { return None } } },
+            case Err(_) -> {}
+        }
+        try! self.ended.push((self.jobs[at].pid(), status))
+        let _ = self.jobs.remove(at: at)
+        status
+    }
+
+    /// Lets go of what has ended by itself, so that a long script leaves no dead processes.
+    public func tidy_jobs(&var self) {
+        var i = 0
+        while i < self.jobs.len() {
+            var status: Int? = None
+            if let asked = try? self.jobs[i].wait(timeout: Duration.ms(0)) { match asked { case Value(found) -> { status = found.shell_code() as Int }, case TimedOut -> {} } }
+            guard let found = status else {
+                i += 1
+                continue
+            }
+            try! self.ended.push((self.jobs[i].pid(), found))
+            let _ = self.jobs.remove(at: i)
+        }
+    }
+}
+
+/// Where a script is that is named without a slash, by a value of `PATH`. It need not be a
+/// program.
+public func script_path(name: SystemText, places: SystemText?) -> SystemText? {
+    if name.index_of("/").is_some() { return name }
+    guard let path = places else { return None }
+    var start = 0
+    for i in 0..=path.len() {
+        if i < path.len() && path.byte_at(i) != 0x3A { continue }
+        let place = path.substring(start, i)
+        start = i + 1
+        let found = if place.is_empty() { joined(as_name("./"), name) } else { joined(joined(place, as_name("/")), name) }
+        if let known = try? File.metadata(Path(found), follow_links: true) && known.kind == FileKind.File { return found }
+    }
+    None
+}
+
+func physical() -> SystemText? {
+    guard let here = try? Directory.current() else { return None }
+    try? here.to_system_text()
+}
+
+/// Whether a path leads to the directory that the shell is in.
+public func leads_here(path: SystemText) -> Bool {
+    if not path.starts_with("/") { return false }
+    guard let there = try? File.metadata(Path(path), follow_links: true) else { return false }
+    guard let here = try? File.metadata(Path("."), follow_links: true) else { return false }
+    there.is_same_file(&here)
+}
+
+// Whether a path leads to a directory, by a link too.
+func is_directory(path: SystemText) -> Bool {
+    guard let data = try? File.metadata(Path(path), follow_links: true) else { return false }
+    data.kind == FileKind.Directory
+}
+
+// A path without `.` and `..`, or `None` when what stands before a `..` is no directory.
+func tidied(path: SystemText) -> SystemText? {
+    var kept: Vector<SystemText> = []
+    for part in components(path).iter() {
+        if part.is_empty() || part.is(".") { continue }
+        if not part.is("..") {
+            try! kept.push(part)
+            continue
+        }
+        if not is_directory(whole(&kept)) { return None }
+        let _ = kept.pop()
+    }
+    whole(&kept)
+}
+
+func whole(parts: &Vector<SystemText>) -> SystemText {
+    if parts.is_empty() { return as_name("/") }
+    var path = as_name("")
+    for part in parts.iter() { path = joined(joined(path, as_name("/")), part) }
+    path
+}
+
+// The directory that `CDPATH` leads to, unless `target` says itself where it begins.
+func shortcut(target: SystemText, places: SystemText?) -> SystemText? {
+    guard let list = places else { return None }
+    let first = components(target)[0]
+    if first.is_empty() || first.is(".") || first.is("..") { return None }
+    var start = 0
+    for i in 0..=list.len() {
+        if i < list.len() && list.byte_at(i) != 0x3A { continue }
+        let place = list.substring(start, i)
+        start = i + 1
+        // An empty one is here, where it would be found anyway.
+        if place.is_empty() || place.is(".") { if is_directory(target) { return None } else { continue } }
+        let found = joined(joined(place, as_name("/")), target)
+        if is_directory(found) { return found }
+    }
+    None
+}
+
+/// Whether `set` has an option of this letter.
+public func is_option(letter: String) -> Bool { option_letters().contains(&letter) }
+
+func option_letters() -> Vector<String> { ["a", "C", "e", "f", "n", "u", "x"] }
+
+func option_name(letter: String) -> String {
+    match letter {
+        case "a" -> "allexport", case "C" -> "noclobber", case "e" -> "errexit", case "f" -> "noglob", case "n" -> "noexec", case "u" -> "nounset",
+        case _ -> "xtrace"
+    }
+}
+
+/// The letter of an option by its name, if there is one.
+public func option_letter(name: String) -> String? {
+    for letter in option_letters().iter() { if option_name(letter) == name { return letter } }
+    None
+}

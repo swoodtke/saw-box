@@ -20,6 +20,8 @@ func bytes(text: String) -> Data { try! text.to_data() }
 struct Echo: NoCopy { count: Int }
 
 extension Echo: Substituter {
+    func is_stopped(&self) -> Bool { false }
+
     func output(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError> {
         self.count += 1
         var text = Data()

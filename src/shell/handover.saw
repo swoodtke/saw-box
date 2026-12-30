@@ -1,0 +1,145 @@
+//! What a shell gives to one that is to go on in its place, as for `( … )`.
+//!
+//! It is a text of entries, each with a letter in front and a NUL behind, for no value
+//! can hold one. The files of the shell go by themselves, under their numbers.
+
+import std.data.{Data}
+import std.path.{SystemText}
+import std.process.{Process}
+import names.{as_name}
+import printer.{printed}
+import reader.{Reader}
+import shell.{Shell}
+import signals.{CONDITIONS}
+import state.{State, Variable}
+import tree.{Command}
+
+// So that a file which happens to have the number is not taken for a handover.
+func mark() -> Data { bytes("sawbox subshell") }
+
+// `=`, which no name has in it.
+static EQUALS: UInt8 = 0x3D
+
+/// All that `shell` and `state` hold, and `script`, which is to be run.
+public func packed(shell: &Shell, state: &State, script: Data) -> Data {
+    var text = Data()
+    try! text.append(mark())
+    try! text.push(0)
+    entry(&var text, "o", state.option_letters())
+    entry(&var text, "n", state.name.bytes())
+    entry(&var text, "s", bytes("{state.status}"))
+    entry(&var text, "p", bytes("{state.process}"))
+    entry(&var text, "l", bytes("{state.line}"))
+    entry(&var text, "c", bytes("{shell.calls}"))
+    // What was hidden is of no use there, where the function never ends.
+    if not shell.frames.is_empty() { entry(&var text, "w", Data()) }
+    entry(&var text, "t", bytes("{shell.conditions}"))
+    if shell.loops > 0 { entry(&var text, "k", bytes("{shell.loops}")) }
+    if let process = state.background { entry(&var text, "b", bytes("{process}")) }
+    for i in 0..state.parameters.len() { entry(&var text, "a", state.parameters[i].bytes()) }
+    for name in state.names().iter() {
+        guard let variable = state.variable(&name) else { continue }
+        let marks = (if variable.is_fixed { 1 } else { 0 }) + (if variable.is_exported { 2 } else { 0 }) + (if variable.value.is_some() { 4 } else { 0 })
+        entry(&var text, "v{marks}", pair(name, (variable.value ?? as_name("")).bytes()))
+    }
+    // After the variables, for `OPTIND` begins it anew.
+    entry(&var text, "g", bytes("{state.option_place}"))
+    // Sorted, so that the same shell always gives the same text.
+    var functions: Vector<SystemText> = []
+    for (name, _) in shell.functions.iter() { try! functions.push(name) }
+    functions.sort()
+    for name in functions.iter() { if let body = shell.functions.get(name) { entry(&var text, "f", pair(name, printed(&body.value()))) } }
+    for (name, value) in shell.aliases.all().iter() { entry(&var text, "i", pair(name, value)) }
+    for i in 0..CONDITIONS { if let action = shell.traps[i] { entry(&var text, "r{i}", action.bytes()) } }
+    try! text.push(0x78)
+    try! text.append(script)
+    text
+}
+
+func bytes(text: String) -> Data { try! text.to_data() }
+
+func pair(name: SystemText, value: Data) -> Data {
+    var text = name.bytes()
+    try! text.push(EQUALS)
+    try! text.append(value)
+    text
+}
+
+func entry(text: &var Data, mark: String, value: Data) {
+    for byte in mark.bytes() { try! text.push(byte as UInt8) }
+    try! text.append(value)
+    try! text.push(0)
+}
+
+/// Fills a new shell and its state with what `packed` made, and returns the script.
+/// `None` when `text` is something else.
+public func unpack(text: Data, shell: &var Shell, state: &var State) -> Data? {
+    let mark = mark()
+    if text.len() <= mark.len() { return None }
+    for i in 0..mark.len() { if text[i] != mark[i] { return None } }
+    state.forget()
+    var at = mark.len() + 1
+    while at < text.len() {
+        let kind = text[at]
+        if kind == 0x78 { return text.slice(at + 1, text.len()) }
+        var end = at
+        while end < text.len() && text[end] != 0 { end += 1 }
+        let value = text.slice(at + 1, end)!
+        at = end + 1
+        match kind {
+            case 0x6F -> { for i in 0..value.len() { state.set_option(try! value.slice(i, i + 1)!.to_string(), true) } },
+            case 0x6E -> { state.name = try! SystemText(value) },
+            case 0x73 -> { state.status = number(value) },
+            case 0x70 -> { state.process = if value.len() == 1 && value[0] == 0x30 { Process.id() } else { number(value) } },
+            case 0x77 -> { try! shell.frames.push([]) },
+            case 0x74 -> { shell.conditions = number(value) },
+            case 0x63 -> { shell.calls = number(value) },
+            // `break` and `continue` leave the whole of a subshell in a loop.
+            case 0x6B -> { shell.loops = number(value) },
+            case 0x67 -> { state.option_place = number(value) },
+            case 0x6C -> {
+                state.line = number(value)
+                // 0 is for a script of its own, which counts its lines.
+                shell.keeps_line = state.line > 0
+            },
+            case 0x62 -> { state.background = number(value) },
+            case 0x61 -> { try! state.parameters.push(try! SystemText(value)) },
+            case 0x76 -> {
+                let marks = value[0] as Int - 0x30
+                let (name, rest) = parted(value.slice(1, value.len())!)
+                let held: SystemText? = if (marks & 4) != 0 { try! SystemText(rest) } else { None }
+                state.restore(name, Variable(value: held, is_fixed: (marks & 1) != 0, is_exported: (marks & 2) != 0))
+            },
+            case 0x66 -> {
+                let (name, rest) = parted(value)
+                if let body = read_body(rest) { shell.functions[name] = body }
+            },
+            case 0x72 -> {
+                shell.traps[value[0] as Int - 0x30] = try! SystemText(value.slice(1, value.len())!)
+                shell.shows_old_traps = true
+            },
+            case 0x69 -> {
+                let (name, rest) = parted(value)
+                shell.aliases.set(name, rest)
+            },
+            case _ -> { return None }
+        }
+    }
+    None
+}
+
+func number(value: Data) -> Int { (try! value.to_string()).to_int() ?? 0 }
+
+func parted(value: Data) -> (SystemText, Data) {
+    var at = 0
+    while value[at] != EQUALS { at += 1 }
+    (try! SystemText(value.slice(0, at)!), value.slice(at + 1, value.len())!)
+}
+
+// The body of a function, by way of a definition.
+func read_body(text: Data) -> Arc<Command>? {
+    var definition = bytes("f() ")
+    try! definition.append(text)
+    let script = try Reader(text: definition).read_all() catch { return None }
+    match script.items[0].parts[0].pipeline.commands[0].body { case Function(_, body) -> body, case _ -> None }
+}

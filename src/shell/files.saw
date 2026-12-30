@@ -1,0 +1,200 @@
+//! The open files of a shell, by number, and what a redirection makes of them.
+//!
+//! The shell never moves its own standard streams. A command gets a copy of the
+//! table with its redirections made in it, so nothing has to be put back after it.
+
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
+import std.process.{Command}
+import std.systemerror.{SystemError, SystemErrorKind}
+import input.{reason}
+import streams.{Output}
+import expansion.{Substituter, expand_single}
+import opening.{Opening, document, open_file}
+import state.{ExpansionError, State}
+import tree.{Redirection}
+
+// The first number that is no standard stream.
+static FIRST_OTHER: Int = 3
+// POSIX leaves the numbers from 10 on to the shell.
+static FIRST_HIDDEN: Int = 10
+// The last number that a file is looked for under which the program was started with.
+static LAST_GIVEN: Int = 255
+
+// A number, and its file or `None` for one that was closed. `is_own` says that it is
+// the shell's own standard stream, which a program has without being given it.
+@synthesize
+struct Slot: Copy { number: Int, file: Arc<File>?, is_own: Bool }
+
+/// A table from number to open file.
+public struct Files: NoCopy { private slots: Vector<Slot> }
+
+extension Files {
+    /// The three standard streams of the program itself.
+    public init() -> Files {
+        Files(slots: [
+            Slot(number: 0, file: try! Arc(value: File.stdin()), is_own: true),
+            Slot(number: 1, file: try! Arc(value: File.stdout()), is_own: true),
+            Slot(number: 2, file: try! Arc(value: File.stderr()), is_own: true)
+        ])
+    }
+
+    /// Takes over the files above 2 that the program was started with, so that what it
+    /// starts gets them too.
+    public func take_given(&var self) {
+        for number in FIRST_OTHER..=LAST_GIVEN { if let given = try? File.inherited(number: number) { self.set(number, try! Arc(value: move given)) } }
+    }
+
+    /// Another table of the same open files. A change to one is none to the other.
+    public func copied(&self) -> Files { Files(slots: self.slots.copy()) }
+
+    /// The file with a number, or `None` where none is open.
+    public func file(&self, number: Int) -> Arc<File>? {
+        for i in 0..self.slots.len() { if self.slots[i].number == number { return self.slots[i].file } }
+        None
+    }
+
+    /// Whether the standard streams are those of the program itself.
+    public func are_own(&self) -> Bool {
+        for i in 0..self.slots.len() { if self.slots[i].number < FIRST_OTHER && not self.slots[i].is_own { return false } }
+        true
+    }
+
+    /// A number that no file has, for one that a script is not to find.
+    public func free_number(&self) -> Int {
+        var number = FIRST_HIDDEN
+        while self.file(number).is_some() { number += 1 }
+        number
+    }
+
+    /// Gives a number a file, or closes it.
+    public func set(&var self, number: Int, file: Arc<File>?) {
+        let slot = Slot(number: number, file: file, is_own: false)
+        for i in 0..self.slots.len() {
+            if self.slots[i].number == number {
+                self.slots[i] = slot
+                return
+            }
+        }
+        try! self.slots.push(slot)
+    }
+
+    /// Output to the file with a number, for a command that runs in the shell.
+    public func output(&self, number: Int) -> Result<Output, SystemError> {
+        guard let file = self.file(number) else { return Output.closed() }
+        Output.to(try file.value().duplicate())
+    }
+
+    /// Has a program that is to be started get every file of the table.
+    public func give(&self, command: &var Command) -> Result<Void, ExpansionError> {
+        for i in 0..self.slots.len() {
+            let slot = self.slots[i]
+            if slot.is_own { continue }
+            guard let file = slot.file else {
+                // One above 2 is not there unless it is given.
+                if slot.number >= FIRST_OTHER { continue }
+                return ExpansionError(what: "{slot.number}: a program can't be started with it closed: not supported")
+            }
+            let given = match slot.number {
+                case 0 -> command.redirect_stdin(from: &file.value()),
+                case 1 -> command.redirect_stdout(to: &file.value()),
+                case 2 -> command.redirect_stderr(to: &file.value()),
+                case _ -> hand_on(&file.value(), slot.number, &var command)
+            }
+            try given catch { return ExpansionError(what: "{slot.number}: {reason(error)}") }
+        }
+        return
+    }
+
+    /// Makes one redirection.
+    public func redirect(&var self, redirection: &Redirection, state: &var State, runner: &var any Substituter) -> Result<Void, ExpansionError> {
+        match redirection.target {
+            case Read(path) -> {
+                let name = try expand_single(&path, &var state, &var runner)
+                self.open(redirection.number ?? 0, name, Opening.Reading, &runner)
+            },
+            case Write(path, is_forced) -> {
+                let name = try expand_single(&path, &var state, &var runner)
+                if state.has_option("C") && not is_forced { return self.open_new(redirection.number ?? 1, name, &runner) }
+                self.open(redirection.number ?? 1, name, Opening.Writing, &runner)
+            },
+            case Append(path) -> {
+                let name = try expand_single(&path, &var state, &var runner)
+                self.open(redirection.number ?? 1, name, Opening.Appending, &runner)
+            },
+            case ReadWrite(path) -> {
+                let name = try expand_single(&path, &var state, &var runner)
+                self.open(redirection.number ?? 0, name, Opening.Both, &runner)
+            },
+            case Same(word, is_output) -> {
+                let name = try expand_single(&word, &var state, &var runner)
+                let number = redirection.number ?? (if is_output { 1 } else { 0 })
+                if name.is("-") {
+                    self.set(number, None)
+                    return
+                }
+                guard let other = as_number(name) else { return ExpansionError(what: "{name.shown()}: not the number of an open file") }
+                guard let file = self.file(other) else { return ExpansionError(what: "{other}: Bad file descriptor") }
+                if other != number { self.set(number, file) }
+                return
+            },
+            case Text(word) -> {
+                var text = (try expand_single(&word, &var state, &var runner)).bytes()
+                try! text.push(0x0A)
+                let file = try document(text) catch { return ExpansionError(what: "<<<: {reason(error)}") }
+                self.set(redirection.number ?? 0, try! Arc(value: move file))
+                return
+            },
+            case Both(path, is_append) -> {
+                let name = try expand_single(&path, &var state, &var runner)
+                if is_append { try self.open(1, name, Opening.Appending, &runner) } else if state.has_option("C") { try self.open_new(1, name, &runner) } else { try self.open(1, name, Opening.Writing, &runner) }
+                self.set(2, self.file(1))
+                return
+            },
+            case Document(body) -> {
+                let text = try expand_single(&body, &var state, &var runner)
+                let number = redirection.number ?? 0
+                let file = try document(text.bytes()) catch { return ExpansionError(what: "a here-document: {reason(error)}") }
+                self.set(number, try! Arc(value: move file))
+                return
+            }
+        }
+    }
+
+    func open(&var self, number: Int, name: SystemText, opening: Opening, runner: &any Substituter) -> Result<Void, ExpansionError> {
+        let opened = try open_file(name, opening, { [&runner] in runner.is_stopped() }) catch { return ExpansionError(what: "{name.shown()}: {reason(error)}") }
+        guard let file = move opened else { return ExpansionError(what: "{name.shown()}: Interrupted system call") }
+        self.set(number, try! Arc(value: move file))
+        return
+    }
+
+    // Opens a file for `>` under `set -C`, which empties no file that is there. What is
+    // no file, such as `/dev/null`, has nothing to lose.
+    func open_new(&var self, number: Int, name: SystemText, runner: &any Substituter) -> Result<Void, ExpansionError> {
+        let made = File.create_new(Path(name))
+        match move made {
+            case Ok(file) -> { self.set(number, try! Arc(value: move file)) },
+            case Err(error) -> {
+                if error.kind() != SystemErrorKind.AlreadyExists { return ExpansionError(what: "{name.shown()}: {reason(error)}") }
+                if let known = try? File.metadata(Path(name)) && known.kind == FileKind.File {
+                    return ExpansionError(what: "{name.shown()}: the file is there, and set -C keeps it")
+                }
+                return self.open(number, name, Opening.Writing, &runner)
+            }
+        }
+        return
+    }
+}
+
+func hand_on(file: &File, number: Int, command: &var Command) -> Result<Void, SystemError> {
+    let copy = try file.duplicate()
+    try! command.pass(move copy, number: number)
+    return
+}
+
+// A number written in digits alone.
+func as_number(text: SystemText) -> Int? {
+    if text.is_empty() { return None }
+    for i in 0..text.len() { if text.byte_at(i) < 0x30 || text.byte_at(i) > 0x39 { return None } }
+    text.shown().to_int()
+}

@@ -1,0 +1,182 @@
+//! `sh`, as a program is started by that name, and as a subshell starts itself.
+
+import std.data.{Data}
+import std.directory.{Directory}
+import std.env.{Env}
+import std.file.{File}
+import std.path.{Path, SystemText}
+import std.process.{Process}
+import std.systemerror.{SystemError}
+import input.{Input, reason}
+import names.{as_name}
+import builtins.{is_option, leads_here, option_letter, script_path}
+import handover.{unpack}
+import runner.{Runner, subshell_argument}
+import source.{LineSource}
+import state.{State}
+import tree.{is_name}
+
+// The status of a script that is not there, and of a mistake in the arguments.
+static NOT_THERE: Int = 127
+static BAD_USE: Int = 2
+
+// A script that comes from standard input, a byte at a time: what follows a command
+// may be for the command to read.
+struct Typed: NoCopy { file: File }
+
+extension Typed: LineSource {
+    func next_line(&var self, continues: Bool) -> Result<Data, SystemError> {
+        var line = Data()
+        while {
+            let piece = try self.file.read(size: 1)
+            if piece.is_empty() { return line }
+            try! line.append(piece)
+            if piece[0] == 0x0A { return line }
+        }
+    }
+}
+
+/// Goes on as the subshell of another shell, when `argument` says so and the file that it
+/// names is there. `None` when it is an argument like any other.
+public func run_subshell(argument: SystemText) -> Int? {
+    let front = subshell_argument(0)
+    let start = front.substring(0, front.len() - 1)
+    let shown = argument.shown()
+    if not shown.starts_with(start) { return None }
+    guard let number = shown.substring(start.len(), shown.len()).to_int() else { return None }
+    guard var file = try? File.inherited(number: number) else { return None }
+    guard let text = try? read_all(&var file) else { return None }
+    try file.close() catch { return None }
+    var runner = Runner()
+    var state = State(as_name("sh"))
+    guard let script = unpack(text, &var runner.shell, &var state) else { return None }
+    runner.shell.program = own_program()
+    runner.shell.files.take_given()
+    let _ = runner.run_text(script, state.line.max(1), &var state)
+    runner.run_exit_trap(&var state)
+    state.status
+}
+
+func read_all(file: &var File) -> Result<Data, SystemError> {
+    var text = Data()
+    while {
+        let piece = try file.read(size: 1 << 16)
+        if piece.is_empty() { return text }
+        try! text.append(piece)
+    }
+}
+
+// The file of this program. Where the system can't tell, it is what it was started as,
+// in full, since the shell goes to other directories.
+func own_program() -> String {
+    try Env.executable_path() catch {
+        guard let args = try? Env.system_args() else { return "sh" }
+        if args.is_empty() { return "sh" }
+        let name = args[0].shown()
+        if name.starts_with("/") || not name.contains("/") { return name }
+        if let here = try? Directory.current() { here.join(name).shown() } else { name }
+    }
+}
+
+/// `sh [-aCefnux] [-o OPTION] [-c SCRIPT [NAME [ARGUMENT...]] | FILE [ARGUMENT...] | -s [ARGUMENT...]]`:
+/// runs a script, from standard input when none is named. `name` is what the shell was
+/// started as.
+public func run_shell(name: SystemText, args: &[SystemText]) -> Int {
+    var runner = Runner()
+    var state = State(name)
+    runner.shell.program = own_program()
+    runner.shell.files.take_given()
+    state.process = Process.id()
+    var takes_text = false
+    var takes_input = false
+    var at = 0
+    while at < args.len() {
+        let word = args[at].shown()
+        if word == "-" || word == "--" {
+            at += 1
+            break
+        }
+        let is_on = word.starts_with("-")
+        if word.len() < 2 || not (is_on || word.starts_with("+")) { break }
+        if (word == "-o" || word == "+o") && at + 1 < args.len() && let letter = option_letter(args[at + 1].shown()) {
+            state.set_option(letter, is_on)
+            at += 2
+            continue
+        }
+        for i in 1..word.len() {
+            let letter = word.substring(i, i + 1)
+            if letter == "c" && is_on { takes_text = true } else if letter == "s" && is_on { takes_input = true } else if is_option(letter) { state.set_option(letter, is_on) } else {
+                runner.shell.complain_plainly("{word.substring(0, 1)}{letter}: not supported", &state)
+                return BAD_USE
+            }
+        }
+        at += 1
+    }
+    take_environment(&var state)
+    if takes_text {
+        if at == args.len() {
+            runner.shell.complain_plainly("-c: no script", &state)
+            return BAD_USE
+        }
+        let script = args[at].bytes()
+        at += 1
+        if at < args.len() {
+            state.name = args[at]
+            at += 1
+        }
+        take_parameters(&args, at, &var state)
+        let _ = runner.run_text(script, 1, &var state)
+        runner.run_exit_trap(&var state)
+        return state.status
+    }
+    if not takes_input && at < args.len() {
+        let file = args[at]
+        take_parameters(&args, at + 1, &var state)
+        guard let script = script_of(file, &var runner, &state) else { return NOT_THERE }
+        state.name = file
+        let _ = runner.run_text(script, 1, &var state)
+        runner.run_exit_trap(&var state)
+        return state.status
+    }
+    take_parameters(&args, at, &var state)
+    let _ = runner.run_source(Box<any LineSource>.make(Typed(file: File.stdin())), 1, &var state)
+    runner.run_exit_trap(&var state)
+    state.status
+}
+
+func take_parameters(args: &[SystemText], from: Int, state: &var State) { for i in from..args.len() { try! state.parameters.push(args[i]) } }
+
+func script_of(name: SystemText, runner: &var Runner, state: &State) -> Data? {
+    // One that isn't here may be a command.
+    var path = name
+    if (try? File.metadata(Path(name), follow_links: true)).is_none() && let found = script_path(name, state.value(&as_name("PATH"))) { path = found }
+    var input = try Input.open(path) catch {
+        runner.shell.complain_plainly("{name.shown()}: {reason(error)}", &state)
+        return None
+    }
+    var text = Data()
+    while {
+        let piece = try input.read() catch {
+            runner.shell.complain_plainly("{name.shown()}: {reason(error)}", &state)
+            return None
+        }
+        if piece.is_empty() { return text }
+        try! text.append(piece)
+    }
+}
+
+// Every variable of the environment is one of the shell's, but for `IFS`, by which
+// somebody could have a script split its words where its writer did not think of it.
+func take_environment(state: &var State) {
+    if let all = try? Env.variables() {
+        for each in all.iter() {
+            if not is_name(&each.name.bytes()[..]) || each.name.is("IFS") { continue }
+            let _ = state.set(each.name, each.value)
+            state.export(each.name)
+        }
+    }
+    if let own = try? Process.identity() { let _ = state.set(as_name("PPID"), as_name("{own.parent}")) }
+    // The way that led here is kept, links and all, if it still leads here.
+    if let given = state.value(&as_name("PWD")) && leads_here(given) { return }
+    if let here = try? Directory.current() && let name = try? here.to_system_text() { let _ = state.set(as_name("PWD"), name) }
+}

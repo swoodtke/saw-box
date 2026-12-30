@@ -1,0 +1,982 @@
+//! Runs what the reader has read.
+
+import std.data.{Data}
+import std.file.{File}
+import std.path.{Path, SystemText}
+import std.process as process
+import std.process.{Child, ExitStatus, Process}
+import std.signal.{Signal, SystemSignal}
+import std.systemerror.{SystemErrorKind}
+import std.task.{yield_now}
+import input.{Input, reason}
+import names.{as_name, joined}
+import patterns.{matches}
+import commands.test.{binary, unary}
+import launching.{pass_ignored}
+import regex.{Regex, Syntax}
+import arithmetic.{evaluate}
+import asking.{find_program, usual_path}
+import builtins.{Outcome}
+import kinds.{Builtin, builtin}
+import expansion.{Substituter, expand, expand_assignment, expand_declared, expand_pattern, expand_single, expand_word}
+import files.{Files}
+import handover.{packed}
+import opening.{document}
+import printer.{printed}
+import reader.{Reader, assigned}
+import shell.{Shell, Stop, quoted}
+import signals.{AT_EXIT, CONDITIONS, INTERRUPT, condition_name, condition_number}
+import source.{LineSource, Text}
+import state.{ExpansionError, Kept, State}
+import tree.{Assignment, Body, Command, Item, Otherwise, Pipeline, Question, Redirection, Script, Word, continues_name}
+
+/// The status of a command that is not there, and of one that can't be run.
+static NOT_FOUND: Int = 127
+static NOT_RUN: Int = 126
+/// How deep functions may call each other.
+static DEEPEST_CALL: Int = 200
+// How many commands may be inside each other, those of a function in the one that calls
+// it. They take two thirds of a stack of 1 MB, which is what sawos gives.
+static DEEPEST_COMMAND: Int = 300
+// As how many commands a text counts that is read and run inside one, as by `eval`.
+static TEXT_DEPTH: Int = 3
+// How much of what a command writes is read at once.
+static PIECE: Int = 1 << 16
+
+/// What runs a script in a shell.
+public struct Runner: NoCopy { shell: Shell }
+
+extension Runner: Substituter {
+    func output(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError> {
+        let text = try self.gathered(&script, &var state)
+        self.shell.has_substituted = true
+        text
+    }
+
+    func is_stopped(&self) -> Bool { self.shell.trapped().is_some() }
+}
+
+extension Runner {
+    /// One with a new shell.
+    public init() -> Runner { Runner(shell: Shell()) }
+
+    /// Runs `script`. The status is in `state` when it has ended.
+    public func run(&var self, script: &Script, state: &var State) -> Result<Void, Stop> {
+        for i in 0..script.items.len() {
+            try self.run_item(&script.items[i], &var state)
+            if self.shell.watched != 0 { try self.run_traps(&var state) }
+        }
+        return
+    }
+
+    // Runs the actions for the signals that have come.
+    func run_traps(&var self, state: &var State) -> Result<Void, Stop> {
+        // The tasks have their turn, for one of them may have a note to make.
+        yield_now()
+        if self.shell.board.arrived() == 0 { return }
+        for i in 1..CONDITIONS {
+            if not self.shell.board.take(i) { continue }
+            guard let action = self.shell.action(i) else { continue }
+            // The status goes on as it was, and `exit` in an action has it too.
+            let status = state.status
+            try self.run_inside(action.bytes(), state.line, &var state)
+            state.status = status
+        }
+        return
+    }
+
+    /// Runs the action for the end of the shell, once.
+    public func run_exit_trap(&var self, state: &var State) {
+        let status = state.status
+        // What came last is seen to first.
+        if self.shell.watched != 0 { let _ = self.run_traps(&var state) }
+        guard let action = self.shell.action(AT_EXIT) else { return }
+        self.shell.traps[AT_EXIT] = None
+        state.status = status
+        let ended = self.run_text(action.bytes(), state.line, &var state)
+        // Its own `exit` says how the shell ends.
+        match ended { case Err(_) -> {}, case Ok(_) -> { state.status = status } }
+    }
+
+    func run_item(&var self, item: &Item, state: &var State) -> Result<Void, Stop> {
+        if item.is_background { return self.start_aside(&item, &var state) }
+        for i in 0..item.parts.len() {
+            let is_wanted = match item.parts[i].condition {
+                case Always -> true,
+                case AfterSuccess -> state.status == 0,
+                case AfterFailure -> state.status != 0
+            }
+            if not is_wanted { continue }
+            // `set -e` lets the failure pass of what something else goes by.
+            let is_asked = i + 1 < item.parts.len() || item.parts[i].pipeline.is_negated
+            if is_asked { self.shell.conditions += 1 }
+            let ended = self.run_pipeline(&item.parts[i].pipeline, &var state)
+            if is_asked { self.shell.conditions -= 1 }
+            try ended
+            if state.status != 0 && not is_asked && self.shell.conditions == 0 && state.has_option("e") && can_end(&item.parts[i].pipeline) { return Stop.Exit }
+        }
+        return
+    }
+
+    // Starts what stands before a `&`, and goes on.
+    func start_aside(&var self, item: &Item, state: &var State) -> Result<Void, Stop> {
+        self.shell.tidy_jobs()
+        let outer = self.shell.files.copied()
+        // It has no part in what the shell reads.
+        if let nothing = try? File.open(Path("/dev/null")) { self.shell.files.set(0, try! Arc(value: move nothing)) }
+        self.shell.is_background = true
+        let is_one = item.parts.len() == 1 && not item.parts[0].pipeline.is_negated && item.parts[0].pipeline.commands.len() == 1
+        let started = if is_one { self.start_apart(&item.parts[0].pipeline.commands[0], &var state) } else { self.start_subshell(printed(&item), &var state) }
+        // One that can't be started has a number too, for whoever asks how it went.
+        let started_after_all = if started.is_some() { move started } else { self.start_subshell(as_name("exit {state.status}").bytes(), &var state) }
+        self.shell.is_background = false
+        self.shell.files = move outer
+        guard let child = move started_after_all else { return }
+        state.background = child.pid()
+        state.status = 0
+        try! self.shell.jobs.push(move child)
+        return
+    }
+
+    // Runs a script whose status decides something.
+    func ask(&var self, script: &Script, state: &var State) -> Result<Void, Stop> {
+        self.shell.conditions += 1
+        let ended = self.run(&script, &var state)
+        self.shell.conditions -= 1
+        ended
+    }
+
+    func run_pipeline(&var self, pipeline: &Pipeline, state: &var State) -> Result<Void, Stop> {
+        if pipeline.commands.len() > 1 { self.run_pipe(&pipeline, &var state) } else { try self.run_command(&pipeline.commands[0], &var state) }
+        if pipeline.is_negated { state.status = if state.status == 0 { 1 } else { 0 } }
+        return
+    }
+
+    func run_command(&var self, command: &Command, state: &var State) -> Result<Void, Stop> {
+        // `set -n` may stand in the middle of a line.
+        if state.has_option("n") { return }
+        if not self.shell.keeps_line { state.line = command.line }
+        if self.shell.depth >= DEEPEST_COMMAND { return self.shell.give_up("more than {DEEPEST_COMMAND} commands inside each other", &var state) }
+        self.shell.depth += 1
+        let ended = self.run_any(&command, &var state)
+        self.shell.depth -= 1
+        ended
+    }
+
+    func run_any(&var self, command: &Command, state: &var State) -> Result<Void, Stop> {
+        match command.body {
+            case Simple(assignments, words) -> { return self.run_simple(&assignments, &words, &command.redirections, &var state) },
+            case Function(name, body) -> {
+                self.shell.functions[name] = body
+                state.status = 0
+                return
+            },
+            case _ -> {}
+        }
+        if command.redirections.is_empty() { return self.run_compound(&command.body, &var state) }
+        let outer = self.shell.files.copied()
+        if not self.redirect(&command.redirections, &var state) {
+            self.shell.files = move outer
+            return
+        }
+        let ended = self.run_compound(&command.body, &var state)
+        self.shell.files = move outer
+        ended
+    }
+
+    // Makes redirections in the files of the shell. One that fails is complained of, and
+    // leaves the status 1.
+    func redirect(&var self, redirections: &Vector<Redirection>, state: &var State) -> Bool {
+        // The files are the ones that an expansion among them sees, too.
+        for i in 0..redirections.len() {
+            var files = self.shell.files.copied()
+            try files.redirect(&redirections[i], &var state, &var self) catch {
+                self.shell.complain(error.what, &state)
+                state.status = 1
+                return false
+            }
+            self.shell.files = move files
+        }
+        true
+    }
+
+    // MARK: Compound commands
+
+    func run_compound(&var self, body: &Body, state: &var State) -> Result<Void, Stop> {
+        match body {
+            case Group(script) -> self.run(&script, &var state),
+            case Test(question) -> {
+                let answer = try self.answer(&question, &var state) catch {
+                    self.shell.complain("[[: {error.what}", &state)
+                    state.status = 2
+                    return
+                }
+                state.status = if answer { 0 } else { 1 }
+                return
+            },
+            case Arithmetic(expression) -> {
+                state.status = 1
+                let text = try expand_single(&expression, &var state, &var self) catch {
+                    self.shell.complain(error.what, &state)
+                    return
+                }
+                let value = try evaluate(text.bytes(), &var state) catch {
+                    self.shell.complain(error.what, &state)
+                    return
+                }
+                if value != 0 { state.status = 0 }
+                return
+            },
+            case Subshell(script) -> {
+                let started = self.start_subshell(printed(&script), &var state)
+                self.finish(move started, &var state)
+                return
+            },
+            case If(arms, otherwise) -> {
+                for i in 0..arms.len() {
+                    try self.ask(&arms[i].condition, &var state)
+                    if state.status == 0 { return self.run(&arms[i].script, &var state) }
+                }
+                if let script = otherwise { return self.run(&script, &var state) }
+                state.status = 0
+                return
+            },
+            case Loop(is_until, condition, script) -> {
+                self.shell.loops += 1
+                let ended = self.run_loop(is_until, &condition, &script, &var state)
+                self.shell.loops -= 1
+                ended
+            },
+            case For(name, words, script) -> {
+                var values: Vector<SystemText> = state.parameters.copy()
+                if let given = words { values = try expand(&given, &var state, &var self) catch { return self.shell.give_up(error.what, &var state) } }
+                if values.is_empty() { state.status = 0 }
+                self.shell.loops += 1
+                let ended = self.run_for(name, &values, &script, &var state)
+                self.shell.loops -= 1
+                ended
+            },
+            case Case(subject, choices) -> {
+                let text = try expand_single(&subject, &var state, &var self) catch { return self.shell.give_up(error.what, &var state) }
+                // The script sees the status from before, and one that is empty leaves 0.
+                var has_run = false
+                var is_chosen = false
+                for i in 0..choices.len() {
+                    for j in 0..choices[i].patterns.len() {
+                        if is_chosen { break }
+                        let pattern = try expand_pattern(&choices[i].patterns[j], &var state, &var self) catch { return self.shell.give_up(error.what, &var state) }
+                        is_chosen = matches(&pattern[..], &text.bytes()[..])
+                    }
+                    if not is_chosen { continue }
+                    if not choices[i].script.items.is_empty() { has_run = true }
+                    try self.run(&choices[i].script, &var state)
+                    if not choices[i].falls_through { break }
+                }
+                if not has_run { state.status = 0 }
+                return
+            },
+            case _ -> { return }
+        }
+    }
+
+    // The answer to `[[ … ]]`.
+    func answer(&var self, question: &Question, state: &var State) -> Result<Bool, ExpansionError> {
+        match question {
+            case Text(word) -> not (try expand_single(&word, &var state, &var self)).is_empty(),
+            case Not(parts) -> not (try self.answer(&parts[0], &var state)),
+            case All(parts) -> {
+                for i in 0..parts.len() { if not (try self.answer(&parts[i], &var state)) { return false } }
+                true
+            },
+            case Any(parts) -> {
+                for i in 0..parts.len() { if try self.answer(&parts[i], &var state) { return true } }
+                false
+            },
+            case Unary(operator, word) -> {
+                let text = try expand_single(&word, &var state, &var self)
+                if operator == "-t" {
+                    guard let number = text.shown().to_int() else { return false }
+                    return if let file = self.shell.files.file(number) { file.value().is_terminal() } else { false }
+                }
+                try unary(as_name(operator), text) catch { return ExpansionError(what: error) }
+            },
+            case Binary(left_word, operator, right_word) -> {
+                let left = try expand_single(&left_word, &var state, &var self)
+                match operator {
+                    case "=~" -> {
+                        let pattern = as_expression(&(try expand_pattern(&right_word, &var state, &var self)))
+                        let patterns: Vector<Data> = [pattern]
+                        let regex = try Regex.any_of(&patterns[..], Syntax.Extended) catch { return ExpansionError(what: "{error}") }
+                        try regex.matches(&left.bytes()[..]) catch { return ExpansionError(what: "{error}") }
+                    },
+                    case text if text == "=" || text == "==" || text == "!=" -> {
+                        let pattern = try expand_pattern(&right_word, &var state, &var self)
+                        matches(&pattern[..], &left.bytes()[..]) != (text == "!=")
+                    },
+                    case _ -> {
+                        let right = try expand_single(&right_word, &var state, &var self)
+                        // These compare numbers, which may be reckoned first.
+                        let first_letter = if operator.len() == 3 && operator.starts_with("-") { operator.substring(1, 3) } else { "" }
+                        let is_number = match first_letter { case "eq" -> true, case "ne" -> true, case "gt" -> true, case "ge" -> true, case "lt" -> true, case "le" -> true, case _ -> false }
+                        if not is_number { return try binary(left, as_name(operator), right) catch { return ExpansionError(what: error) } }
+                        let one = try evaluate(left.bytes(), &var state)
+                        let other = try evaluate(right.bytes(), &var state)
+                        match first_letter { case "eq" -> one == other, case "ne" -> one != other, case "gt" -> one > other, case "ge" -> one >= other, case "lt" -> one < other, case _ -> one <= other }
+                    }
+                }
+            }
+        }
+    }
+
+    func run_loop(&var self, is_until: Bool, condition: &Script, script: &Script, state: &var State) -> Result<Void, Stop> {
+        // That of the last command in the loop, and not of the condition that ended it.
+        var status = 0
+        while {
+            let asked = self.ask(&condition, &var state)
+            if not (try self.goes_on(asked)) { break }
+            if (state.status == 0) == is_until || state.has_option("n") { break }
+            let ended = self.run(&script, &var state)
+            status = state.status
+            if not (try self.goes_on(ended)) { break }
+        }
+        state.status = status
+        return
+    }
+
+    func run_for(&var self, name: SystemText, values: &Vector<SystemText>, script: &Script, state: &var State) -> Result<Void, Stop> {
+        for i in 0..values.len() {
+            try state.set(name, values[i]) catch { return self.shell.give_up(error.what, &var state) }
+            let ended = self.run(&script, &var state)
+            if not (try self.goes_on(ended)) { break }
+        }
+        return
+    }
+
+    // Whether a loop goes on after one of its scripts has ended so. What is for a loop
+    // around it is passed on.
+    func goes_on(&self, ended: Result<Void, Stop>) -> Result<Bool, Stop> {
+        match ended {
+            case Ok(_) -> true,
+            case Err(stop) -> {
+                match stop {
+                    case Break(loops) -> if loops > 1 { Result<Bool, Stop>.Err(Stop.Break(loops: loops - 1)) } else { false },
+                    case Continue(loops) -> if loops > 1 { Result<Bool, Stop>.Err(Stop.Continue(loops: loops - 1)) } else { true },
+                    case other -> Result<Bool, Stop>.Err(other)
+                }
+            }
+        }
+    }
+
+    // MARK: Simple commands
+
+    func run_simple(&var self, assignments: &Vector<Assignment>, words: &Vector<Word>, redirections: &Vector<Redirection>, state: &var State) -> Result<Void, Stop> {
+        self.shell.has_substituted = false
+        let expanded = if declares(&words) { self.expand_declaration(&words, &var state) } else { expand(&words, &var state, &var self) }
+        var args = try move expanded catch { return self.shell.give_up(error.what, &var state) }
+        if args.is_empty() { return self.run_nothing(&assignments, &redirections, &var state) }
+        let shown = args.copy()
+        let way = without_command(&var args, self.shell.functions.get(as_name("command")).is_some())
+        let kind = if args.is_empty() { Builtin.Ordinary } else { builtin(&args[0]) }
+        let is_special = kind == Builtin.Special && not way.is_plain
+        let replaces = args.len() > 1 && args[0].is("exec")
+        var outer = self.shell.files.copied()
+        if not self.redirect(&redirections, &var state) {
+            self.shell.files = move outer
+            if is_special { return Stop.Mistake }
+            return
+        }
+        // They are for the command alone, but of a special builtin they stay.
+        var kept: Vector<Kept> = []
+        for i in 0..assignments.len() {
+            let name = assignments[i].name
+            if not is_special { try! kept.push(Kept(name: name, variable: state.variable(&name))) }
+            let given = self.assign(&assignments[i], &var outer, &var state)
+            if let problem = given {
+                self.shell.files = move outer
+                return self.shell.give_up(problem, &var state)
+            }
+            // They stay with `exec` as well, whose program is to have them.
+            if not is_special || replaces { state.export(name) }
+        }
+        if state.has_option("x") { self.trace(&shown, &var outer, &var state) }
+        let ended = self.start(&args, kind, way, &var state)
+        // `exec` without a command is there to change the files of the shell itself.
+        let keeps_files = args.len() == 1 && args[0].is("exec")
+        if not keeps_files { self.shell.files = move outer }
+        while let old = kept.pop() { state.restore(old.name, old.variable) }
+        ended
+    }
+
+    // The words of `export` and its like, in which `x=value` is one word whatever the value
+    // has in it.
+    func expand_declaration(&var self, words: &Vector<Word>, state: &var State) -> Result<Vector<SystemText>, ExpansionError> {
+        var args: Vector<SystemText> = []
+        for i in 0..words.len() {
+            if assigned(&words[i]).is_some() {
+                try! args.push(try expand_declared(&words[i], &var state, &var self))
+                continue
+            }
+            let some = try expand_word(&words[i], &var state, &var self)
+            try! args.append(&some)
+        }
+        move args
+    }
+
+    // A line of assignments and redirections alone.
+    func run_nothing(&var self, assignments: &Vector<Assignment>, redirections: &Vector<Redirection>, state: &var State) -> Result<Void, Stop> {
+        var outer = self.shell.files.copied()
+        let is_open = self.redirect(&redirections, &var state)
+        self.shell.files = outer.copied()
+        if not is_open { return }
+        for i in 0..assignments.len() { if let problem = self.assign(&assignments[i], &var outer, &var state) { return self.shell.give_up(problem, &var state) } }
+        if not self.shell.has_substituted { state.status = 0 }
+        return
+    }
+
+    // Makes one assignment, and answers what is wrong, if anything. `files` are those that
+    // `set -x` writes to.
+    func assign(&var self, assignment: &Assignment, files: &var Files, state: &var State) -> String? {
+        let value = try expand_assignment(&assignment.value, &var state, &var self) catch { return error.what }
+        if state.has_option("x") {
+            let shown: Vector<SystemText> = [joined(joined(assignment.name, as_name("=")), value)]
+            self.trace(&shown, &var files, &var state)
+        }
+        try state.set(assignment.name, value) catch { return error.what }
+        None
+    }
+
+    // Writes a command as `set -x` shows it, where the shell itself complains and not where
+    // the command would.
+    func trace(&var self, args: &Vector<SystemText>, files: &var Files, state: &var State) {
+        // What is run to write it is not shown.
+        state.set_option("x", false)
+        var line = self.trace_front(&var state)
+        state.set_option("x", true)
+        for i in 0..args.len() {
+            if i > 0 { try! line.push(0x20) }
+            try! line.append(if is_simple(args[i]) { args[i].bytes() } else { quoted(args[i]) })
+        }
+        try! line.push(0x0A)
+        var out = try files.output(2) catch { return }
+        let _ = out.write_bytes(line)
+        let _ = out.flush()
+    }
+
+    // `PS4` with its expansions, which a here-document has too.
+    func trace_front(&var self, state: &var State) -> Data {
+        guard let front = state.value(&as_name("PS4")) else { return as_name("+ ").bytes() }
+        var text = as_name(": <<SAWBOX_PS4\n").bytes()
+        try! text.append(front.bytes())
+        try! text.append(as_name("\nSAWBOX_PS4\n").bytes())
+        let script = try Reader(source: Box<any LineSource>.make(Text(bytes: text, at: 0)), line: 1).read_all() catch { return front.bytes() }
+        match script.items[0].parts[0].pipeline.commands[0].redirections[0].target {
+            case Document(body) -> {
+                let shown = try expand_single(&body, &var state, &var self) catch { return front.bytes() }
+                shown.substring(0, shown.len() - 1).bytes()
+            },
+            case _ -> front.bytes()
+        }
+    }
+
+    func start(&var self, args: &Vector<SystemText>, kind: Builtin, way: Way, state: &var State) -> Result<Void, Stop> {
+        var path = state.value(&as_name("PATH"))
+        if way.is_usual { path = usual_path() }
+        if way.explains {
+            self.shell.explain(&args, 0, way.in_sentences, path, &var state)
+            return
+        }
+        // `command` alone.
+        if args.is_empty() {
+            state.status = 0
+            return
+        }
+        if args[0].is("exec") && args.len() > 1 {
+            // The program can't take the shell's place, so the shell ends after it.
+            var rest: Vector<SystemText> = []
+            for i in 1..args.len() { try! rest.push(args[i]) }
+            self.shell.traps[AT_EXIT] = None
+            self.run_program(&rest, None, &var state)
+            return Stop.Exit
+        }
+        if way.is_plain && kind != Builtin.Other {
+            let ended = self.run_own(&args, &var state)
+            // A mistake doesn't end the script then.
+            match ended {
+                case Err(stop) -> { match stop { case Mistake -> { return }, case other -> { return other } } },
+                case Ok(_) -> { return }
+            }
+        }
+        if kind == Builtin.Special { return self.run_own(&args, &var state) }
+        if not way.is_plain && let body = self.shell.functions.get(args[0]) { return self.call(body, &args, &var state) }
+        if kind == Builtin.Ordinary {
+            // `test -t` looks at the program's own streams, so it needs one that has these.
+            if (args[0].is("test") || args[0].is("[")) && args.contains(&as_name("-t")) {
+                var line = Data()
+                for i in 0..args.len() {
+                    if i > 0 { try! line.push(0x20) }
+                    try! line.append(if i == 0 { args[i].bytes() } else { quoted(args[i]) })
+                }
+                if not self.shell.files.are_own() {
+                    let started = self.start_subshell(line, &var state)
+                    self.finish(move started, &var state)
+                    return
+                }
+            }
+            return self.run_own(&args, &var state)
+        }
+        var program: SystemText? = None
+        if way.is_usual { program = find_program(args[0], path) }
+        self.run_program(&args, program, &var state)
+        return
+    }
+
+    func run_own(&var self, args: &Vector<SystemText>, state: &var State) -> Result<Void, Stop> {
+        let outcome = try self.shell.run_builtin(&args, &var state)
+        if self.shell.watched != 0 && args[0].is("kill") { self.await_own(&args) }
+        match outcome {
+            case Done -> { return },
+            case Evaluate(text) -> { return self.run_inside(text, state.line, &var state) },
+            case Source(text) -> {
+                // The lines are those of the file until it ends.
+                let line = state.line
+                let keeps_line = self.shell.keeps_line
+                self.shell.keeps_line = false
+                let ended = self.run_inside(text, 1, &var state)
+                self.shell.keeps_line = keeps_line
+                state.line = line
+                after_return(ended)
+            }
+        }
+    }
+
+    // A signal that the shell has sent itself comes before the next command.
+    func await_own(&self, args: &Vector<SystemText>) {
+        let own = as_name("{Process.id()}")
+        var is_own = false
+        for i in 1..args.len() { if args[i] == own { is_own = true } }
+        var tries = 0
+        while is_own && self.shell.board.arrived() == 0 && tries < 100 {
+            sleep(Duration.ms(1))
+            tries += 1
+        }
+    }
+
+    // The same as `run_text` for a text that a command has, which may lead to itself.
+    func run_inside(&var self, text: Data, line: Int, state: &var State) -> Result<Void, Stop> {
+        if self.shell.depth + TEXT_DEPTH > DEEPEST_COMMAND { return self.shell.give_up("more than {DEEPEST_COMMAND} commands inside each other", &var state) }
+        self.shell.depth += TEXT_DEPTH
+        let ended = self.run_text(text, line, &var state)
+        self.shell.depth -= TEXT_DEPTH
+        ended
+    }
+
+    /// Reads and runs `text`, a line at a time, so that each line can change how the next
+    /// is read.
+    public func run_text(&var self, text: Data, line: Int, state: &var State) -> Result<Void, Stop> {
+        self.run_source(Box<any LineSource>.make(Text(bytes: text, at: 0)), line, &var state)
+    }
+
+    /// The same for lines that come from somewhere else.
+    public func run_source(&var self, source: Box<any LineSource>, line: Int, state: &var State) -> Result<Void, Stop> {
+        var reader = Reader(source: move source, line: line, aliases: self.shell.aliases)
+        // A text with no command in it succeeds.
+        var has_run = false
+        while {
+            let script = try reader.next() catch {
+                self.shell.complain_plainly("{error}", &state)
+                state.status = 2
+                return Stop.Mistake
+            }
+            guard let commands = move script else {
+                if not has_run { state.status = 0 }
+                return
+            }
+            if commands.items.is_empty() || state.has_option("n") { continue }
+            has_run = true
+            try self.run(&commands, &var state)
+        }
+    }
+
+    func call(&var self, body: Arc<Command>, args: &Vector<SystemText>, state: &var State) -> Result<Void, Stop> {
+        if self.shell.calls == DEEPEST_CALL { return self.shell.give_up("{args[0].shown()}: more than {DEEPEST_CALL} calls inside each other", &var state) }
+        var own: Vector<SystemText> = []
+        for i in 1..args.len() { try! own.push(args[i]) }
+        let parameters = state.parameters.copy()
+        state.parameters = move own
+        // A `break` in a function is for no loop outside it.
+        let loops = self.shell.loops
+        self.shell.loops = 0
+        self.shell.calls += 1
+        try! self.shell.frames.push([])
+        let ended = self.run_command(&body.value(), &var state)
+        self.shell.calls -= 1
+        // What was its own goes, and what that hid is there again.
+        if let frame = self.shell.frames.pop() { for kept in frame.iter() { state.restore(kept.name, kept.variable) } }
+        self.shell.loops = loops
+        state.parameters = move parameters
+        after_return(ended)
+    }
+
+    func run_program(&var self, args: &Vector<SystemText>, program: SystemText?, state: &var State) {
+        let started = self.start_program(&args, program, &var state)
+        self.finish(move started, &var state)
+    }
+
+    // Waits for what was started, and takes its status. `None` is what could not be
+    // started, whose status is there already.
+    func finish(&var self, started: Child?, state: &var State) {
+        guard let child = move started else { return }
+        self.hold_interrupt()
+        self.shell.board.set_running(true)
+        let waited = child.wait()
+        self.shell.board.set_running(false)
+        let ended = try waited catch {
+            self.shell.complain("waiting: {reason(error)}", &state)
+            state.status = NOT_RUN
+            return
+        }
+        state.status = ended.shell_code() as Int
+        if ended != ExitStatus.Signaled(number: condition_number(INTERRUPT) as Int32) {
+            if self.shell.action(INTERRUPT).is_none() { let _ = self.shell.board.take(INTERRUPT) }
+            return
+        }
+        sleep(Duration.ms(1))
+        // Ctrl-C was for the program and the shell. When the program did not end by it, it
+        // had a use for it, and the script goes on.
+        if self.shell.action(INTERRUPT).is_none() && self.shell.board.take(INTERRUPT) {
+            self.shell.look_away(INTERRUPT)
+            let _ = Signal.Interrupt.send_to_self()
+        }
+    }
+
+    // Has Ctrl-C end the shell only when no program is there to take it.
+    func hold_interrupt(&var self) {
+        if (self.shell.watched & (1 << INTERRUPT)) != 0 || Signal.Interrupt.is_ignored() { return }
+        let _ = self.shell.look_out(INTERRUPT, true)
+    }
+
+    // Starts a program with the files of the shell: the first argument, by the `PATH` it
+    // gets, or `program` when that was found another way. Complains when it can't.
+    func start_program(&var self, args: &Vector<SystemText>, program: SystemText?, state: &var State) -> Child? {
+        var command = process.Command(program: program ?? args[0])
+        for i in 1..args.len() { try! command.arg(args[i]) }
+        command.clear_env()
+        for name in state.names().iter() {
+            if let variable = state.variable(&name) && variable.is_exported && let value = variable.value { try! command.env(name, value) }
+        }
+        self.pass_signals(&var command)
+        try self.shell.files.give(&var command) catch {
+            self.shell.complain(error.what, &state)
+            state.status = NOT_RUN
+            return None
+        }
+        try command.spawn() catch {
+            if error.kind() == SystemErrorKind.NotExecutable && let path = find_program(program ?? args[0], state.value(&as_name("PATH"))) { return self.start_script(path, &args, &var state) }
+            let is_missing = error.kind() == SystemErrorKind.NotFound
+            let is_name = is_missing && args[0].index_of("/").is_none()
+            self.shell.complain("{args[0].shown()}: {if is_name { "not found" } else { reason(error) }}", &state)
+            state.status = if is_missing { NOT_FOUND } else { NOT_RUN }
+            return None
+        }
+    }
+
+    // What the shell ignores its programs ignore. Ctrl-C and its like are not for one
+    // that was started with `&`.
+    func pass_signals(&self, command: &var process.Command) {
+        let _ = pass_ignored(&var command)
+        for i in 1..CONDITIONS {
+            if let action = self.shell.traps[i] && action.is_empty() && let which = SystemSignal.named(condition_name(i)) { let _ = command.ignore_signal(which) }
+        }
+        if not self.shell.is_background { return }
+        if let interrupt = SystemSignal.named("INT") { let _ = command.ignore_signal(interrupt) }
+        if let quit = SystemSignal.named("QUIT") { let _ = command.ignore_signal(quit) }
+    }
+
+    // MARK: Other shells
+
+    // Starts another shell that goes on as this one would, with `script`.
+    func start_subshell(&var self, script: Data, state: &var State) -> Child? {
+        if self.shell.calls == DEEPEST_CALL {
+            self.shell.complain("more than {DEEPEST_CALL} shells and calls inside each other", &state)
+            state.status = 2
+            return None
+        }
+        self.shell.calls += 1
+        let text = packed(&self.shell, &state, script)
+        self.shell.calls -= 1
+        self.start_shell(text, &var state)
+    }
+
+    // Starts a script that doesn't say what is to run it. That is a shell which knows of
+    // this one what any program does.
+    func start_script(&var self, path: SystemText, args: &Vector<SystemText>, state: &var State) -> Child? {
+        var script = Data()
+        var input = try Input.open(path) catch {
+            self.shell.complain("{path.shown()}: {reason(error)}", &state)
+            state.status = NOT_RUN
+            return None
+        }
+        while {
+            let piece = try input.read() catch {
+                self.shell.complain("{path.shown()}: {reason(error)}", &state)
+                state.status = NOT_RUN
+                return None
+            }
+            if piece.is_empty() { break }
+            try! script.append(piece)
+        }
+        var other = State(path)
+        other.line = 0
+        for i in 1..args.len() { try! other.parameters.push(args[i]) }
+        for name in state.names().iter() { if let variable = state.variable(&name) && variable.is_exported { other.restore(name, variable) } }
+        var shell = Shell()
+        shell.calls = self.shell.calls + 1
+        self.start_shell(packed(&shell, &other, script), &var state)
+    }
+
+    // Starts a shell with what `packed` made for it, and the files of this one.
+    func start_shell(&var self, text: Data, state: &var State) -> Child? {
+        var command = process.Command(program: self.shell.program)
+        let number = self.shell.files.free_number()
+        try! command.arg(subshell_argument(number))
+        command.clear_env()
+        self.pass_signals(&var command)
+        try self.shell.files.give(&var command) catch {
+            self.shell.complain(error.what, &state)
+            state.status = NOT_RUN
+            return None
+        }
+        let given = try document(text) catch {
+            self.shell.complain("a subshell: {reason(error)}", &state)
+            state.status = NOT_RUN
+            return None
+        }
+        try! command.pass(move given, number: number)
+        try command.spawn() catch {
+            self.shell.complain("a subshell: {reason(error)}", &state)
+            state.status = NOT_RUN
+            return None
+        }
+    }
+
+    // Starts one command as a subshell would run it. A program is started right away when
+    // nobody could tell the difference.
+    func start_apart(&var self, command: &Command, state: &var State) -> Child? {
+        match command.body {
+            case Simple(assignments, words) if assignments.is_empty() && changes_nothing(&words, &command.redirections) -> {
+                if not self.shell.keeps_line { state.line = command.line }
+                let args = try expand(&words, &var state, &var self) catch { return self.start_subshell(printed(&command), &var state) }
+                if not args.is_empty() && builtin(&args[0]) == Builtin.Other && self.shell.functions.get(args[0]).is_none() {
+                    let outer = self.shell.files.copied()
+                    let started = if self.redirect(&command.redirections, &var state) { self.start_program(&args, None, &var state) } else { None }
+                    self.shell.files = move outer
+                    return move started
+                }
+            },
+            case _ -> {}
+        }
+        self.start_subshell(printed(&command), &var state)
+    }
+
+    // Runs the commands of a pipeline at once, and waits for them all.
+    func run_pipe(&var self, pipeline: &Pipeline, state: &var State) {
+        var children: Vector<Child> = []
+        var before: Arc<File>? = None
+        var is_last_running = false
+        for i in 0..pipeline.commands.len() {
+            let outer = self.shell.files.copied()
+            if let input = before { self.shell.files.set(0, input) }
+            before = None
+            is_last_running = false
+            if i + 1 < pipeline.commands.len() {
+                let (reader, writer) = try File.pipe() catch {
+                    self.shell.files = move outer
+                    self.shell.complain("a pipe: {reason(error)}", &state)
+                    state.status = NOT_RUN
+                    break
+                }
+                before = try! Arc(value: move reader)
+                self.shell.files.set(1, try! Arc(value: move writer))
+            }
+            let started = self.start_apart(&pipeline.commands[i], &var state)
+            // The next one only finds the end of its input when nobody else can write it.
+            self.shell.files = move outer
+            if let child = move started {
+                try! children.push(move child)
+                is_last_running = true
+            }
+        }
+        before = None
+        // The status is that of the last one, which is there already if it did not start.
+        var status = state.status
+        while let child = children.pop() {
+            self.finish(move child, &var state)
+            if is_last_running { status = state.status }
+            is_last_running = false
+        }
+        state.status = status
+    }
+
+    // What a script writes, for `$( ... )`.
+    func gathered(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError> {
+        if script.items.is_empty() {
+            state.status = 0
+            return Data()
+        }
+        let (reader, writer) = try File.pipe() catch { return ExpansionError(what: "a pipe: {reason(error)}") }
+        var source = move reader
+        let outer = self.shell.files.copied()
+        self.shell.files.set(1, try! Arc(value: move writer))
+        let started = if is_one_command(&script) { self.start_apart(&script.items[0].parts[0].pipeline.commands[0], &var state) } else { self.start_subshell(printed(&script), &var state) }
+        self.shell.files = move outer
+        var text = Data()
+        while {
+            let piece = try source.read(size: PIECE) catch { return ExpansionError(what: "$(...): {reason(error)}") }
+            if piece.is_empty() { break }
+            try! text.append(piece)
+        }
+        self.finish(move started, &var state)
+        text
+    }
+}
+
+// Whether `set -e` goes by the status of a pipeline. In a compound command it has gone by
+// what failed there already.
+func can_end(pipeline: &Pipeline) -> Bool {
+    if pipeline.commands.len() > 1 { return true }
+    match pipeline.commands[0].body { case Simple(_, _) -> true, case Subshell(_) -> true, case Arithmetic(_) -> true, case Test(_) -> true, case _ -> false }
+}
+
+// A pattern of the shell's as an expression of `=~`: what was quoted stands for itself, and
+// needs its backslash only where it would mean something.
+func as_expression(pattern: &Data) -> Data {
+    var text = Data()
+    var at = 0
+    while at < pattern.len() {
+        if pattern[at] == 0x5C && at + 1 < pattern.len() {
+            at += 1
+            if "\\^$.|?*+()[]\{\}".index_of(as_letter(pattern[at])).is_some() && pattern[at] < 0x80 { try! text.push(0x5C) }
+        }
+        try! text.push(pattern[at])
+        at += 1
+    }
+    text
+}
+
+// Whether a command takes words like `x=value` that are to be one word.
+func declares(words: &Vector<Word>) -> Bool {
+    for i in 0..words.len() {
+        guard let name = words[i].plain() else { return false }
+        guard let text = try? name.to_string() else { return false }
+        match text { case "command" -> {}, case "export" -> { return true }, case "local" -> { return true }, case "readonly" -> { return true }, case _ -> { return false } }
+    }
+    false
+}
+
+// What `command` before a command's name asks for.
+@synthesize
+struct Way: Copy {
+    // Whether it was there: no function is run, and nothing about a builtin is special.
+    is_plain: Bool,
+    // `-p`
+    is_usual: Bool,
+    // `-v` and `-V`
+    explains: Bool,
+    in_sentences: Bool
+}
+
+// Takes `command` and its options off the front of `args`, any number of times.
+func without_command(args: &var Vector<SystemText>, is_function: Bool) -> Way {
+    var way = Way(is_plain: false, is_usual: false, explains: false, in_sentences: false)
+    while not is_function && not args.is_empty() && args[0].is("command") {
+        way.is_plain = true
+        let _ = args.remove(at: 0)
+        while not args.is_empty() && args[0].len() > 1 && args[0].starts_with("-") {
+            let option = args[0].shown()
+            for i in 1..option.len() { if not "pvV".contains(option.substring(i, i + 1)) && option != "--" { return way } }
+            let _ = args.remove(at: 0)
+            if option == "--" { break }
+            if option.contains("p") { way.is_usual = true }
+            if option.contains("v") { way.explains = true }
+            if option.contains("V") {
+                way.explains = true
+                way.in_sentences = true
+            }
+        }
+        if way.explains { break }
+    }
+    way
+}
+
+func as_letter(byte: UInt8) -> String {
+    var text = StringBuilder()
+    try! text.append(Byte(byte))
+    text.build()
+}
+
+// Whether a word needs no quotes to be read as it is.
+func is_simple(word: SystemText) -> Bool {
+    if word.is_empty() { return false }
+    for i in 0..word.len() {
+        let byte = word.byte_at(i) as UInt8
+        if not continues_name(byte) && byte < 0x80 && "%+,-./:=@^".index_of(as_letter(byte)).is_none() { return false }
+    }
+    true
+}
+
+/// How a program is told that it is a subshell, with the number of the file that holds
+/// what it has to know.
+public func subshell_argument(number: Int) -> String { "--sawbox-subshell={number}" }
+
+// Whether a script is a command and nothing else.
+func is_one_command(script: &Script) -> Bool {
+    if script.items.len() != 1 || script.items[0].is_background || script.items[0].parts.len() != 1 { return false }
+    not script.items[0].parts[0].pipeline.is_negated && script.items[0].parts[0].pipeline.commands.len() == 1
+}
+
+// Whether expanding all this leaves the shell as it is, and can't end it.
+func changes_nothing(words: &Vector<Word>, redirections: &Vector<Redirection>) -> Bool {
+    for i in 0..words.len() { if not is_harmless(&words[i]) { return false } }
+    for i in 0..redirections.len() {
+        let is_one = match redirections[i].target {
+            case Read(path) -> is_harmless(&path),
+            case Write(path, _) -> is_harmless(&path),
+            case Append(path) -> is_harmless(&path),
+            case ReadWrite(path) -> is_harmless(&path),
+            case Same(number, _) -> is_harmless(&number),
+            case Text(word) -> is_harmless(&word),
+            case Both(path, _) -> is_harmless(&path),
+            case Document(body) -> is_harmless(&body)
+        }
+        if not is_one { return false }
+    }
+    true
+}
+
+func is_harmless(word: &Word) -> Bool {
+    for i in 0..word.pieces.len() {
+        let is_one = match word.pieces[i] {
+            case Text(_, _) -> true,
+            case Parameter(_, change, _) -> match change {
+                case Plain -> true,
+                case Length -> true,
+                case Otherwise(kind, _, instead) -> (kind == Otherwise.Use || kind == Otherwise.Instead) && is_harmless(&instead),
+                case Cut(_, _, pattern) -> is_harmless(&pattern),
+                case Replace(_, pattern, text) -> is_harmless(&pattern) && is_harmless(&text),
+                // Arithmetic can assign.
+                case Slice(_, _) -> false
+            },
+            case _ -> false
+        }
+        if not is_one { return false }
+    }
+    true
+}
+
+// How a function or a file ends for whoever called it: `return` is for it alone.
+func after_return(ended: Result<Void, Stop>) -> Result<Void, Stop> {
+    match ended {
+        case Err(stop) -> { match stop { case Return -> { return }, case other -> { return other } } },
+        case Ok(_) -> { return }
+    }
+}

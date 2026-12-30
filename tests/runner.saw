@@ -1,0 +1,563 @@
+//! The shell running scripts.
+
+import sawbox.names.{as_name}
+import sawbox.shell.runner.{Runner}
+import sawbox.shell.state.{State}
+import std.data.{Data}
+import std.directory.{Directory}
+import std.file.{File}
+import std.path.{Path}
+import std.process.{Command, Process}
+import std.signal.{SystemSignal}
+
+func text_of(name: String) -> String {
+    var file = try! File.open(Path(name))
+    try! (try! file.read()).to_string()
+}
+
+// Runs `script` in a new shell with `$1` and `$2` set to `a b` and `c`, and holds it to
+// what it should write, complain of, and end with.
+func check(script: String, want: String, complaint: String = "", status: Int = 0) {
+    var runner = Runner()
+    runner.shell.files.set(1, try! Arc(value: try! File.create(Path(".out"))))
+    runner.shell.files.set(2, try! Arc(value: try! File.create(Path(".err"))))
+    runner.shell.program = "{(try! Directory.current()).shown()}/../host/sawbox"
+    var state = State(as_name("sh"))
+    try! state.set(as_name("PATH"), as_name("/usr/bin:/bin"))
+    state.export(as_name("PATH"))
+    state.parameters = [as_name("a b"), as_name("c")]
+    let here = try! Directory.current()
+    try! state.set(as_name("PWD"), as_name(here.shown()))
+    state.process = Process.id()
+    let _ = runner.run_text(try! script.to_data(), 1, &var state)
+    runner.run_exit_trap(&var state)
+    try! Directory.set_current(here)
+    let out = text_of(".out")
+    let err = text_of(".err")
+    assert(out == want, "{script}\nwrote <{out}>, not <{want}>, and complained <{err}>")
+    assert(err == complaint, "{script}\ncomplained <{err}>, not <{complaint}>")
+    assert(state.status == status, "{script}\nstatus {state.status}, not {status}")
+}
+
+func main() {
+    var command = Command(program: "/bin/sh")
+    try! command.args(["-c", "rm -rf .build/test-runner && mkdir -p .build/test-runner/d"])
+    assert((try! command.output()).success())
+    try! Directory.set_current(Path(".build/test-runner"))
+    lists()
+    conditions()
+    loops()
+    leaving()
+    choices()
+    functions()
+    assignments()
+    redirections()
+    programs()
+    builtins()
+    parameters()
+    files()
+    directories()
+    pipelines()
+    subshells()
+    outputs()
+    other_files()
+    long_texts()
+    reading()
+    options()
+    masks()
+    meanings()
+    aside()
+    settings()
+    ways()
+    traps()
+    endings()
+    own_variables()
+    additions()
+    slices()
+    braces()
+    questions()
+    errors()
+}
+
+func lists() {
+    check("", "")
+    check("echo a; echo b\necho c", "a\nb\nc\n")
+    check("true && echo a; false && echo b; true || echo c; false || echo d", "a\nd\n")
+    check("false && echo a || echo b && echo c", "b\nc\n")
+    check("true || echo a && echo b", "b\n")
+    check("false", "", status: 1)
+    check("! false; echo $?; ! true; echo $?", "0\n1\n")
+    check("\{ echo a; false; }; echo $?", "a\n1\n")
+    check("false\n\n# nothing\n", "", status: 1)
+}
+
+func conditions() {
+    check("if true; then echo a; else echo b; fi", "a\n")
+    check("if false; then echo a; elif true; then echo b; else echo c; fi", "b\n")
+    check("if false; then echo a; elif false; then echo b; else echo c; fi", "c\n")
+    // None of its scripts was run.
+    check("if false; then echo a; fi; echo $?", "0\n")
+    check("if true; then false; fi; echo $?", "1\n")
+    // The scripts see the status of the condition.
+    check("if (exit 3); then :; else echo $?; fi; false; if true; then echo $?; fi", "3\n0\n")
+}
+
+func loops() {
+    check("for i in 1 '2 3' 4; do echo $i; done", "1\n2 3\n4\n")
+    check("for i do echo $i; done", "a b\nc\n")
+    check("for i in; do echo $i; done; echo $?", "0\n")
+    check("false; for i in; do :; done; echo $?", "0\n")
+    check("false; for i in 1 2; do echo $?; done; while (exit 0); do echo $?; break; done", "1\n0\n0\n")
+    check("for i in x; do false; done; echo $?", "1\n")
+    check("i=0; while [ $i -lt 3 ]; do echo $i; i=$((i+1)); done; echo $?", "0\n1\n2\n0\n")
+    check("i=0; until [ $i = 2 ]; do i=$((i+1)); false; done; echo $? $i", "1 2\n")
+    check("while false; do :; done; echo $?", "0\n")
+    // The value stays, and the words are expanded once.
+    check("x='1 2'; for i in $x; do x=3; done; echo $i $x", "2 3\n")
+}
+
+func leaving() {
+    check("for i in 1 2 3; do echo $i; break; done", "1\n")
+    check("for i in 1 2 3; do [ $i = 2 ] && continue; echo $i; done", "1\n3\n")
+    check("for i in 1 2; do for j in a b; do echo $i$j; break 2; done; done; echo end", "1a\nend\n")
+    check("for i in 1 2; do for j in a b; do echo $i$j; continue 2; done; echo no; done", "1a\n2a\n")
+    check("for i in 1 2; do for j in a b; do echo $i$j; break 9; done; done; echo end", "1a\nend\n")
+    check("while true; do while true; do break 2; done; done; echo $?", "0\n")
+    // In the condition too.
+    check("while break; do echo no; done; echo end", "end\n")
+    check("break; echo on; continue; echo on", "on\non\n")
+    // A loop that is over is not left any more.
+    check("for i in 1; do :; done; while false; do :; done; break; echo on", "on\n")
+    check("exit 3; echo no", "", status: 3)
+    check("false; exit", "", status: 1)
+    check("exit 257", "", status: 1)
+    check("for i in 1 2; do exit 4; done; echo no", "", status: 4)
+    check("f() \{ exit 5; }; f; echo no", "", status: 5)
+    check("for i in 1; do break 0; done; echo no", "", complaint: "sh: line 1: break: 0: a loop is counted from 1\n", status: 2)
+    check("for i in 1; do continue x; done", "", complaint: "sh: line 1: continue: x: not a number\n", status: 2)
+    check("exit -1", "", complaint: "sh: line 1: exit: -1: not a number\n", status: 2)
+}
+
+func choices() {
+    check("case abc in x) echo 1;; a*) echo 2;; *) echo 3;; esac", "2\n")
+    check("case x in a|x) echo 1;; esac; case y in a|x) echo 1;; esac; echo $?", "1\n0\n")
+    check("case a in a) echo 1;& b) echo 2;; c) echo 3;; esac", "1\n2\n")
+    check("case 'a b' in \"$1\") echo same;; esac", "same\n")
+    check("x='*'; case abc in \"$x\") echo quoted;; $x) echo pattern;; esac", "pattern\n")
+    check("case a in a) false;; esac; echo $?", "1\n")
+    check("false; case a in b) ;; esac; echo $?; false; case a in a) ;; esac; echo $?", "0\n0\n")
+    check("false; case a in a) echo $?; false;& b) echo $?;; esac", "1\n1\n")
+    check("case '' in '') echo empty;; esac", "empty\n")
+}
+
+func functions() {
+    check("f() \{ echo $# $1; }; f x y; f; echo $# $1", "2 x\n0\n2 a b\n")
+    check("f() \{ return 3; echo no; }; f; echo $?", "3\n")
+    check("f() \{ false; return; }; f; echo $?", "1\n")
+    check("f() \{ x=2; }; x=1; f; echo $x", "2\n")
+    check("f() \{ [ $1 = 0 ] && return; echo $1; f $(($1 - 1)); }; f 3", "3\n2\n1\n")
+    // It goes before a builtin that is not a special one, and a new one replaces it.
+    check("echo() \{ printf 'mine\\n'; }; echo x; unset -f echo; echo x", "mine\nx\n")
+    check("f() \{ echo 1; }; f() \{ echo 2; }; f", "2\n")
+    check("f() \{ f() \{ echo 2; }; echo 1; }; f; f", "1\n2\n")
+    // Its loops are its own.
+    check("f() \{ break; }; for i in 1 2; do f; echo $i; done", "1\n2\n")
+    check("f() \{ for i in 1 2; do return 4; done; }; f; echo $?", "4\n")
+    check("f() \{ echo a; } >made; f; f; . ./made; echo $?", "127\n", complaint: "sh: line 1: a: not found\n", status: 0)
+    check("f() \{ :; }; i=0; while [ $i -lt 300 ]; do f; i=$((i+1)); done; echo $i", "300\n")
+    let deep = "sh: line 1: more than 300 commands inside each other\n"
+    check("f() \{ f; }; f; echo no", "", complaint: deep, status: 2)
+    // A text that leads to itself is no way around that.
+    check("x='eval \"$x\"'; eval \"$x\"; echo no", "", complaint: deep, status: 2)
+    check("echo '. ./f' >f; . ./f; echo no", "", complaint: deep, status: 2)
+    check("trap \"kill -USR1 $$\" USR1; kill -USR1 $$; echo no", "", complaint: deep, status: 2)
+    check("f() \{ [ $1 = 0 ] || f $(($1-1)); }; f 140; echo $?", "0\n")
+}
+
+func assignments() {
+    check("x=1; echo $x; x=; echo \"<$x>\"; x=a:~; echo $\{x#a:}", "1\n<>\n~\n")
+    check("x=1 y=$x; echo $y", "1\n")
+    // For one command alone.
+    check("x=1; x=2 true; echo $x; x=3 /usr/bin/printenv x; echo $x", "1\n3\n1\n")
+    check("y=5 true; echo \"<$y>\"", "<>\n")
+    check("f() \{ echo $x; /usr/bin/printenv x; }; x=1; x=2 f; echo $x", "2\n2\n1\n")
+    // But of a special builtin they stay.
+    check("x=1; x=2 :; echo $x", "2\n")
+    check("x=1; /usr/bin/printenv x; echo $?; export x; /usr/bin/printenv x; x=2; /usr/bin/printenv x", "1\n1\n2\n")
+    check("export x=5 y; y=6; /usr/bin/printenv x; /usr/bin/printenv y", "5\n6\n")
+    check("false; x=1; echo $?", "0\n")
+    check("readonly x=1; x=2; echo no", "", complaint: "sh: line 1: x: is read-only\n", status: 2)
+    check("readonly x=1; x=2 true; echo no", "", complaint: "sh: line 1: x: is read-only\n", status: 2)
+    check("readonly i; for i in 1; do echo no; done; echo no", "", complaint: "sh: line 1: i: is read-only\n", status: 2)
+}
+
+func redirections() {
+    check("echo a >f; echo b >>f; /bin/cat <f", "a\nb\n")
+    check("\{ echo a; /bin/echo b; } >f; echo c; /bin/cat f", "c\na\nb\n")
+    check("for i in 1 2; do echo $i; done >f; /bin/cat f", "1\n2\n")
+    check("/bin/cat <<A\n$1\nA", "a b\n")
+    check("/bin/cat <<A; echo x\n$((1+1))\nA", "2\nx\n")
+    // It lasts for its command, whatever ends that.
+    check("f() \{ return 1; }; f >f; echo a; for i in 1 2; do break; done >f; echo b", "a\nb\n")
+    check("exec 3>f; echo a >&3; echo b >&3; exec 3>&-; /bin/cat f; echo c >&3; echo $?", "a\nb\n1\n", complaint: "sh: line 1: 3: Bad file descriptor\n")
+    check("exec >f; echo a; echo b", "")
+    assert(text_of("f") == "a\nb\n", "exec >f")
+    // One that fails leaves the command undone, and a script goes on unless it was of a
+    // special builtin.
+    check("echo a <none; echo $?", "1\n", complaint: "sh: line 1: none: No such file or directory\n")
+    check("\{ echo a; } <none; echo $?", "1\n", complaint: "sh: line 1: none: No such file or directory\n")
+    // What was redirected before it goes back, as after a mistake in an assignment.
+    check("\{ :; } >f <none; echo out; echo a >f <none; echo out", "out\nout\n", complaint: "sh: line 1: none: No such file or directory\nsh: line 1: none: No such file or directory\n")
+    check("readonly x; x=1 true 2>f; echo no", "", complaint: "sh: line 1: x: is read-only\n", status: 2)
+    check("<none; echo $?", "1\n", complaint: "sh: line 1: none: No such file or directory\n")
+    check(": <none; echo no", "", complaint: "sh: line 1: none: No such file or directory\n", status: 1)
+    check(">new; [ -f new ] && echo made", "made\n")
+    check("echo a >&-; echo $?", "1\n", complaint: "echo: standard output: Bad file descriptor\n")
+    check("/bin/echo a >&-; echo $?", "126\n", complaint: "sh: line 1: 1: a program can't be started with it closed: not supported\n")
+    check("set -C; echo a >new; echo $?; echo b >|new; /bin/cat new", "1\nb\n", complaint: "sh: line 1: new: the file is there, and set -C keeps it\n")
+}
+
+func programs() {
+    // A script without a `#!` counts its own lines.
+    check("printf 'echo $LINENO\\n\\necho $LINENO\\n' >lines; /bin/chmod +x lines; :\n./lines; (echo $LINENO\necho $LINENO)", "1\n3\n2\n2\n")
+    // What is assigned before `source` stays, as before `.`.
+    check("echo : >f; x=1 . ./f; y=2 source ./f; echo $x$y", "12\n")
+    check("/bin/echo a; printf '%s\\n' \"$@\"", "a\na b\nc\n")
+    check("/usr/bin/false; echo $?", "1\n")
+    check("/bin/sh -c 'exit 7'; echo $?; /bin/sh -c 'kill -9 $$'; echo $?", "7\n137\n")
+    check("none; echo $?; ./none; echo $?", "127\n127\n", complaint: "sh: line 1: none: not found\nsh: line 1: ./none: No such file or directory\n")
+    check("echo x >f; ./f; echo $?; ./d; echo $?", "126\n126\n", complaint: "sh: line 1: ./f: Permission denied\nsh: line 1: ./d: Permission denied\n")
+    // A script that doesn't say what is to run it.
+    check("echo 'echo $0 $# $1 $x $y; echo $LINENO; [ $$ = '$$' ] || echo other; exit 5' >s; /bin/chmod +x s; x=1; export y=2; f() \{ :; }; ./s 'a b'; echo $?; PATH=.:$PATH; s | /bin/cat; echo 'none' >s; s",
+          "./s 1 a b 2\n1\nother\n5\n./s 0 2\n1\nother\n", complaint: "./s: line 1: none: not found\n", status: 127)
+    // It is looked for by the `PATH` that it gets.
+    check("PATH=/none printenv PATH; echo $?; PATH=/usr/bin; printenv PATH", "127\n/usr/bin\n", complaint: "sh: line 1: printenv: not found\n")
+    check("unset PATH; /usr/bin/env", "")
+}
+
+func builtins() {
+    check(": x >f; echo $?; true; false; echo $?", "0\n1\n")
+    check("eval echo '\"$1\"' b; eval; echo $?; eval 'x=1; false'; echo $? $x", "a b b\n0\n1 1\n")
+    check("for i in 1 2; do eval break; done; echo $i", "1\n")
+    check("eval 'echo a\necho b'", "a\nb\n")
+    check("[ a = a ]; echo $?; test a = b; echo $?", "0\n1\n")
+    check("export x=\"it's\" y; readonly x; export -p; readonly -p", "export PATH='/usr/bin:/bin'\nexport x='it'\\''s'\nexport y\nreadonly x='it'\\''s'\n")
+    check("readonly z; export", "export PATH='/usr/bin:/bin'\n")
+    check("export -p >&-; echo $?", "1\n", complaint: "sh: line 1: export: standard output: Bad file descriptor\n")
+    check("unset 1x; echo no", "", complaint: "sh: line 1: unset: 1x: not a name\n", status: 2)
+    check("unset -; echo no", "", complaint: "sh: line 1: unset: -: not a name\n", status: 2)
+    check("export 1x=2; echo no", "", complaint: "sh: line 1: export: 1x: not a name\n", status: 2)
+    check("x=1; unset x; echo \"<$x>\"; x=2; unset -v x; echo \"<$x>\"; unset none; echo $?", "<>\n<>\n0\n")
+    check("readonly x=1; unset x; echo no", "", complaint: "sh: line 1: unset: x: is read-only\n", status: 2)
+    check("unset -x y; echo no", "", complaint: "sh: line 1: unset: unknown option -x\n", status: 2)
+    check("exec /bin/sh -c 'echo in; exit 3'; echo no", "in\n", status: 3)
+    check("exec none; echo no", "", complaint: "sh: line 1: none: not found\n", status: 127)
+}
+
+func parameters() {
+    check("set -- x 'y z'; echo $# \"$2\"; set a; echo $#; set --; echo $#", "2 y z\n1\n0\n")
+    check("shift; echo $1; shift; echo $#; shift 0; echo $?", "c\n0\n0\n")
+    check("shift 2; echo $#", "0\n")
+    check("shift 3; echo $? $#; while shift; do echo $#; done", "1 2\n1\n0\n")
+    check("shift x; echo no", "", complaint: "sh: line 1: shift: x: not a number\n", status: 2)
+    check("set -f; echo *; echo $-; set +f; echo $-; echo $#", "*\nf\n\n2\n")
+    check("set -f -- *; echo $1", "d\n")
+    check("set - x; echo $#", "2\n")
+    check("set -q; echo no", "", complaint: "sh: line 1: set: -q: not supported\n", status: 2)
+    check("PATH=; unset PATH IFS PWD; x=\"a'b\"; set", "LINENO='1'\nx='a'\\''b'\n")
+}
+
+func files() {
+    check("echo 'x=5; echo in $1; return 3; echo no' >f; . ./f; echo $? $x", "in a b\n3 5\n")
+    check("echo 'echo found' >d/lib; PATH=$PATH:d; . lib", "found\n")
+    check("echo 'echo here' >lib2; PATH=:/bin; . lib2", "here\n")
+    check(": >f; false; . ./f; echo $?", "0\n")
+    check("printf 'echo $LINENO\\nnone\\n' >f; \n. ./f; echo $LINENO", "1\n2\n", complaint: "sh: line 2: none: not found\n")
+    check("echo 'echo $?' >f; false; . ./f; false; eval 'echo $?'; false; eval ' '; echo $?", "1\n1\n0\n")
+    check(". ./none; echo no", "", complaint: "sh: line 1: .: ./none: No such file or directory\n", status: 2)
+    check(". none; echo no", "", complaint: "sh: line 1: .: none: not found\n", status: 2)
+    check(".; echo no", "", complaint: "sh: line 1: .: no file is named\n", status: 2)
+}
+
+func directories() {
+    check("cd d; echo $\{PWD##*/}; cd ..; echo $\{PWD##*/} $\{OLDPWD##*/}; x=$(($? + 1)); cd - >/dev/null; echo $\{PWD##*/}; cd ..", "d\ntest-runner d\nd\n")
+    check("cd d; cd ..; cd - >f; cd ..; /usr/bin/tail -c 3 f", "/d\n")
+    check("cd none; echo $?", "1\n", complaint: "sh: line 1: cd: none: No such file or directory\n")
+    check("cd; echo $?; cd -; echo $?; cd a b; echo $?", "1\n1\n1\n", complaint: "sh: line 1: cd: HOME is not set\nsh: line 1: cd: OLDPWD is not set\nsh: line 1: cd: more than one directory\n")
+    check("HOME=d; cd; echo $\{PWD##*/}; cd ..", "d\n")
+    // A link stays in the name of the way, and `..` leads back over it.
+    check("/bin/ln -s d/e l; /bin/mkdir d/e; b=$PWD; cd l; echo $\{PWD#$b}; pwd -P >/dev/null; cd ..; [ $PWD = $b ] && echo back; cd -P l; echo $\{PWD##*/}; cd $b; /bin/rmdir d/e; /bin/rm l", "/l\nback\ne\n")
+    check("b=$PWD; cd ./d/.././d//; echo $\{PWD#$b}; cd none/..; echo $?; cd $b; cd -L d; [ $(pwd) = $b/d ] && echo same; PWD=/none; [ $(pwd) = $b/d ] && echo same; cd $b", "/d\n1\nsame\nsame\n",
+          complaint: "sh: line 1: cd: none/..: No such file or directory\n")
+    check("b=$PWD; /bin/mkdir -p c/s d/s; CDPATH=c:; cd s >g; [ $(/bin/cat $b/g) = $PWD ] && echo $\{PWD#$b}; cd $b; cd d >f; echo $\{PWD#$b}; cd $b; /bin/rmdir c/s d/s c; /bin/cat f", "/c/s\n/d\n")
+    check("pwd -x; echo $?; cd -x; echo $?; cd ''; echo $?", "2\n2\n1\n", complaint: "sh: line 1: pwd: -x: not supported\nsh: line 1: cd: -x: not supported\nsh: line 1: cd: a directory without a name\n")
+}
+
+func errors() {
+    // What was run before a mistake is done, a line at a time.
+    check("echo a\necho b; fi\necho c", "a\n", complaint: "sh: line 2: syntax error: unexpected \"fi\"\n", status: 2)
+    check("echo a\nif true", "a\n", complaint: "sh: line 2: syntax error: the script ends too early, in \"if\" of line 2\n", status: 2)
+    check("echo a\n\necho $\{x?no x}\necho b", "a\n", complaint: "sh: line 3: x: no x\n", status: 2)
+    check("eval 'echo a; )'; echo no", "", complaint: "sh: line 1: syntax error: unexpected \")\"\n", status: 2)
+}
+
+func pipelines() {
+    check("echo a | /bin/cat; /bin/echo b | /usr/bin/tr b c | /bin/cat", "a\nc\n")
+    check("true | false; echo $?; false | true; echo $?; ! true | false; echo $?", "1\n0\n0\n")
+    check("true | none; echo $?; none | true; echo $?", "127\n0\n", complaint: "sh: line 1: none: not found\nsh: line 1: none: not found\n")
+    // What is written before anybody reads it is more than a pipe holds.
+    check("/usr/bin/seq 100000 | /usr/bin/tail -n 1; for i in 1 2; do echo $i; done | /bin/cat", "100000\n1\n2\n")
+    // One that has read enough ends the one before it.
+    check("/usr/bin/yes | /usr/bin/head -n 1; while :; do echo y; done | /usr/bin/head -n 1", "y\ny\n")
+    // Each part is a shell of its own, the last too.
+    check("x=1; echo a | x=2; echo $x; \{ x=3; } | \{ x=4; }; echo $x", "1\n1\n")
+    check("echo a | /bin/cat >f; /bin/cat f; echo b | /bin/cat <f", "a\na\n")
+    check("echo a | exit 3; echo $?; exit 4 | true; echo on", "3\non\n")
+    check("f() \{ echo $1; /bin/cat; }; echo in | f one | /bin/cat", "one\nin\n")
+    check("/bin/cat <<A | /usr/bin/tr a b\naa\nA", "bb\n")
+    check("echo $\{x=5} | /bin/cat; echo \"<$x>\"; /bin/echo $((y=6)) | /bin/cat; echo \"<$y>\"", "5\n<>\n6\n<>\n")
+}
+
+func subshells() {
+    check("(echo a; exit 3); echo $?", "a\n3\n")
+    // It knows all that the shell does, and changes none of it.
+    check("x='a b' y=1; readonly r=5; f() \{ echo f$1; }; false; (echo $? $x $r $# $2; f 1; y=2; f() \{ :; }; cd d; set -- z; set -f; echo $- $y $1); echo $y $1 $-; f 2",
+          "1 a b 5 2 c\nf1\nf 2 z\n1 a b\nf2\n")
+    check("[ $$ = $(echo $$) ] && (x=$$; [ $x = $$ ]) && echo same", "same\n")
+    check("(/usr/bin/printenv x; export x; /usr/bin/printenv x); x=1; (/usr/bin/printenv x); export x; (/usr/bin/printenv x)", "1\n")
+    check("(readonly r; r=1; echo no); echo $?", "2\n", complaint: "sh: line 1: r: is read-only\n")
+    check("((echo deep; exit 2) ; echo $?)", "deep\n2\n")
+    check("(echo a >&3) 3>f; /bin/cat f; exec 4>g; (echo b >&4); /bin/cat g", "a\nb\n")
+    check("echo in | (/bin/cat; echo end)", "in\nend\n")
+    // `return`, `break` and `continue` end it alone, wherever it stands.
+    check("f() \{ (return 4; echo no); echo $?; }; f; for i in 1 2; do (break; echo no); echo $i; done", "4\n1\n2\n")
+    check("for i in none d; do (cd $i 2>/dev/null || continue; echo in $i); done; for i in 1; do for j in 1; do (break 2; echo no); done; echo on; done", "in d\non\n")
+    check("for i in 1; do x=$(echo a; continue; echo no); echo $x; \{ echo b; break; echo no; } | /bin/cat; done; (break; echo c); f() \{ (break; echo d); }; for i in 1; do f; done", "a\nb\nc\nd\n")
+    // It goes on in the word that `getopts` was in.
+    check("set -- -abc; getopts abc o; (getopts abc o; echo $o; getopts abc o; echo $o); getopts abc o; echo $o", "b\nc\nb\n")
+    check("f() \{ (f); }; f; echo $?", "2\n", complaint: "sh: line 1: f: more than 200 calls inside each other\n")
+    check("g() \{ (:; g); }; echo 'none' >f\n(\n. ./f; none)", "", complaint: "sh: line 1: none: not found\nsh: line 2: none: not found\n", status: 127)
+}
+
+// The files above 2 that a script has opened are there for whatever it starts.
+func other_files() {
+    let write = "/bin/sh -c 'echo x >&3'"
+    let runs: Vector<String> = [write, "({write})", "x=$({write})", "\{ {write}; } | /bin/cat", "\{ {write}; } & wait", "(({write}); :)", "./own"]
+    check("echo 'echo x >&3' >own; /bin/chmod +x own", "")
+    for run in runs.iter() { check("exec 3>log; {run}; /bin/cat log", "x\n") }
+    check("(/bin/sh -c 'echo x >&9') 9>log; /bin/cat log", "x\n")
+    // One that was closed is there for nobody.
+    check("exec 3>log; (exec 3>&-; {write} 2>/dev/null || echo closed); ({write} 3>&- 2>/dev/null || echo closed)", "closed\nclosed\n")
+    // What a subshell is told comes by a number that the script has no use for.
+    check("exec 10>log 12>more; (echo a >&10; echo b >&12; echo c >&11) 2>/dev/null; /bin/cat log more", "a\nb\n")
+}
+
+// What is long is there in whole, whoever ends first.
+func long_texts() {
+    let long = "x=$(/usr/bin/head -c 70000 /dev/zero | /usr/bin/tr '\\0' a)"
+    check("{long}; (/bin/sleep 0.1; echo $\{#x} >long) & wait; /bin/cat long", "70000\n")
+    check("{long}; /bin/cat <<A | /usr/bin/wc -c | /usr/bin/tr -d ' '\n$x\nA\n/bin/cat <<<$x | /usr/bin/wc -c | /usr/bin/tr -d ' '", "70001\n70001\n")
+}
+
+func outputs() {
+    check("x=$(echo a; echo b); echo \"$x\"; echo $(echo a; echo b)", "a\nb\na b\n")
+    check("echo \"<$(printf 'a\\n\\n')>\" \"$(echo \"$(echo in)\")\"", "<a> in\n")
+    check("x=$(false); echo $?; x=$(exit 5) true; echo $?; echo $(exit 6) $?", "1\n0\n6\n")
+    check("x=1; false; x=2; echo $?; $(false); echo $?; $(true); echo $?", "0\n1\n0\n")
+    check("x=1; y=$(x=2; echo $x); echo $x $y; z=$(f() \{ echo f; }; f); echo $z", "1 2\nf\n")
+    check("echo $(echo err >&2; echo out)", "out\n", complaint: "err\n")
+    check("false; echo $(echo $?; exit 4) $?; x=$(); echo $?", "1 4\n0\n")
+    check("echo in | (x=$(/bin/cat); echo \"<$x>\")", "<in>\n")
+    check("x=$(/usr/bin/seq 20000); echo $\{#x}", "108893\n")
+    check("/bin/cat <<A\n$(echo in)\nA", "in\n")
+    check("echo $(none) end", "end\n", complaint: "sh: line 1: none: not found\n")
+}
+
+func reading() {
+    let show = "echo \"<$a><$b> $?\""
+    check("printf 'one two  three\\\\ four\\\\\\nmore\\nlast' | \{ read a b; {show}; read b; echo \"<$b> $?\"; read b; echo \"<$b> $?\"; }", "<one><two  three fourmore> 0\n<last> 1\n<> 1\n")
+    check("echo '  x  ' | (read a b; {show}); echo ' x  y ' | (read a; echo \"<$a>\")", "<x><> 0\n<x  y>\n")
+    check("echo ' :a::b: ' | (IFS=': ' read a b c d; echo \"<$a><$b><$c><$d>\")", "<><a><><b>\n")
+    check("echo 'a:b:' | (IFS=: read a b; {show}); echo 'a:b::' | (IFS=: read a b; {show}); echo ' a ' | (IFS= read a; echo \"<$a>\")", "<a><b> 0\n<a><b::> 0\n< a >\n")
+    check("echo 'a\\b\\' | (read -r a; echo \"$a\"); echo 'a\\ b c' | (read a b; {show})", "a\\b\\\n<a b><c> 0\n")
+    // What comes after the line is left to others.
+    check("printf '1\\n2\\n3\\n' | (read a; /bin/cat; echo $a)", "2\n3\n1\n")
+    check("printf 'a b\\nc d\\n' | while read a b; do echo $b $a; done", "b a\nd c\n")
+    check("echo x | (read; echo $REPLY)", "x\n")
+    check("read a </dev/null; echo \"<$a> $?\"", "<> 1\n")
+    check("readonly a; echo x | read a; echo $?; read -q b; echo $?; read 1x; echo $?", "2\n2\n2\n",
+          complaint: "sh: line 1: read: a: is read-only\nsh: line 1: read: -q: not supported\nsh: line 1: read: 1x: not a name\n")
+}
+
+func options() {
+    let each = "while getopts ab:c: o; do echo \"$o $\{OPTARG-none}\"; done; shift $((OPTIND-1)); echo \"$@\""
+    check("set -- -a -bval -ac v2 -- -a rest; {each}", "a none\nb val\na none\nc v2\n-a rest\n")
+    check("set -- -a - -b; {each}; set --; OPTIND=1; {each}", "a none\n- -b\n\n")
+    check("set -- -x -b; {each}", "? none\n? none\n\n", complaint: "sh: line 1: unknown option -x\nsh: line 1: option -b needs a value\n")
+    check("set -- -x -b; while getopts :b: o; do echo \"$o\" $OPTARG; done; echo \"$o\" $?", "? x\n: b\n? 0\n")
+    check("getopts a o -a; echo $o $OPTIND; getopts a o -a; echo $? \"$o\" $OPTIND; OPTIND=1; getopts a o -a; echo $? $o", "a 2\n1 ? 2\n0 a\n")
+    // `OPTIND=1` begins again, in the middle of a word too.
+    check("set -- -ab; getopts ab o; echo $o; OPTIND=1; getopts ab o; echo $o; getopts ab o; echo $o", "a\na\nb\n")
+    check("f() \{ local OPTIND=1; getopts xy o -xy; echo $o; }; set -- -ab; getopts ab o; f; f", "x\nx\n")
+    check("getopts a; echo $?", "2\n", complaint: "sh: line 1: getopts: needs the letters of the options and a name\n")
+}
+
+// Each in a subshell, whose mask is its own.
+func masks() {
+    check("(umask 022; umask; umask -S; umask g+w,o=; umask -S; umask 77; umask; umask u-x,a+r; umask; umask =; umask; umask a=rx; umask -S)",
+          "0022\nu=rwx,g=rx,o=rx\nu=rwx,g=rwx,o=\n0077\n0133\n0777\nu=rx,g=rx,o=rx\n")
+    check("(umask 027; >new_one; /bin/ls -l new_one | /usr/bin/cut -c 1-10)", "-rw-r-----\n")
+    check("umask 8; echo $?; umask u; umask u+q; umask 1000", "2\n",
+          complaint: "sh: line 1: umask: 8: not a mode\nsh: line 1: umask: u: not a mode\nsh: line 1: umask: u+q: not a mode\nsh: line 1: umask: 1000: not a mode\n", status: 2)
+}
+
+func meanings() {
+    check("alias ll='echo \"it'\\''s\"' e=echo\nll\nalias; alias ll; unalias ll; alias ll; echo $?; unalias -a; alias", "it's\ne='echo'\nll='echo \"it'\\''s\"'\nll='echo \"it'\\''s\"'\n1\n",
+          complaint: "sh: line 3: alias: ll: not found\n")
+    check("alias l=x; alias l none =x; echo $?", "l='x'\n1\n", complaint: "sh: line 1: alias: none: not found\nsh: line 1: alias: =x: not found\n")
+    check("unalias x; echo $?; unalias; echo $?", "1\n2\n", complaint: "sh: line 1: unalias: x: not found\nsh: line 1: unalias: which one?\n")
+    check("alias l=x if=y; f() \{ :; }; echo() \{ :; }; type l cat f cd echo : if none; s=$?; unset -f echo; echo $s",
+          "l is an alias for x\ncat is /bin/cat\nf is a function\ncd is a shell builtin\necho is a function\n: is a special shell builtin\nif is a shell keyword\n1\n",
+          complaint: "sh: line 1: none: not found\n")
+    check("alias l=x; command -v l cat cd if none; echo $?; command -v ./d; echo $?; command -V cat", "alias l='x'\n/bin/cat\ncd\nif\n1\n1\ncat is /bin/cat\n")
+    check("hash cat; echo $?; hash -r; hash none; echo $?", "0\n1\n", complaint: "sh: line 1: hash: none: not found\n")
+}
+
+func aside() {
+    check("(exit 7) & wait $!; echo $?; /bin/sh -c 'exit 5' & wait $!; echo $?; wait $!; echo $?", "7\n5\n5\n")
+    check("false & true; wait $!; echo $?; true & false; echo $?", "1\n1\n")
+    check("\{ /bin/sleep 0.1; echo late; } & echo early; wait; echo $?", "early\nlate\n0\n")
+    check("true && exit 3 & wait $!; echo $?; ! true & wait $!; echo $?; echo a | /bin/cat & wait", "3\n1\na\n")
+    // Its input is empty, and Ctrl-C is not for it.
+    check("echo x | \{ /bin/cat & wait; echo own; /bin/cat; }; echo x | \{ (/bin/cat; echo two) & wait; /bin/cat; }", "own\nx\ntwo\nx\n")
+    check("/bin/sh -c 'kill -INT $$; kill -QUIT $$; echo on' & wait $!; echo $?; (/bin/sh -c 'kill -INT $$; echo on') & wait", "on\n0\non\n")
+    check("wait 1; echo $?; wait x; echo $?; none & wait $!; echo $?", "127\n2\n127\n", complaint: "sh: line 1: wait: x: not the number of a process\nsh: line 1: none: not found\n")
+    check("i=0; while [ $i -lt 40 ]; do true & i=$((i+1)); done; p=$!; wait; kill -0 $p 2>/dev/null; echo $?", "1\n")
+    check("/bin/sleep 9 & kill $!; wait $!; echo $?", "143\n")
+}
+
+func settings() {
+    check("echo a; set -n; echo b\necho c", "a\n")
+    check("while set -n; do :; done; for i in 1 2; do echo $i; done", "")
+    check("set -e; false || echo or; if false; then :; fi; while false; do :; done; ! true; false && true; echo still; false; echo no", "or\nstill\n", status: 1)
+    check("set -e; f() \{ false; echo in; }; f && echo and; f; echo no", "in\nand\n", status: 1)
+    check("set -e; (exit 3); echo no", "", status: 3)
+    check("set -e; true | false; echo no", "", status: 1)
+    check("set -e; x=$(false); echo no", "", status: 1)
+    check("set -e; if (false; true); then echo on; fi; \{ false && true; }; echo on; set +e; false; echo on", "on\non\non\n")
+    check("set -u; x=; echo $\{n-ok} $x $# $@; (echo $n); echo $?; (echo $\{#n}); (echo $3); (echo $\{n%x}); $\{n+no}; echo end", "ok 2 a b c\n2\nend\n",
+          complaint: "sh: line 1: n: is not set\nsh: line 1: n: is not set\nsh: line 1: 3: is not set\nsh: line 1: n: is not set\n")
+    check("set -a; x=1; set +a; y=2; /usr/bin/printenv x; /usr/bin/printenv y", "1\n", status: 1)
+    check("set -x; y='a b' z=1; echo $y \"it's\" >f; PS4='$z> '; f() \{ :; }; f '' a/b", "",
+          complaint: "+ 'y=a b'\n+ z=1\n+ echo a b 'it'\\''s'\n+ 'PS4=$z> '\n1> f '' a/b\n1> :\n")
+    check("x=1 y=2 /usr/bin/true 2>f; set -x; x=1 /usr/bin/true 2>f; set +x; /bin/cat f", "", complaint: "+ x=1\n+ /usr/bin/true\n+ set +x\n")
+    check("echo a; set -n\necho no", "a\n")
+    check("set -o errexit -o noglob; echo $-; set +o errexit; set +o", "ef\nset +o allexport\nset +o noclobber\nset +o errexit\nset -o noglob\nset +o noexec\nset +o nounset\nset +o xtrace\n")
+    check("set -o none; echo no", "", complaint: "sh: line 1: set: -o none: not supported\n", status: 2)
+}
+
+func ways() {
+    check("f() \{ command echo in; }; echo() \{ :; }; f; command -p cat </dev/null; command; printf '%s\\n' $?", "in\n0\n")
+    // A mistake in a special builtin ends no script after it, and what is assigned goes.
+    check("command export 1x; echo $?; command eval 'echo a; )'; echo $?; x=1; x=2 command :; echo $x; command exit 4; echo no", "2\n2\n1\n",
+          complaint: "sh: line 1: export: 1x: not a name\nsh: line 1: syntax error: unexpected \")\"\n", status: 4)
+    check("command : <none; echo on; PATH=/none; command -p cat f_none; echo $?", "on\n1\n", complaint: "sh: line 1: none: No such file or directory\ncat: f_none: No such file or directory\n")
+    check("command none; echo $?; command -q x; echo $?", "127\n127\n", complaint: "sh: line 1: none: not found\nsh: line 1: -q: not found\n")
+}
+
+// Each signal goes to the shell that has a trap for it, which is this test, or to one that
+// the script has started.
+func traps() {
+    check("trap 'echo T=$?; false' USR1; kill -USR1 $$; echo A=$?; kill -s usr1 $$", "T=0\nA=0\nT=0\n")
+    check("trap 'echo got' HUP; trap 'echo two' 15; kill -HUP $$; kill $$; trap - HUP; trap; trap 15; trap", "got\ntwo\ntrap -- 'echo two' TERM\n")
+    // It waits for the program that is running.
+    check("trap 'echo hup' HUP; /bin/sh -c \"kill -HUP $$; sleep 0.05; echo child\"; echo after", "child\nhup\nafter\n")
+    // But `wait` doesn't.
+    check("trap 'echo woke' USR2; /bin/sleep 5 & p=$!; (/bin/sleep 0.05; kill -USR2 $$) & wait $p; [ $? -gt 128 ] && echo early; kill $p; wait $p; echo $?", "woke\nearly\n143\n")
+    // One that is ignored is so for programs and subshells too.
+    check("trap '' TERM; kill $$; echo on; /bin/sh -c 'kill $$; echo child'; (kill $(/bin/sh -c 'echo $PPID'); echo sub); trap - TERM; /bin/sh -c 'kill $$; echo no'; echo $?", "on\nchild\nsub\n143\n")
+    // A subshell has no trap of its own yet, and still tells those of the shell.
+    check("trap 'echo a' USR1; (trap); x=$(trap); echo \"$x\"; (trap 'echo b' HUP; trap); (exit 0); trap '' USR2; (trap 'echo b' HUP; trap)",
+          "trap -- 'echo a' USR1\ntrap -- 'echo a' USR1\ntrap -- 'echo b' HUP\ntrap -- 'echo b' HUP\ntrap -- '' USR2\n")
+    check("trap 'echo a' USR1; (/bin/sh -c 'kill -USR1 $PPID'; echo no); echo $?", "{128 + usr1()}\n")
+    // What an action does it does to the script.
+    check("trap 'echo in; break' USR1; for i in 1 2 3; do echo $i; kill -USR1 $$; done; trap 'x=5' USR1; kill -USR1 $$; echo $x; trap 'exit 4' USR1; kill -USR1 $$; echo no", "1\nin\n5\n", status: 4)
+    check("trap -p INT HUP; trap 'a b' INT; trap -p INT; trap - INT; trap -p | /usr/bin/head -n 2", "trap -- - INT\ntrap -- - HUP\ntrap -- 'a b' INT\ntrap -- - EXIT\ntrap -- - HUP\n")
+    check("trap x KILL; echo $?; trap - KILL ALRM; echo $?; trap x NOPE; echo $?; trap x; echo $?; trap -p NOPE; echo $?", "1\n0\n1\n2\n1\n",
+          complaint: "sh: line 1: trap: KILL: no trap can be for it: not supported\nsh: line 1: trap: NOPE: no such condition\nsh: line 1: trap: for which condition?\nsh: line 1: trap: NOPE: no such condition\n")
+}
+
+func usr1() -> Int { SystemSignal.named("USR1")!.number() }
+
+// `EXIT`
+func endings() {
+    check("trap 'echo bye $?' EXIT; echo a; (exit 3)", "a\nbye 3\n", status: 3)
+    check("trap 'echo bye; false' 0; exit 5; echo no", "bye\n", status: 5)
+    check("trap 'exit 7' EXIT; true", "", status: 7)
+    check("trap 'echo bye' EXIT; trap - EXIT", "")
+    check("trap 'echo bye' EXIT; (echo sub); x=$(echo in); echo $x; (trap 'echo own' EXIT; exit 2); echo $?", "sub\nin\nown\n2\nbye\n")
+    check("trap 'echo bye' EXIT; set -e; false; echo no", "bye\n", status: 1)
+    check("trap 'echo bye' EXIT; readonly x; x=1", "bye\n", complaint: "sh: line 1: x: is read-only\n", status: 2)
+    check("a=5 exec /usr/bin/printenv a", "5\n")
+    // `exec` leaves no shell to end.
+    check("trap 'echo bye' EXIT; exec /bin/echo in", "in\n")
+}
+
+// `local`
+func own_variables() {
+    check("l=X; x() \{ local l=47; echo $l; unset l; echo \"l=$l\"; }; x; echo $l", "47\nl=\nX\n")
+    check("f() \{ local a b=2; echo \"<$a>$b\"; a=1; b=3; g; echo $a$b; }; g() \{ a=5; local b; b=6; }; a=x; f; echo $a \"<$b>\"", "<>2\n53\nx <>\n")
+    check("export x=1; f() \{ local x=2; /usr/bin/printenv x; local x; echo $x; local y=3; /usr/bin/printenv y; }; f; /usr/bin/printenv x", "2\n2\n1\n")
+    check("f() \{ local n=$1; [ $n = 0 ] || f $((n-1)); echo $n; }; f 2; echo \"<$n>\"", "0\n1\n2\n<>\n")
+    check("f() \{ local a=1; (a=2; local b=3; echo $a$b); x=$(local a=7; echo $a); echo $a$x; }; f", "23\n17\n")
+    check("f() \{ local a=1; return 3; }; f; echo $? \"<$a>\"; y='a b'; f() \{ local a=$y b=~/x; echo \"$a $b\"; }; HOME=/h f", "3 <>\na b /h/x\n")
+    check("local x=1; echo $?; readonly r; f() \{ local r=2; echo $?; local 1x; echo $?; }; f", "2\n2\n2\n",
+          complaint: "sh: line 1: local: it is for a function\nsh: line 1: local: r: is read-only\nsh: line 1: local: 1x: not a name\n")
+}
+
+func additions() {
+    check("function f \{ echo a$1; }; function g() \{ echo b; }; function h\n( echo c )\nf 1; g; h", "a1\nb\nc\n")
+    check("function; echo $?; echo function f", "127\nfunction f\n", complaint: "sh: line 1: function: not found\n")
+    check("echo 'echo in $1; x=5' >f; source ./f; echo $x; source f", "in a b\n5\nin a b\n")
+    check("/bin/cat <<<hello; x='a  b'; /bin/cat <<< \"$x\"$x'$x'; read y 3<<<no <<<yes; echo $y; /bin/cat <<<''", "hello\na  ba  b$x\nyes\n\n")
+    check("\{ echo a; echo b >&2; } &>f; \{ echo c; echo d >&2; } &>>f; /bin/cat f; set -C; echo x &>f; echo $?", "a\nb\nc\nd\n1\n", complaint: "sh: line 1: f: the file is there, and set -C keeps it\n")
+    check("echo x | (/bin/cat <<<in; /bin/cat) &>f; /bin/cat f", "in\nx\n")
+    // An argument of these is one word, as an assignment is.
+    check("x='a  b *'; export y=$x; readonly z=$x; command export w=$x; echo \"$y$z$w\"; HOME=/h; export v=~/a:~ u=b~; echo $v $u; n=q; export $n=1$n; echo $q", "a  b *a  b *a  b *\n/h/a:/h b~\n1q\n")
+}
+
+func slices() {
+    check("x=abcdé; echo $\{x:1} $\{x:1:2} $\{x: -2} $\{x:0:-3} $\{x:4:9} \"<$\{x:5}$\{x:9}$\{x: -9}$\{x:2:0}>\"; i=1; echo $\{x:i:i+1} $\{x:(i?2:0):1}", "bcdé bc dé ab é <>\nbc c\n")
+    check("echo $\{@:2} $\{@:1:1}; set -- a b c d; echo $\{@:2:2} $\{*: -1}; for i in \"$\{@:0:2}\"; do echo $i; done; echo \"<$\{@:9}>\"", "c a b\nb c d\nsh\na\n<>\n")
+    check("x=abc; echo $\{x:2:-2}", "", complaint: "sh: line 1: x: it ends before it begins\n", status: 2)
+    check("x=banana; echo $\{x/an/AN} $\{x//an/AN} $\{x//a} $\{x/#b/B} $\{x/#a/B} $\{x/%a/A} $\{x/%n/N} $\{x/n*/.} $\{x/none/.}", "bANana bANANa bnn Banana banana bananA banana ba. banana\n")
+    check("x='a/b c'; y=/; echo $\{x/$y/$y$y} \"$\{x/\\//-}\" \"$\{x// /  }\"; x='a*b'; echo $\{x/'*'/+} $\{x/\"*\"/+} $\{x/*/+}; x=; echo \"<$\{x/a/b}$\{n/a/b}$\{x/#/b}>\"", "a//b c a-b c a/b  c\na+b a+b +\n<b>\n")
+    check("x=ab; echo $\{x/#/<}$\{x/%/>} $\{x//?/<é>}; set -- ab cb; echo $\{@/b/x}", "<abab> <é><é>\nax cx\n")
+}
+
+func braces() {
+    check("echo a\{b,c}d \{x,y}\{1,2} \{a,\{b,c}} \{,a}b \{a,}", "abd acd x1 x2 y1 y2 a b c b ab a\n")
+    check("echo \{1..5} \{5..1..2} \{-1..1} \{08..10} \{a..e..2} \{c..a} a\{1..2}b", "1 2 3 4 5 5 3 1 -1 0 1 08 09 10 a c e c b a a1b a2b\n")
+    // What is none stays as it is.
+    check("echo \{} \{a} \{a,b a,b} '\{a,b}' \\\{a,b} \{a\",\"b} \{1..} \{1..b} \{1...3} $\{x-\{a,b}} \{\{a,b}", "\{} \{a} \{a,b a,b} \{a,b} \{a,b} \{a,b} \{1..} \{1..b} \{1...3} \{a,b} \{a \{b\n")
+    check("x=1; echo \{$x,\"$2 d\",~}$x; HOME=/h; echo \{~,a}/b; for i in \{a,b}\{1..2}; do echo $i; done; y=\{a,b}; echo $y", "11 c d1 ~1\n/h/b a/b\na1\na2\nb1\nb2\n\{a,b}\n")
+    check("echo \{f,none}*; /bin/echo \{a,b} | /bin/cat", "f none*\na b\n")
+    check("echo \{1..9999999}", "", complaint: "sh: line 1: braces that make too many words\n", status: 2)
+    check("((1 + 1)); echo $?; ((0)); echo $?; x=3; ((x = x * 2)) && echo $x; ((x > 5 && x < 7)) || echo no; ((1 +)); echo $?; if ((x == 6)); then echo six; fi; ((echo a); echo b)",
+          "0\n1\n6\n1\nsix\na\nb\n", complaint: "sh: line 1: $((1 +)): ends too early\n")
+}
+
+// `[[ … ]]`
+func questions() {
+    let say = "&& echo yes || echo no"
+    check("x='a b'; [[ $x ]] {say}; [[ $none ]] {say}; [[ $x = 'a b' ]] {say}; [[ -n $x && -z $none ]] {say}; [[ ! $x || $x = c ]] {say}", "yes\nno\nyes\nyes\nno\n")
+    check("x=abc; [[ $x == a* ]] {say}; [[ $x == 'a*' ]] {say}; y='a*'; [[ $x = $y ]] {say}; [[ $x = \"$y\" ]] {say}; [[ $x != b* ]] {say}; echo >f1; [[ f* = 'f*' ]] {say}", "yes\nno\nyes\nno\nyes\nyes\n")
+    check("[[ 123 < 19 ]] {say}; [[ 2>1 ]] {say}; [[ 10 -gt 9 ]] {say}; x=3; [[ x+1 -eq 4 ]] {say}; [[ a -ef a ]] {say}; HOME=/h; [[ ~ = /h ]] {say}", "yes\nyes\nyes\nyes\nno\nyes\n")
+    check("echo x >f; [[ -f f && -s f && ! -d f ]] {say}; [[ -e none ]] {say}; [[ -d d && ( -f none || -f f ) ]] {say}; [[ f -nt none ]] {say}", "yes\nno\nyes\nyes\n")
+    check("[[ abc123 =~ ^[a-c]+[0-9]\{3}$ ]] {say}; [[ 'x y' =~ ^(x|z)\\ y$ ]] {say}; [[ a.b =~ a\\.b ]] {say}; [[ axb =~ 'a.b' ]] {say}; r='^a.b$'; [[ axb =~ $r ]] {say}; [[ axb =~ \"$r\" ]] {say}; r='('; [[ a =~ $r ]] 2>f; echo $?", "yes\nyes\nyes\nno\nyes\nno\n2\n")
+    // What decides nothing any more is not asked.
+    check("[[ a || $(echo no >&2) ]] {say}; [[ '' && $(echo no >&2) ]] {say}; false; [[ $? = 1 ]] {say}; if [[ a = b ]]; then echo b; else echo else; fi", "yes\nno\nyes\nelse\n")
+    check("[[ $(/bin/cat) == 'a b' ]] <<<'a b' {say}; set -e; [[ a ]]; [[ a = b ]] || echo on; [[ a = b ]]; echo no", "yes\non\n", status: 1)
+    check("[[ -O f ]]; echo $?; [[ 1 -eq 1+ ]]; echo $?", "2\n2\n", complaint: "sh: line 1: [[: -O: not supported\nsh: line 1: [[: $((1+)): ends too early\n")
+    check("\{ [ -t 1 ]; echo $?; [[ -t 1 ]]; echo $?; } >f; /bin/cat f", "1\n1\n")
+}
