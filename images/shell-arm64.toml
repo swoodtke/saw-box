@@ -1,0 +1,19 @@
+# sawbox on sawos, to be tried by hand: `sh` at the terminal, and every command.
+#
+#     . tools/env.sh
+#     python3 tools/sawos.py run shell-arm64
+#
+# `exit` ends it, and nothing is kept: `/tmp` is memory.
+format = 1
+
+[image]
+name = "shell-arm64"
+extends = "sawos:images/std-arm64.toml"
+
+[first]
+args = ["/bin/sh"]
+env = ["PATH=/bin", "HOME=/tmp", "TERM=xterm"]
+
+[archive]
+include = [ { file = "images/sawbox.toml" } ]
+files = [ { path = "/etc/words", file = "checks/words.txt" } ]

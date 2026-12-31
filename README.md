@@ -24,11 +24,12 @@ tools/links.sh DIR      # puts it in DIR, with a link for each command
 
 ```bash
 . tools/env.sh
-python3 tools/sawos.py test sawbox-arm64    # builds an image, boots it in QEMU
+python3 tools/sawos.py run shell-arm64      # a shell on sawos, in QEMU
+python3 tools/sawos.py test sawbox-arm64    # the same, for the cases of checks/
 ```
 
-That fetches the sawos of `sawos.pin`, starts it with every command in `/bin`, and
-runs the cases of `checks/` there. It needs Python 3.11 and `qemu-system-aarch64`.
+Each fetches the sawos of `sawos.pin`, builds an image with every command in `/bin`,
+and boots it. In the shell `exit` ends the emulator, and no file outlives it. It needs Python 3.11 and `qemu-system-aarch64`.
 There are no symbolic links on sawos, so `ln -s` says that it can't.
 
 Another project gets sawbox into an image of its own by naming it in
