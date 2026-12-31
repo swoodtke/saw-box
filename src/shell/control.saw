@@ -1,7 +1,8 @@
 //! The terminal of a shell that somebody sits at, which it lends to one job after the other.
 
-import std.process.{Process}
+import std.process.{Command, Process}
 import std.signal.{IgnoredSignal, SystemSignal}
+import std.systemerror.{SystemError, SystemErrorKind}
 import std.terminal.{Terminal, TerminalSettings}
 import launching.{stopping_signals}
 
@@ -41,6 +42,7 @@ extension Control {
         }
         // A system that can't do all of this is left as it is.
         let settings = try terminal.settings() catch { return None }
+        if not can_start_in_front(&terminal) { return None }
         var ignored: Vector<IgnoredSignal> = []
         for name in stopping_signals().iter() { 
             guard let which = SystemSignal.named(name) else { return None }
@@ -54,6 +56,9 @@ extension Control {
         }
         Control(terminal: move terminal, settings: settings, group: group, before: before, ignored: move ignored)
     }
+
+    /// Has a command start with the terminal, so that it may use it at once.
+    public func start_in_front(&self, command: &var Command) -> Result<Void, SystemError> { command.in_foreground(of: &self.terminal) }
 
     /// Gives the terminal to the group of a job, set up as it left it if it had it before.
     public func give(&self, group: Int, settings: TerminalSettings?) {
@@ -72,6 +77,22 @@ extension Control {
 
     /// Gives the terminal to whoever had it before the shell.
     public func leave(&self) { if self.before != self.group { let _ = self.terminal.set_foreground_group(self.before) } }
+}
+
+// Whether the system starts a program with the terminal. It is asked with one that isn't
+// there: a system that can't refuses before it looks for it.
+func can_start_in_front(terminal: &Terminal) -> Bool {
+    var command = Command(program: "/dev/null/none")
+    command.new_process_group()
+    try command.in_foreground(of: &terminal) catch { return false }
+    let started = command.spawn()
+    match move started {
+        case Ok(child) -> {
+            (move child).detach()
+            true
+        },
+        case Err(error) -> error.kind() != SystemErrorKind.InvalidArgument && error.kind() != SystemErrorKind.Unsupported
+    }
 }
 
 func own_group() -> Int? { if let own = try? Process.identity() { own.group } else { None } }

@@ -111,9 +111,6 @@ Each of these waits for something in Saw's standard library:
 
 - `tail -F`, and `tail -f` of several files, look for more ten times a second:
   `std` waits for one file alone.
-- `sh` can give a program the terminal only when it runs already. On a Mac one that sets
-  up the terminal at once, as `stty` does, may then fail with `Interrupted system call`.
-  That is rare, and it works when it is run again.
 - `sh` leaves `~name`, the home directory of another user, as it is written.
 - `find` finds nothing in a path longer than the system takes.
 - `find -L` has no `-delete`, which could take files outside the tree.

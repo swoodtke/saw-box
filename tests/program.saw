@@ -543,7 +543,9 @@ func shells() {
 // lines as it should by then. The last step waits for the end as well: macOS's `script`
 // may pass on the end of its input before what came last.
 func typing() {
-    let start = "h=$(cd $b && pwd)/home; mkdir $h; cd $h; : >out; : >log; export HOME=$h; say() \{ printf \"$1\"; }; lines() \{ for i in $(seq 200); do [ $(wc -l <out) -ge $1 ] && return; sleep 0.05; done; echo \"too few lines\" >>out; }; shown() \{ for i in $(seq 200); do grep -qF \"$1\" log && return; sleep 0.05; done; echo \"never shown: $1\" >>out; }"
+    // `ready` waits for the prompt: before that the terminal itself takes some keys, such as
+    // Ctrl-R and Ctrl-D.
+    let start = "h=$(cd $b && pwd)/home; mkdir $h; cd $h; : >out; : >log; export HOME=$h; say() \{ printf \"$1\"; }; lines() \{ for i in $(seq 200); do [ $(wc -l <out) -ge $1 ] && return; sleep 0.05; done; echo \"too few lines\" >>out; }; shown() \{ for i in $(seq 200); do grep -qF \"$1\" log && return; sleep 0.05; done; echo \"never shown: $1\" >>out; }; ready() \{ for i in $(seq 200); do tail -n 1 log | grep -q 2004h && return; sleep 0.05; done; echo \"never ready\" >>out; }"
     let ends = "if [ $(uname) = Linux ]; then script -qec '../sh; echo end $? >>out' /dev/null; else script -q /dev/null /bin/sh -c '../sh; echo end $? >>out'; fi >log 2>&1"
     let steps: Vector<String> = [
         "say 'echo one >>out\\r'; lines 1",
@@ -558,7 +560,7 @@ func typing() {
         "say 'printf partial\\r'; shown \"$(printf 'partial\\033[?2004h\\033[7m%%')\"",
         // A mistake ends nothing.
         "say 'echo )\\r'; shown 'syntax error: unexpected'; say 'export 1x; readonly r; r=1\\r'; say 'echo $? >>out\\r'; lines 10",
-        "say '\\022tab\\r'; lines 11", "say 'history | tail -n 1 >>out\\r'; lines 12", "say 'fc -s \"echo tab\"\\r'; lines 13", "say 'fc -s one=1 \"echo one\"\\r'; lines 14", "say 'fc -ln -1 >>out\\r'; lines 15",
+        "ready; say '\\022tab\\r'; lines 11", "say 'history | tail -n 1 >>out\\r'; lines 12", "say 'fc -s \"echo tab\"\\r'; lines 13", "say 'fc -s one=1 \"echo one\"\\r'; lines 14", "say 'fc -ln -1 >>out\\r'; lines 15",
         // Background commands are told of when they begin and when they end.
         "say 'sleep 0.1 &\\r'; shown '[1] '; sleep 0.3; say '\\r'; shown '[1]+ Done'; say 'true & p=$!; sleep 0.2; true & kill -0 $p 2>/dev/null; echo $? >>out\\r'; lines 16; say 'wait; sleep 30 & wait\\r'; shown 'sleep 30 & wait'; sleep 0.2; say '\\003'; say 'echo $? >>out; kill %%%%\\r'; lines 17",
         "say 'kill $$; exit 5\\r'; lines 18"
@@ -640,8 +642,8 @@ func typing() {
         "say 'kill %%%%; wait; jobs >>out; echo none >>out\\r'; lines 8",
         // One that reads beside the shell is stopped, and one before it is not.
         "say 'cat &\\r'; sleep 0.3; say '\\r'; shown 'Stopped (SIGTTIN)'; say 'kill -9 %%cat; wait; echo x | cat >>out\\r'; lines 9",
-        // One in front that asked for the terminal too early has a second chance.
-        "say 'sh -c \"kill -TTIN \\$\\$; echo on >>out\"\\r'; lines 10",
+        // One in front has the terminal from its first moment on, at either end of a pipeline.
+        "say 'i=0; while [ $i -lt 40 ]; do stty tostop && true | stty -tostop </dev/tty || echo lost; i=$((i+1)); done >>out 2>&1; echo on >>out\\r'; lines 10",
         // What has ended is no longer what `fg` means, as long as there is another.
         "say 'sleep 31 & sleep 32 & kill %%2; sleep 0.3; fg >>out\\r'; lines 11; sleep 0.2; say '\\003'; say 'exit 0\\r'; lines 12"
     ]
@@ -649,14 +651,12 @@ func typing() {
           "go\nstatus\n[1]+ Running                 ( echo go >>out; sleep 30 )\ngo\n[1]- Running                 ( echo go >>out; sleep 30 )\n[2]+ Stopped                 ( echo go >>out; sleep 30 ) | cat | cat\n130\nnone\nx\non\nsleep 31\nend 0\n")
     // The terminal is as it was after a program that a signal ended or stopped, and what
     // one that ended by itself has set up stays. A stopped one finds its own again.
-    // `stty` may come before it has the terminal, and is then cut short on a Mac.
-    let sure = "until stty"
     let settings: Vector<String> = [
-        "say 'm() (stty -a | grep -o -e \"-*icanon\" >>out)\\r'; say 'sh -c \"{sure} -icanon; do :; done; kill -9 \\$\\$\"; m\\r'; lines 1",
-        "say 'sh -c \"{sure} -icanon; do :; done; kill -STOP \\$\\$; stty -a | grep -o -e -icanon >>out\"\\r'; shown 'Stopped (SIGSTOP)'; say 'm\\r'; lines 2; say 'fg\\r'; lines 3",
-        "say '{sure} tostop; do :; done; stty -a | grep -o -e \"-*tostop\" >>out\\r'; lines 4; say '{sure} -tostop icanon; do :; done\\r'",
+        "say 'm() (stty -a | grep -o -e \"-*icanon\" >>out)\\r'; say 'sh -c \"stty -icanon; kill -9 \\$\\$\"; m\\r'; lines 1",
+        "say 'sh -c \"stty -icanon; kill -STOP \\$\\$; stty -a | grep -o -e -icanon >>out\"\\r'; shown 'Stopped (SIGSTOP)'; say 'm\\r'; lines 2; say 'fg\\r'; lines 3",
+        "say 'stty tostop; stty -a | grep -o -e \"-*tostop\" >>out\\r'; lines 4; say 'stty -tostop icanon\\r'",
         // Nobody leaves stopped jobs without a word, by Ctrl-D neither.
-        "say 'sleep 30\\r'; sleep 0.3; say '\\032'; shown 'Stopped   '; say '\\004'; shown 'there are stopped jobs'; say 'echo on >>out\\r'; lines 5; say 'sleep 5 & jobs | cut -b 1-12 >>out; (echo $-) >>out\\r'; lines 8; say 'kill %%2; exit\\r'; sleep 0.2; say 'exit 3\\r'; lines 9"
+        "say 'sleep 30\\r'; sleep 0.3; say '\\032'; shown 'Stopped   '; ready; say '\\004'; shown 'there are stopped jobs'; say 'echo on >>out\\r'; lines 5; say 'sleep 5 & jobs | cut -b 1-12 >>out; (echo $-) >>out\\r'; lines 8; say 'kill %%2; exit\\r'; sleep 0.2; say 'exit 3\\r'; lines 9"
     ]
     check("(exec 2>/dev/null; {start}; (shown '~ $ '; {settings.join("; ")}) | {ends}; cat out); rm -r $b/home", "icanon\nicanon\n-icanon\ntostop\non\n[1]+ Stopped\n[2]- Running\ni\nend 3\n")
     // What writes for the shell is part of it and is not stopped, and `set +m` makes no groups.

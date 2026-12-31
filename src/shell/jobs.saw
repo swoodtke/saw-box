@@ -113,15 +113,7 @@ extension Shell {
     /// the terminal back. Its status is that of the line.
     public func await_front(&var self, job: Job, state: &var State) {
         var front = move job
-        var lost = 0
-        while not front.has_ended() && not front.is_stopped() {
-            let _ = front.look(None)
-            // One that asked for the terminal before it had it may ask again.
-            if let signal = front.stopped_by() && lost < 10 && (signal.number() == signal_number("TTIN") || signal.number() == signal_number("TTOU")) {
-                lost += 1
-                front.go_on()
-            }
-        }
+        while not front.has_ended() && not front.is_stopped() { let _ = front.look(None) }
         state.status = front.code()
         let has_exited = if let status = front.status { status.code().is_some() } else { false }
         let left = if self.control.is_some() { self.control!.take_back(front.has_ended() && has_exited) } else { None }

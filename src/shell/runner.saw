@@ -877,11 +877,10 @@ extension Runner {
     func launch(&var self, command: &var process.Command, replaces: Bool, state: &State) -> Result<Child, SystemError> {
         if replaces { try command.exec() }
         if not self.shell.makes_groups(&state) { return command.spawn() }
+        if not self.shell.is_background { try self.shell.control!.start_in_front(&var command) }
         if not self.shell.starting.is_empty() { return command.spawn(in_group_of: &self.shell.starting[0]) }
         command.new_process_group()
-        let child = try command.spawn()
-        if not self.shell.is_background { self.shell.control!.give(child.pid(), None) }
-        move child
+        command.spawn()
     }
 
     // What the shell ignores its programs ignore. Ctrl-C and its like are not for one
