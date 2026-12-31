@@ -649,10 +649,12 @@ func typing() {
           "go\nstatus\n[1]+ Running                 ( echo go >>out; sleep 30 )\ngo\n[1]- Running                 ( echo go >>out; sleep 30 )\n[2]+ Stopped                 ( echo go >>out; sleep 30 ) | cat | cat\n130\nnone\nx\non\nsleep 31\nend 0\n")
     // The terminal is as it was after a program that a signal ended or stopped, and what
     // one that ended by itself has set up stays. A stopped one finds its own again.
+    // `stty` may come before it has the terminal, and is then cut short on a Mac.
+    let sure = "until stty"
     let settings: Vector<String> = [
-        "say 'm() (stty -a | grep -o -e \"-*icanon\" >>out)\\r'; say 'sh -c \"stty -icanon; kill -9 \\$\\$\"; m\\r'; lines 1",
-        "say 'sh -c \"stty -icanon; kill -STOP \\$\\$; stty -a | grep -o -e -icanon >>out\"\\r'; shown 'Stopped (SIGSTOP)'; say 'm\\r'; lines 2; say 'fg\\r'; lines 3",
-        "say 'stty tostop; stty -a | grep -o -e \"-*tostop\" >>out\\r'; lines 4; say 'stty -tostop icanon\\r'",
+        "say 'm() (stty -a | grep -o -e \"-*icanon\" >>out)\\r'; say 'sh -c \"{sure} -icanon; do :; done; kill -9 \\$\\$\"; m\\r'; lines 1",
+        "say 'sh -c \"{sure} -icanon; do :; done; kill -STOP \\$\\$; stty -a | grep -o -e -icanon >>out\"\\r'; shown 'Stopped (SIGSTOP)'; say 'm\\r'; lines 2; say 'fg\\r'; lines 3",
+        "say '{sure} tostop; do :; done; stty -a | grep -o -e \"-*tostop\" >>out\\r'; lines 4; say '{sure} -tostop icanon; do :; done\\r'",
         // Nobody leaves stopped jobs without a word, by Ctrl-D neither.
         "say 'sleep 30\\r'; sleep 0.3; say '\\032'; shown 'Stopped   '; say '\\004'; shown 'there are stopped jobs'; say 'echo on >>out\\r'; lines 5; say 'sleep 5 & jobs | cut -b 1-12 >>out; (echo $-) >>out\\r'; lines 8; say 'kill %%2; exit\\r'; sleep 0.2; say 'exit 3\\r'; lines 9"
     ]
