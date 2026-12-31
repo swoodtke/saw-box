@@ -4,6 +4,7 @@
 //! The tasks run whenever the shell waits for something, and it looks at the board
 //! between two commands.
 
+import std.channel.{Channel}
 import std.mutex.{Mutex}
 import std.signal.{Signal, SignalWatch, SystemSignal}
 
@@ -19,7 +20,10 @@ struct Notes: NoCopy {
     // One for each signal that ends the shell, as it would without a task.
     ends: Int,
     // Whether a program is running that Ctrl-C is for first.
-    is_program_running: Bool
+    is_program_running: Bool,
+    // What rings when a signal is noted, while something waits for one. What it carries
+    // means nothing.
+    bell: Channel<Bool>?
 }
 
 /// What has come. A copy is the same board.
@@ -47,7 +51,7 @@ public func condition_number(condition: Int) -> Int { if let which = SystemSigna
 
 extension Board {
     /// An empty one.
-    public init() -> Board { Board(notes: try! Arc(value: Mutex(value: Notes(arrived: 0, ends: 0, is_program_running: false)))) }
+    public init() -> Board { Board(notes: try! Arc(value: Mutex(value: Notes(arrived: 0, ends: 0, is_program_running: false, bell: None)))) }
 
     /// Begins to watch the signal of a condition, for `look_out`. One that `ends` the shell
     /// does so as soon as it comes, unless a program is running. `None` when the system
@@ -76,9 +80,21 @@ extension Board {
         borrow var notes = self.notes.value().lock() {
             if (notes.ends & bit) != 0 && not notes.is_program_running { return true }
             notes.arrived = notes.arrived | bit
+            if let bell = notes.bell { let _ = bell.send(true) }
         }
         false
     }
+
+    /// Gives a bell that rings whenever a signal is noted, until `hush`. One that was noted
+    /// before does not ring it, so look at the board first. Whoever waits for something
+    /// else as well lets that ring it too, and then has one thing to wait for.
+    public func bell(&self) -> Channel<Bool> {
+        let bell: Channel<Bool> = try! Channel<Bool>()
+        borrow var notes = self.notes.value().lock() { notes.bell = bell }
+        bell
+    }
+
+    public func hush(&self) { borrow var notes = self.notes.value().lock() { notes.bell = None } }
 
     /// Says whether a signal that is watched ends the shell.
     public func set_ends(&self, condition: Int, ends: Bool) {

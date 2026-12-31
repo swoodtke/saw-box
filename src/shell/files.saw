@@ -162,7 +162,7 @@ extension Files {
     }
 
     func open(&var self, number: Int, name: SystemText, opening: Opening, runner: &any Substituter) -> Result<Void, ExpansionError> {
-        let opened = try open_file(name, opening, { [&runner] in runner.is_stopped() }) catch { return ExpansionError(what: "{name.shown()}: {reason(error)}") }
+        let opened = try open_file(name, opening, &runner.board(), { [&runner] in runner.is_stopped() }) catch { return ExpansionError(what: "{name.shown()}: {reason(error)}") }
         guard let file = move opened else { return ExpansionError(what: "{name.shown()}: Interrupted system call") }
         self.set(number, try! Arc(value: move file))
         return

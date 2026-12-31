@@ -1,5 +1,6 @@
 //! The builtins that read input and options, and those that say what a name means.
 
+import std.channel.{Channel}
 import std.data.{Data}
 import std.file.{File}
 import std.mutex.{Mutex}
@@ -12,7 +13,6 @@ import input.{reason}
 import names.{as_name, joined}
 import fields.{Separators}
 import kinds.{builtin}
-import opening.{longer}
 import shell.{Shell, add, digits, quoted}
 import state.{State}
 import tree.{is_name, reserved_word}
@@ -83,9 +83,10 @@ func read_line(given: File, is_raw: Bool) -> Typed {
     }
 }
 
-func read_aside(file: File, is_raw: Bool, is_done: Arc<Mutex<Bool>>) -> Typed {
+func read_aside(file: File, is_raw: Bool, is_done: Arc<Mutex<Bool>>, bell: Channel<Bool>) -> Typed {
     let typed = read_line(move file, is_raw)
     borrow var done = is_done.value().lock() { done = true }
+    let _ = bell.send(true)
     move typed
 }
 
@@ -116,20 +117,19 @@ extension Shell {
         var typed = Typed(line: Data(), marks: Data(), is_whole: false, problem: None)
         if self.watched == 0 { typed = read_line(move file, is_raw) } else {
             // It is read aside, so that a signal can end it.
+            let bell = self.board.bell()
             let is_done = try! Arc(value: Mutex(value: false))
             let group = TaskGroup()
-            let reading = group.spawn(read_aside(move file, is_raw, is_done))
-            var nap: UInt64 = 1
-            yield_now()
+            let reading = group.spawn(read_aside(move file, is_raw, is_done, bell))
             while not is_done.value().get() {
                 if let ended = self.trapped() {
                     status = ended
                     reading.cancel()
                     break
                 }
-                sleep(Duration.ms(nap))
-                nap = longer(nap)
+                let _ = bell.receive()
             }
+            self.board.hush()
             typed = reading.join()
         }
         if let problem = typed.problem && status.is_none() { return self.mistake("read", "standard input: {problem}", &var state) }

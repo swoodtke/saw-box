@@ -71,7 +71,9 @@ In the repository's root: `blade build`, `blade run ARGS`, `blade test`,
   and takes it back, and `jobs.saw` waits for the job. A test of it needs a terminal.
 - Signals are noted by tasks (`signals.saw`), which run while the shell waits. It
   looks between two commands. So a builtin must not wait where no task can run: a
-  file whose name a script gives is opened by `opening.saw`.
+  file whose name a script gives is opened by `opening.saw`. What waits for a signal
+  or something else has the something ring the board's `bell` too, and never sleeps
+  and looks again.
 
 ## Writing Saw
 

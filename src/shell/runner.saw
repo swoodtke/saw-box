@@ -31,7 +31,7 @@ import printer.{in_a_row, printed}
 import recalling.{editor_of, only_lists}
 import reader.{Reader, assigned}
 import shell.{Job, Shell, Stop, quoted}
-import signals.{AT_EXIT, CONDITIONS, INTERRUPT, condition_name, condition_number}
+import signals.{AT_EXIT, Board, CONDITIONS, INTERRUPT, condition_name, condition_number}
 import source.{LineSource, Text}
 import state.{ExpansionError, Kept, State, vi_letter}
 import tree.{Assignment, Body, Command, Item, Otherwise, Pipeline, Question, Redirection, Script, Word, continues_name}
@@ -60,6 +60,8 @@ extension Runner: Substituter {
     }
 
     func is_stopped(&self) -> Bool { self.shell.trapped().is_some() }
+
+    func board(&self) -> Board { self.shell.board }
 }
 
 extension Runner {

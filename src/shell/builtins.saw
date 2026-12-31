@@ -166,7 +166,7 @@ extension Shell {
         // `source` looks here as well, and POSIX has `.` not do so.
         if way.is_none() && args[0].is("source") { way = name }
         guard let path = way else { return self.fail(".", "{name.shown()}: not found", &var state) }
-        let opened = try open_file(path, Opening.Reading, { [&self] in self.trapped().is_some() }) catch { return self.fail(".", "{name.shown()}: {reason(error)}", &var state) }
+        let opened = try open_file(path, Opening.Reading, &self.board, { [&self] in self.trapped().is_some() }) catch { return self.fail(".", "{name.shown()}: {reason(error)}", &var state) }
         guard var input = move opened else { return self.fail(".", "{name.shown()}: Interrupted system call", &var state) }
         var text = Data()
         while {

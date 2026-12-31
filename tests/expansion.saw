@@ -5,6 +5,7 @@ import sawbox.patterns.{matches}
 import sawbox.shell.arithmetic.{evaluate}
 import sawbox.shell.expansion.{Substituter, expand, expand_assignment, expand_declared, expand_pattern, expand_single}
 import sawbox.shell.reader.{Reader}
+import sawbox.shell.signals.{Board}
 import sawbox.shell.state.{ExpansionError, State}
 import sawbox.shell.tree.{Script}
 import std.data.{Data}
@@ -21,6 +22,8 @@ struct Echo: NoCopy { count: Int }
 
 extension Echo: Substituter {
     func is_stopped(&self) -> Bool { false }
+
+    func board(&self) -> Board { Board() }
 
     func output(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError> {
         self.count += 1

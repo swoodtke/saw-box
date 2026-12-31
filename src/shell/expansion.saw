@@ -8,6 +8,7 @@ import patterns.{cut, reach}
 import arithmetic.{evaluate}
 import braces.{Atom, alternatives}
 import fields.{Field, Origin, Separators, joined_with, joint, matching_names}
+import signals.{Board}
 import state.{ExpansionError, State}
 import tree.{Change, Otherwise, Place, Script, Word, is_name}
 
@@ -19,6 +20,9 @@ public trait Substituter {
 
     /// Whether a signal has come that is to be seen to before anything is waited for.
     func is_stopped(&self) -> Bool
+
+    /// Where it is noted that one has come.
+    func board(&self) -> Board
 }
 
 // What an expansion is for, which decides whether it can be more than one field.

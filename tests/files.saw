@@ -4,6 +4,7 @@ import sawbox.names.{as_name}
 import sawbox.shell.expansion.{Substituter}
 import sawbox.shell.files.{Files}
 import sawbox.shell.reader.{Reader}
+import sawbox.shell.signals.{Board}
 import sawbox.shell.state.{ExpansionError, State}
 import sawbox.shell.tree.{Script}
 import std.data.{Data}
@@ -19,6 +20,8 @@ struct Nobody: NoCopy {}
 
 extension Nobody: Substituter {
     func is_stopped(&self) -> Bool { false }
+
+    func board(&self) -> Board { Board() }
 
     func output(&var self, script: &Script, state: &var State) -> Result<Data, ExpansionError> { bytes("made\n") }
 }
