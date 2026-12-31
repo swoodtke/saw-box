@@ -9,7 +9,8 @@
 # first run after `sawlang.pin` changes builds it there.
 #
 # Every step has a limit on its time and its memory, because broken code can
-# loop, and neither Blade nor the server would stop it.
+# loop. Blade limits each test by itself, and nothing else limits the other steps
+# or the whole.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

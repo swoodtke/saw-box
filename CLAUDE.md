@@ -123,13 +123,14 @@ Never declare C functions to get round `std`: such a program won't run on sawos.
   `images/sawbox.toml`, which the gate checks and other projects include, and its
   case.
 - No test asserts how long something takes.
-- Broken code may loop for ever and take memory as it goes, and `blade test` has
-  no time limit. Stopping `blade` leaves the test it started running. So a script
-  that breaks code on purpose runs each one through `tools/limited.py`, which
-  stops it and all it started at a limit on time, on memory and on processes, and
-  reports each run that had to be stopped. So does one that runs random scripts:
-  one that starts itself again can keep every program on the machine from
-  starting another.
+- Broken code may loop for ever and take memory as it goes. `blade test` stops a
+  test, and all it started, after 10 minutes or at 4 GB, and `--timeout` and
+  `--memory` set less. Nothing limits a program run by hand, and Blade does not
+  count processes. So a script that breaks code on purpose runs each one through
+  `tools/limited.py`, which stops it and all it started at a limit on time, on
+  memory and on processes, and reports each run that had to be stopped. So does
+  one that runs random scripts: one that starts itself again can keep every
+  program on the machine from starting another.
 - `tools/gate.sh` is what a patch must pass: the pinned toolchain, `blade build`,
   `blade lint` with no finding, `blade test` and toybox's tests, each within
   limits. A new kind of test goes into it. Run it before sending a patch.
