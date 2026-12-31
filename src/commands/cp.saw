@@ -5,6 +5,7 @@ import std.file.{File, FileKind, FileMetadata, TimeChange}
 import std.path.{Path, SystemText}
 import std.process.{Process}
 import std.systemerror.{SystemError, SystemErrorKind}
+import attributes.{copy_attributes}
 import input.{reason}
 import ln.{is_directory, replace_with_link, within}
 import modes.{PERMISSIONS, SET_BITS}
@@ -39,6 +40,11 @@ struct Request {
     keeps_mode: Bool
     keeps_owner: Bool
     keeps_times: Bool
+    // Whether extended attributes are copied, whether it is said when one is not, and
+    // whether that is a failure, as for somebody who asked for them by name.
+    copies_attributes: Bool
+    keeps_attributes: Bool
+    needs_attributes: Bool
     // Files with several names get as many in the copy.
     keeps_links: Bool
     // What new files are made without.
@@ -82,14 +88,14 @@ struct Copier: NoCopy {
 /// directories and all that is in them: copies files.
 ///
 /// `-p` keeps the mode, the owner where that is allowed, and the times, and
-/// `--preserve=LIST` some of them. `-a` is `-RPp`, and keeps several names of a file.
+/// `--preserve=LIST` some of them. Extended attributes are copied in any case, but for `-X`. `-a` is `-RPp`, and keeps several names of a file.
 public func run_cp(args: &[SystemText], streams: &var Streams) -> Result<Int, OutputError> {
     var request = Request(is_deep: false, follows_named: true, follows_all: true, replaces_links: false, forces: false, asks: false, spares: false, is_update: false,
-                          tells: false, keeps_mode: false, keeps_owner: false, keeps_times: false, keeps_links: false, mask: 0)
+                          tells: false, keeps_mode: false, keeps_owner: false, keeps_times: false, copies_attributes: true, keeps_attributes: false, needs_attributes: false, keeps_links: false, mask: 0)
     var links: UInt8 = 0
     var is_file = false
     var given: SystemText? = None
-    var reader = OptionReader("HLPRTadfinprt:uv\u{1}?", names: "archive=a dereference=L force=f interactive=i no-clobber=n no-dereference=P no-target-directory=T preserve=\u{1} recursive=R target-directory=t update=u verbose=v")
+    var reader = OptionReader("HLPRTXadfinprt:uv\u{1}?", names: "archive=a dereference=L force=f interactive=i no-clobber=n no-dereference=P no-target-directory=T preserve=\u{1} recursive=R target-directory=t update=u verbose=v")
     while {
         let found = try reader.next(&args) catch {
             streams.complain("{error}")
@@ -98,6 +104,7 @@ public func run_cp(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
         guard let option = found else { break }
         match option.letter as UInt8 {
             case 0x54 -> { is_file = true },
+            case 0x58 -> { request.copies_attributes = false },
             case 0x74 -> { given = option.raw },
             case 0x52 -> { request.is_deep = true },
             case 0x72 -> { request.is_deep = true },
@@ -120,15 +127,16 @@ public func run_cp(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
                 request.asks = false
                 request.spares = true
             },
-            case 0x70 -> { request.keep("mode,ownership,timestamps") },
+            case 0x70 -> { request.keep("mode,ownership,timestamps,xattr") },
             case 0x75 -> { request.is_update = true },
             case 0x76 -> { request.tells = true },
             case letter -> {
                 if letter == PRESERVE {
-                    if not request.keep(if option.value.is_empty() { "mode,ownership,timestamps" } else { option.value }) {
-                        streams.complain("--preserve={option.value}: must be of mode, ownership, timestamps, links and all")
+                    if not request.keep(if option.value.is_empty() { "mode,ownership,timestamps,xattr" } else { option.value }) {
+                        streams.complain("--preserve={option.value}: must be of mode, ownership, timestamps, xattr, links and all")
                         return 1
                     }
+                    if (try! option.value.split(",")).contains(&"xattr") { request.needs_attributes = true }
                 } else {
                     links = letter
                 }
@@ -164,7 +172,7 @@ public func run_cp(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
 /// command in `streams` complains. Returns whether all of it was copied.
 public func copy_whole(source: Path, place: Path, streams: &var Streams) -> Result<Bool, OutputError> {
     var request = Request(is_deep: true, follows_named: false, follows_all: false, replaces_links: true, forces: false, asks: false, spares: false,
-                          is_update: false, tells: false, keeps_mode: false, keeps_owner: false, keeps_times: false, keeps_links: false, mask: 0)
+                          is_update: false, tells: false, keeps_mode: false, keeps_owner: false, keeps_times: false, copies_attributes: true, keeps_attributes: false, needs_attributes: false, keeps_links: false, mask: 0)
     request.keep_all()
     request.mask = try Process.creation_mask() catch {
         streams.complain("the mask for new files: {reason(error)}")
@@ -176,7 +184,7 @@ public func copy_whole(source: Path, place: Path, streams: &var Streams) -> Resu
 }
 
 func cp_usage(streams: &var Streams) -> Int {
-    streams.show_usage("cp [-R [-H | -L | -P]] [-adfinpuv] [-T] SOURCE TARGET | cp [...] SOURCE... DIR | cp [...] -t DIR SOURCE...")
+    streams.show_usage("cp [-R [-H | -L | -P]] [-adfinpuvX] [-T] SOURCE TARGET | cp [...] SOURCE... DIR | cp [...] -t DIR SOURCE...")
     1
 }
 
@@ -195,6 +203,7 @@ extension Request {
                 case "mode" -> { self.keeps_mode = true },
                 case "ownership" -> { self.keeps_owner = true },
                 case "timestamps" -> { self.keeps_times = true },
+                case "xattr" -> { self.keeps_attributes = true },
                 case "links" -> { self.keeps_links = true },
                 case "all" -> { self.keep_all() },
                 case _ -> { return false }
@@ -207,6 +216,7 @@ extension Request {
         self.keeps_mode = true
         self.keeps_owner = true
         self.keeps_times = true
+        self.keeps_attributes = true
         self.keeps_links = true
     }
 }
@@ -234,7 +244,7 @@ extension Copier {
             let top = self.levels.len() - 1
             if self.levels[top].next == self.levels[top].entries.len() {
                 let level = self.levels.pop()!
-                self.finish(level.place, &level.data, level.is_made, &var streams)
+                self.finish(level.source, level.place, &level.data, level.is_made, &var streams)
                 continue
             }
             let entry = self.levels[top].entries[self.levels[top].next]
@@ -319,12 +329,11 @@ extension Copier {
             self.fail("{source.shown()} to {place.shown()}: {reason(error)}", &var streams)
             return false
         }
-        if self.request.keeps_owner || self.request.keeps_times {
-            guard let data = try? File.metadata(source) else { return true }
-            if self.request.keeps_owner { let _ = File.set_owner(place, owner: data.owner, group: data.group, follow_links: false) }
-            if self.request.keeps_times {
-                let _ = File.set_times(place, accessed: TimeChange.To(time: data.accessed), modified: TimeChange.To(time: data.modified), follow_links: false)
-            }
+        let data = try? File.metadata(source)
+        if self.request.keeps_owner && let known = data { let _ = File.set_owner(place, owner: known.owner, group: known.group, follow_links: false) }
+        self.hang(source, place, false, &var streams)
+        if self.request.keeps_times && let known = data {
+            let _ = File.set_times(place, accessed: TimeChange.To(time: known.accessed), modified: TimeChange.To(time: known.modified), follow_links: false)
         }
         true
     }
@@ -362,7 +371,7 @@ extension Copier {
             self.fail("{place.shown()}: {reason(error)}", &var streams)
             return false
         }
-        self.keep(place, &data, &var streams)
+        self.keep(source, place, &data, &var streams)
         true
     }
 
@@ -378,13 +387,25 @@ extension Copier {
         }
     }
 
+    // Gives a copy the extended attributes of its source. One that is lost is told of when
+    // they were to be kept.
+    func hang(&var self, source: Path, place: Path, follows: Bool, streams: &var Streams) {
+        if not self.request.copies_attributes { return }
+        if let problem = copy_attributes(source, place, follows, self.request.keeps_attributes) && self.request.keeps_attributes {
+            if self.request.needs_attributes { self.fail("{place.shown()}: {problem}", &var streams) } else { streams.complain("{place.shown()}: {problem}") }
+        }
+    }
+
     // Gives a copy what it is to keep of its source.
-    func keep(&var self, place: Path, data: &FileMetadata, streams: &var Streams) {
+    func keep(&var self, source: Path, place: Path, data: &FileMetadata, streams: &var Streams) {
         var is_owned = true
         if self.request.keeps_owner {
             // Most people may not give a file away, and that is no mistake.
             is_owned = (try? File.set_owner(place, owner: data.owner, group: data.group)).is_some()
         }
+        // After the owner, for Linux takes a capability from a file that is given away, and
+        // before the times, which one may change.
+        self.hang(source, place, true, &var streams)
         if self.request.keeps_mode {
             // Nobody is to run it as the one who owned the source.
             let mode = if is_owned { data.mode } else { data.mode & (0o7777 ^ SET_BITS) }
@@ -456,12 +477,12 @@ extension Copier {
     }
 
     // Gives a directory its mode once all is in it.
-    func finish(&var self, place: Path, data: &FileMetadata, is_made: Bool, streams: &var Streams) {
+    func finish(&var self, source: Path, place: Path, data: &FileMetadata, is_made: Bool, streams: &var Streams) {
         let mode = data.mode & PERMISSIONS & (PERMISSIONS ^ self.request.mask)
         // What it has of the directory that it is in stays.
         if is_made && not self.request.keeps_mode && let now = try? File.metadata(place) && (now.mode & PERMISSIONS) != mode {
             try File.set_mode(place, mode | (now.mode & SET_BITS)) catch { self.fail("{place.shown()}: its mode: {reason(error)}", &var streams) }
         }
-        self.keep(place, &data, &var streams)
+        self.keep(source, place, &data, &var streams)
     }
 }

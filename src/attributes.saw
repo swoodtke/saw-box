@@ -1,0 +1,57 @@
+//! What a system hangs on a file beside its contents: extended attributes, such as a tag of
+//! the Finder or a resource fork.
+
+import std.file.{File, FileKind}
+import std.path.{Path, SystemText}
+import std.systemerror.{SystemErrorKind}
+import input.{reason}
+
+// The right of the owner to write.
+static WRITABLE: Int = 0o200
+
+/// Gives `place` the extended attributes of `source`, and takes away others that it has. A
+/// link is itself unless `follows` is true. With `takes_all` it has those too that say who
+/// may use the file, which some systems keep there.
+///
+/// Answers what could not be copied, for a person to read, or `None`. A system or a file
+/// without attributes has none to lose.
+public func copy_attributes(source: Path, place: Path, follows: Bool, takes_all: Bool) -> String? {
+    let names = try File.extended_attributes(source, follow_links: follows) catch {
+        return if error.kind() == SystemErrorKind.Unsupported { None } else { "its attributes: {reason(error)}" }
+    }
+    var wanted: Vector<SystemText> = []
+    for name in names.iter() { if is_copied(name, takes_all) { try! wanted.push(name) } }
+    var others: Vector<SystemText> = []
+    if let old = try? File.extended_attributes(place, follow_links: follows) { for name in old.iter() { if is_copied(name, takes_all) && not wanted.contains(&name) { try! others.push(name) } } }
+    if wanted.is_empty() && others.is_empty() { return None }
+    // One that nobody may write takes no attribute either.
+    var mode: Int? = None
+    if let data = try? File.metadata(place, follow_links: follows) && data.kind != FileKind.SymbolicLink && (data.mode & WRITABLE) == 0 {
+        if (try? File.set_mode(place, data.mode | WRITABLE)).is_some() { mode = data.mode }
+    }
+    for name in others.iter() { let _ = File.remove_extended_attribute(place, name, follow_links: follows) }
+    var lost = 0
+    var problem = ""
+    for name in wanted.iter() {
+        let value = try File.extended_attribute(source, name, follow_links: follows) catch {
+            // Somebody may have removed it meanwhile.
+            if error.kind() != SystemErrorKind.NotFound {
+                if lost == 0 { problem = "its attribute {name.shown()}: {reason(error)}" }
+                lost += 1
+            }
+            continue
+        }
+        try File.set_extended_attribute(place, name, value, follow_links: follows) catch {
+            if lost == 0 { problem = "its attribute {name.shown()}: {reason(error)}" }
+            lost += 1
+        }
+    }
+    if let given = mode { let _ = File.set_mode(place, given) }
+    if lost == 0 { None } else if lost == 1 { problem } else { "{problem}, and {lost - 1} more" }
+}
+
+func is_copied(name: SystemText, takes_all: Bool) -> Bool {
+    // The system writes this one by itself, and keeps its own.
+    if name.is("com.apple.provenance") { return false }
+    takes_all || not (name.starts_with("system.") || name.starts_with("security."))
+}

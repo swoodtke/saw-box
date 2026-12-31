@@ -1,9 +1,12 @@
 //! `cp`.
 
+import sawbox.attributes.{copy_attributes}
 import sawbox.commands.table.{run_command}
+import sawbox.names.{as_name}
 import sawbox.streams.{Streams}
 import std.data.{Data}
 import std.directory.{Directory}
+import std.file.{File}
 import std.path.{Path}
 import std.process.{Command, Process}
 
@@ -50,6 +53,7 @@ func main() {
     links()
     names()
     kept()
+    attributes()
     masked()
     questions()
     mistakes()
@@ -226,6 +230,111 @@ func kept() {
     holds("ls -ld new old | cut -c1-10", "drwxr-xr-x\ndrwx--x--x\n")
 }
 
+// Hangs `NAME=VALUE` words on a file, a link being itself.
+func hang(path: String, words: String) {
+    for word in (try! words.split(" ")).iter() {
+        let at = word.index_of("=")!
+        try! File.set_extended_attribute(Path(path), as_name(word.substring(0, at)), try! word.substring(at + 1, word.len()).to_data(), follow_links: false)
+    }
+}
+
+// What hangs on a file, sorted, but for what a Mac adds by itself.
+func hangs(path: String, want: String) {
+    var found: Vector<String> = []
+    for name in (try! File.extended_attributes(Path(path), follow_links: false)).iter() {
+        if name.is("com.apple.provenance") { continue }
+        try! found.push("{name.shown()}={try! (try! File.extended_attribute(Path(path), name, follow_links: false)).to_string()}")
+    }
+    found.sort()
+    assert(found.join(" ") == want, "{path} has <{found.join(" ")}>, not <{want}>")
+}
+
+// What `cp` complains of, when it ends with `status`.
+func refused(args: String, status: Int) -> String {
+    let words = try! args.split(" ")
+    var streams = Streams.memory("cp", input: Data())
+    let got = run_command(&words[..], &var streams)
+    assert(got == status, "cp {args}: status {got}, not {status}, and <{streams.err.text()}>")
+    streams.err.text()
+}
+
+func attributes() {
+    fresh("echo one >a; echo two >b; mkdir -p d/e out; echo in >d/e/f; ln -s a l; echo no >ro")
+    hang("a", "user.tag=blue user.empty=")
+    hang("b", "user.tag=red user.old=x")
+    hang("d", "user.tag=dir")
+    hang("d/e/f", "user.tag=deep")
+    // A copy has what its source has, and nothing of what was there.
+    run("a c")
+    hangs("c", "user.empty= user.tag=blue")
+    run("a b")
+    hangs("b", "user.empty= user.tag=blue")
+    run("-X a x")
+    hangs("x", "")
+    run("-p -X a x")
+    hangs("x", "")
+    run("--preserve=xattr a y")
+    hangs("y", "user.empty= user.tag=blue")
+    run("-R d out")
+    hangs("out/d", "user.tag=dir")
+    hangs("out/d/e/f", "user.tag=deep")
+    hang("out/d", "user.old=x")
+    run("-a d out")
+    hangs("out/d", "user.tag=dir")
+    // Who may use a file is for the new one's owner to say, unless it is asked for. Linux
+    // lets nobody hang just any of these on a file.
+    if (try? File.set_extended_attribute(Path("d/e/f"), as_name("system.tag"), try! "1".to_data(), follow_links: false)).is_some() {
+        run("d/e/f f1")
+        hangs("f1", "user.tag=deep")
+        run("-p d/e/f f2")
+        hangs("f2", "system.tag=1 user.tag=deep")
+        run("-a d/e/f f3")
+        hangs("f3", "system.tag=1 user.tag=deep")
+    }
+    // The rest stays as it is without them.
+    hang("ro", "user.tag=still")
+    let _ = shell("chmod 444 ro; touch -t 202001020304 ro a")
+    run("ro r1")
+    hangs("r1", "user.tag=still")
+    run("-p ro r2")
+    hangs("r2", "user.tag=still")
+    // A fork of a Mac's changes the time of the file that it is hung on.
+    let _ = shell("chmod 644 ro")
+    if (try? File.set_extended_attribute(Path("ro"), as_name("com.apple.ResourceFork"), try! "fork".to_data(), follow_links: false)).is_some() {
+        let _ = shell("chmod 444 ro; touch -t 202001020304 ro; rm -f r2")
+        run("-p ro r2")
+        hangs("r2", "com.apple.ResourceFork=fork user.tag=still")
+    }
+    let _ = shell("chmod 444 ro")
+    holds("ls -l r1 r2 | cut -c 1-10; [ r2 -nt ro ] || [ r2 -ot ro ] || echo same", "-r--r--r--\n-r--r--r--\nsame\n")
+    // A link is itself, and what it leads to is not touched. Not every system hangs
+    // anything on one.
+    if (try? File.set_extended_attribute(Path("l"), as_name("user.tag"), try! "link".to_data(), follow_links: false)).is_some() {
+        run("-P l l2")
+        hangs("l2", "user.tag=link")
+        hangs("a", "user.empty= user.tag=blue")
+    }
+    run("l l3")
+    hangs("l3", "user.empty= user.tag=blue")
+    let _ = shell("chmod 644 ro r1 r2")
+    // One that is lost is told of when it was to be kept, and a failure for somebody who
+    // asked for it by name. A device takes none.
+    run("a /dev/null")
+    let refusal = refused("--preserve=xattr a /dev/null", 1)
+    assert(refusal.starts_with("cp: /dev/null: its attribute user.") && refusal.ends_with(", and 1 more\n"), refusal)
+    assert(refused("-p a /dev/null", 1).starts_with(refusal), "`-p` tells of it too")
+    // That alone is no failure, or `mv` would leave its source. A Mac doesn't tell what
+    // hangs on a device, and other systems have nothing to say.
+    let told = refused("-p /dev/null n", 0)
+    assert(told.is_empty() || told == "cp: n: its attributes: Permission denied\n", told)
+    // What can't be copied is told of, once for all of them.
+    let problem = copy_attributes(Path("a"), Path("none"), true, true) ?? ""
+    assert(problem.starts_with("its attribute user.") && problem.ends_with(": No such file or directory, and 1 more"), problem)
+    assert(copy_attributes(Path("d"), Path("none"), true, true) == "its attribute user.tag: No such file or directory", "one that is lost")
+    assert(copy_attributes(Path("none"), Path("a"), true, true) == "its attributes: No such file or directory", "no source")
+    hangs("a", "user.empty= user.tag=blue")
+}
+
 // What the mask takes away of a directory, though it has to be filled first.
 func masked() {
     fresh("mkdir t; echo 1 >t/f; chmod 755 t; chmod 644 t/f")
@@ -262,7 +371,7 @@ func questions() {
 
 func mistakes() {
     fresh("echo 1 >a; echo 2 >b; mkdir -p d/a t; mkfifo p; mkdir q; mkfifo q/p; echo 3 >q/r")
-    let usage = "usage: cp [-R [-H | -L | -P]] [-adfinpuv] [-T] SOURCE TARGET | cp [...] SOURCE... DIR | cp [...] -t DIR SOURCE...\n"
+    let usage = "usage: cp [-R [-H | -L | -P]] [-adfinpuvX] [-T] SOURCE TARGET | cp [...] SOURCE... DIR | cp [...] -t DIR SOURCE...\n"
     run("", complaint: usage, status: 1)
     run("a", complaint: usage, status: 1)
     run("-T a b d", complaint: usage, status: 1)
@@ -277,5 +386,5 @@ func mistakes() {
     run("-R d a", complaint: "cp: d to a: Not a directory\n", status: 1)
     run("-R q new", complaint: "cp: q/p: neither a file, a directory nor a link: not supported\n", status: 1)
     holds("cat new/r", "3\n")
-    run("--preserve=some a b", complaint: "cp: --preserve=some: must be of mode, ownership, timestamps, links and all\n", status: 1)
+    run("--preserve=some a b", complaint: "cp: --preserve=some: must be of mode, ownership, timestamps, xattr, links and all\n", status: 1)
 }

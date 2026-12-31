@@ -123,8 +123,8 @@ Each of these waits for something in Saw's standard library:
 - `sed` has no `\U`, `\L`, `\u`, `\l` and `\E` in a replacement.
 - `cp -R` copies no pipe and no device, nor does `mv` take one to another file
   system, since `std` can't make one.
-- `cp -a` and `cp -p` leave out extended attributes and access lists, such as a
-  Finder tag or a capability, and `mv` to another file system loses them.
+- `cp -a` and `cp -p` leave out the access lists of a Mac, and `mv` to another file
+  system loses them.
 - `date` can't set the clock, and takes no format that is not UTF-8 text.
 - `rm -r` and `chmod -R` in a directory where others may write are not safe from
   them: a directory can't be held while its files are changed, so a link put in

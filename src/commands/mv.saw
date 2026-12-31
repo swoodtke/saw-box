@@ -109,8 +109,8 @@ public func run_mv(args: &[SystemText], streams: &var Streams) -> Result<Int, Ou
 /// be, gives the copy its name, and removes the source. Until the copy is whole and
 /// has its name nothing is lost of either.
 ///
-/// A copy has all that `cp -a` keeps, and no more: what else a system hangs on a
-/// file, such as extended attributes, goes with the source.
+/// A copy has all that `cp -a` keeps, and no more: what else a system knows of a file,
+/// such as an access list, goes with the source.
 public func move_by_copy(named: SystemText, place: SystemText, streams: &var Streams) -> Result<Bool, OutputError> {
     // It will be removed, so what `rm` refuses is refused before anything is done.
     if let problem = refusal(named) {

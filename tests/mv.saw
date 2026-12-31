@@ -6,6 +6,7 @@ import sawbox.names.{as_name}
 import sawbox.streams.{Streams}
 import std.data.{Data}
 import std.directory.{Directory}
+import std.file.{File}
 import std.path.{Path}
 import std.process.{Command}
 
@@ -139,6 +140,14 @@ func moves(prepare: String, source: String, place: String, left: String, complai
 }
 
 func elsewhere() {
+    // What hangs on a file and on a directory goes with them.
+    let _ = shell("chmod -R u+rwx ../test-mv; rm -rf ../test-mv/* && mkdir a && echo 1 >a/x")
+    let names: Vector<String> = ["", "/x"]
+    for name in names.iter() { try! File.set_extended_attribute(Path("a{name}"), as_name("user.tag"), try! "blue".to_data(), follow_links: false) }
+    let _ = shell("chmod 444 a/x")
+    var streams = Streams.memory("mv")
+    assert((try! move_by_copy(as_name("a"), as_name("b"), &var streams)) && streams.err.text().is_empty(), streams.err.text())
+    for name in names.iter() { assert((try! File.extended_attribute(Path("b{name}"), as_name("user.tag"), follow_links: false)).len() == 4, "b{name} has its tag") }
     moves("echo 1 >a", "a", "b", left: "./b=1")
     moves("echo 1 >a; echo 2 >b; chmod 400 b", "a", "b", left: "./b=1")
     moves("mkdir -p a/d; echo 1 >a/x; echo 2 >a/d/y; ln -s x a/l", "a/", "b/", left: "./b ./b/d ./b/d/y=2 ./b/l@ ./b/x=1")
