@@ -29,8 +29,9 @@ python3 tools/sawos.py test sawbox-arm64    # the same, for the cases of checks/
 ```
 
 Each fetches the sawos of `sawos.pin`, builds an image with every command in `/bin`,
-and boots it. In the shell `exit` ends the emulator, and no file outlives it. It needs Python 3.11 and `qemu-system-aarch64`.
-There are no symbolic links on sawos, so `ln -s` says that it can't.
+and boots it. In the shell `exit` ends the emulator, and no file outlives it. It
+needs Python 3.11 and `qemu-system-aarch64`. There are no symbolic links on sawos, so
+`ln -s` says that it can't.
 
 Another project gets sawbox into an image of its own by naming it in
 `products.toml`, beside its `sawos.pin`:
@@ -111,8 +112,8 @@ Each of these waits for something in Saw's standard library:
 - `tail -F`, and `tail -f` of several files, look for more ten times a second:
   `std` waits for one file alone.
 - `sh` can give a program the terminal only when it runs already. On a Mac one that sets
-  up the terminal at once, as `stty` does, fails now and then with `Interrupted system
-  call`, about once in some hundred starts.
+  up the terminal at once, as `stty` does, may then fail with `Interrupted system call`.
+  That is rare, and it works when it is run again.
 - `sh` leaves `~name`, the home directory of another user, as it is written.
 - `find` finds nothing in a path longer than the system takes.
 - `find -L` has no `-delete`, which could take files outside the tree.
