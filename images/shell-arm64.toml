@@ -10,9 +10,12 @@ format = 1
 name = "shell-arm64"
 extends = "sawos:images/std-arm64.toml"
 
-[first]
+[[launch]]
+name = "sh"
 args = ["/bin/sh"]
 env = ["PATH=/bin", "HOME=/tmp", "TERM=xterm"]
+terminal = true
+on-exit = "shutdown"
 
 [archive]
 include = [ { file = "images/sawbox.toml" } ]

@@ -6,9 +6,12 @@ format = 1
 name = "sawbox-arm64"
 extends = "sawos:images/std-arm64.toml"
 
-[first]
+[[launch]]
+name = "checks"
 args = ["/bin/checks", "/etc/words", "/tmp/checks"]
 env = ["PATH=/bin", "HOME=/"]
+terminal = true
+on-exit = "shutdown"
 
 [archive]
 include = [ { file = "images/sawbox.toml" } ]
