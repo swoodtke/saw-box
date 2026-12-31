@@ -20,6 +20,10 @@ blade test
 tools/links.sh DIR      # puts it in DIR, with a link for each command
 ```
 
+The Saw release lies in `~/.cache/saw-toolchain`, or in the directory that
+`SAW_TOOLCHAIN_CACHE` names. sawos and other projects use the same place, so each
+release is there once, and `.toolchain` is a link to ours.
+
 ## On sawos
 
 ```bash

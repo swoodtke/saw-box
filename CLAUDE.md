@@ -19,9 +19,11 @@ with: the list of commands, what `std` lacks for each, and the order of work.
 
 ## The toolchain
 
-`sawlang.pin` names the Saw release. `tools/toolchain.sh` checks it out into
-`.toolchain/` and builds it; set `SAWLANG_REPO=~/Projects/sawlang` to fetch from
-the local checkout. `. tools/env.sh`, from the repository's root, puts `sawc` and
+`sawlang.pin` names the Saw release. `tools/toolchain.sh` makes `.toolchain` a
+link to it in `~/.cache/saw-toolchain`, which sawos and others use at the same
+time, and fetches and builds it when it is not there; set
+`SAWLANG_REPO=~/Projects/sawlang` to fetch from the local checkout. Never write
+to anything below `.toolchain`. `. tools/env.sh`, from the repository's root, puts `sawc` and
 `blade` on `PATH` and keeps their caches in `.build/`. Never build against
 `~/Projects/sawlang` itself, which changes while you work.
 
