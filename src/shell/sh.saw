@@ -8,11 +8,14 @@ import std.mutex.{Mutex}
 import std.path.{Path, SystemText}
 import std.process.{Process}
 import std.systemerror.{SystemError}
+import std.terminal.{Terminal}
 import input.{Input, reason}
 import names.{as_name, joined}
+import control.{Control}
 import builtins.{is_option, leads_here, script_path, set_by_name}
 import prompt.history.{History}
 import interactive.{Desk, Typist}
+import jobs
 import handover.{unpack}
 import runner.{Runner, subshell_argument}
 import source.{LineSource}
@@ -185,16 +188,25 @@ func sit_down(runner: &var Runner, state: &var State) -> Int? {
     state.set_option("n", false)
     state.set_option("i", true)
     runner.shell.is_interactive = true
+    let here = try? Terminal.of(&File.stdin())
+    if let found = move here && let terminal = move found { runner.shell.control = Control.take(move terminal) }
+    if runner.shell.control.is_some() { state.set_option("m", true) }
     // These would end a shell that somebody is sitting at.
     for condition in 2..5 { let _ = runner.shell.look_out(condition, false) }
     if state.value(&as_name("PS1")).is_none() { let _ = state.set(as_name("PS1"), as_name("\\w \\$ ")) }
     if state.value(&as_name("PS2")).is_none() { let _ = state.set(as_name("PS2"), as_name("> ")) }
     if let file = state.value(&as_name("ENV")) {
         let name = try! SystemText(runner.expanded(file, &var state))
-        if not run_startup(name, &var runner, &var state) { return end(&var runner, &var state) }
+        if not run_startup(name, &var runner, &var state) { return leave(&var runner, &var state) }
     }
     runner.run_prompt(desk, Box<any LineSource>.make(move typist), &var state)
-    end(&var runner, &var state)
+    leave(&var runner, &var state)
+}
+
+func leave(runner: &var Runner, state: &var State) -> Int {
+    let status = end(&var runner, &var state)
+    runner.shell.leave_terminal()
+    status
 }
 
 func take_parameters(args: &[SystemText], from: Int, state: &var State) { for i in from..args.len() { try! state.parameters.push(args[i]) } }

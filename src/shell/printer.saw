@@ -11,29 +11,48 @@ import tree.{Assignment, Change, Command, Item, Piece, Pipeline, Place, Question
 enum Around { case Nothing, case Quotes, case Braces, case Document }
 
 // What has been written, and the here-documents that go after the next newline.
-struct Printer: NoCopy { text: Data, documents: Vector<Printed> }
+struct Printer: NoCopy {
+    text: Data,
+    documents: Vector<Printed>,
+    // Whether all of it is to stand in one row, for somebody to look at.
+    is_row: Bool
+}
 
 @synthesize
 struct Printed: Copy { delimiter: String, body: Data }
 
 /// `script` as text that ends with a newline, or is empty.
 public func printed(script: &Script) -> Data {
-    var printer = Printer(text: Data(), documents: [])
+    var printer = Printer(text: Data(), documents: [], is_row: false)
     printer.write_script(&script)
     printer.text
 }
 
 /// One item as text, without the `&` at its end.
 public func printed(item: &Item) -> Data {
-    var printer = Printer(text: Data(), documents: [])
+    var printer = Printer(text: Data(), documents: [], is_row: false)
     printer.write_item(&item)
     printer.end_line()
     printer.text
 }
 
+/// A pipeline in one row, to be looked at: without the text of its here-documents.
+public func in_a_row(pipeline: &Pipeline) -> Data {
+    var printer = Printer(text: Data(), documents: [], is_row: true)
+    printer.write_pipeline(&pipeline)
+    printer.text
+}
+
+/// The same for an item, without the `&` at its end.
+public func in_a_row(item: &Item) -> Data {
+    var printer = Printer(text: Data(), documents: [], is_row: true)
+    printer.write_item(&item)
+    printer.text
+}
+
 /// One command as text, with a newline at the end.
 public func printed(command: &Command) -> Data {
-    var printer = Printer(text: Data(), documents: [])
+    var printer = Printer(text: Data(), documents: [], is_row: false)
     printer.write_command(&command)
     printer.end_line()
     printer.text
@@ -45,6 +64,11 @@ extension Printer {
     func add_name(&var self, name: &SystemText) { try! self.text.append(name.bytes()) }
 
     func end_line(&var self) {
+        if self.is_row {
+            self.add(" ")
+            self.documents.clear()
+            return
+        }
         self.add("\n")
         for i in 0..self.documents.len() {
             let document = self.documents[i]
@@ -57,7 +81,7 @@ extension Printer {
     func write_script(&var self, script: &Script) {
         for i in 0..script.items.len() {
             self.write_item(&script.items[i])
-            if script.items[i].is_background { self.add(" &") }
+            if script.items[i].is_background { self.add(" &") } else if self.is_row { self.add(";") }
             self.end_line()
         }
     }
@@ -100,6 +124,11 @@ extension Printer {
             },
             case Subshell(script) -> {
                 self.write_block("(", &script)
+                if self.is_row && self.text.len() > 1 && self.text[self.text.len() - 2] == 0x3B {
+                    let _ = self.text.pop()
+                    let _ = self.text.pop()
+                    self.add(" ")
+                }
                 self.add(")")
             },
             case Test(question) -> {
@@ -234,7 +263,7 @@ extension Printer {
             }
         }
         if not is_literal {
-            var inner = Printer(text: Data(), documents: [])
+            var inner = Printer(text: Data(), documents: [], is_row: false)
             inner.write_word(&body, Around.Document)
             text = inner.text
         }
@@ -274,7 +303,7 @@ extension Printer {
                 let needs_quotes = self.begin_quotes(is_quoted, around)
                 // The blank keeps `$(` from meeting another bracket.
                 self.add("$( ")
-                var inner = Printer(text: Data(), documents: [])
+                var inner = Printer(text: Data(), documents: [], is_row: false)
                 inner.write_script(&script)
                 try! self.text.append(inner.text)
                 self.add(")")

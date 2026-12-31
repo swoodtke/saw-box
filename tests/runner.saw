@@ -474,8 +474,10 @@ func settings() {
           complaint: "+ 'y=a b'\n+ z=1\n+ echo a b 'it'\\''s'\n+ 'PS4=$z> '\n1> f '' a/b\n1> :\n")
     check("x=1 y=2 /usr/bin/true 2>f; set -x; x=1 /usr/bin/true 2>f; set +x; /bin/cat f", "", complaint: "+ x=1\n+ /usr/bin/true\n+ set +x\n")
     check("echo a; set -n\necho no", "a\n")
-    check("set -o errexit -o noglob; echo $-; set +o errexit; set +o", "ef\nset +o allexport\nset +o noclobber\nset +o errexit\nset -o noglob\nset +o noexec\nset +o nounset\nset +o vi\nset +o xtrace\n")
+    check("set -o errexit -o noglob; echo $-; set +o errexit; set +o", "ef\nset +o allexport\nset +o noclobber\nset +o errexit\nset -o noglob\nset +o monitor\nset +o noexec\nset +o nounset\nset +o vi\nset +o xtrace\n")
     check("set -o vi; echo \"<$->\"; set -o | /usr/bin/grep vi; (set +o) | /usr/bin/grep vi; set -o emacs; set -o | /usr/bin/grep vi; set -V", "<>\nvi\ton\nset -o vi\nvi\toff\n", complaint: "sh: line 1: set: -V: not supported\n", status: 2)
+    check("set -m", "", complaint: "sh: line 1: set: -m: there is no job control here\n", status: 2)
+    check("set +m; set -o monitor", "", complaint: "sh: line 1: set: -o monitor: there is no job control here\n", status: 2)
     check("set -o none; echo no", "", complaint: "sh: line 1: set: -o none: not supported\n", status: 2)
 }
 
@@ -627,7 +629,7 @@ func listing_jobs() {
     check("{two} kill %1; wait %1; echo $?; kill '%/bin/sleep 8'; wait %2; echo $?; jobs; true & (exit 3) & /bin/sleep 0.1; jobs; jobs", "143\n143\n[1]- Done                    true\n[2]+ Done(3)                 ( exit 3 )\n")
     check("{two} kill '%?ep 9' %%; /bin/sleep 0.1; jobs", "[1]- Ended by SIGTERM        /bin/sleep 9\n[2]+ Ended by SIGTERM        /bin/sleep 8\n")
     check("for i in 1 2; do /bin/sleep 0.0$i; done & fg; echo $?; (exit 4) & fg %1; echo $?; bg; echo $?; /bin/sleep 9 & bg; echo $?; kill %1",
-          "for i in 1 2; do /bin/sleep 0.0$\{i} done\n0\n( exit 4 )\n4\n1\n0\n", complaint: "sh: line 1: bg: there is no job\nsh: line 1: bg: %+: it is running already\n")
+          "for i in 1 2; do /bin/sleep 0.0$\{i}; done\n0\n( exit 4 )\n4\n1\n0\n", complaint: "sh: line 1: bg: there is no job\n")
     check("{two} kill %/bin; echo $?; jobs %7; echo $?; wait %7; echo $?; fg %7; echo $?; jobs -x; echo $?; kill %1 %2", "1\n1\n127\n1\n2\n",
           complaint: "sh: line 1: kill: %/bin: more than one job answers to that\nsh: line 1: jobs: %7: no such job\nsh: line 1: wait: %7: no such job\nsh: line 1: fg: %7: no such job\nsh: line 1: jobs: -x: not supported\n")
     // One that has ended keeps its number until somebody is told, and `kill` leaves it alone.

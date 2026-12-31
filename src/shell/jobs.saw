@@ -1,12 +1,15 @@
-//! What goes on by itself after `&`: `jobs`, `wait`, `fg` and `bg`.
+//! What goes on beside the shell, or has been stopped: `jobs`, `wait`, `fg` and `bg`.
 
 import std.data.{Data}
 import std.path.{SystemText}
-import std.process.{ExitStatus}
+import std.process.{Child, ChildStatus, ExitStatus}
 import std.signal.{SystemSignal}
+import commands.kill.{read_signal}
+import control.{signal_all, signal_number}
 import interactive.{tamed}
 import names.{as_name}
-import shell.{Shell, add, digits}
+import shell.{Job, Shell, add, digits}
+import signals.{INTERRUPT}
 import state.{State}
 
 // The status of a process that nobody knows.
@@ -16,13 +19,172 @@ static STATE_WIDTH: Int = 24
 // How many that have ended are remembered. A script may start any number and ask of none.
 static MOST_ENDED: Int = 1000
 
+extension Job {
+    /// One that has just begun, of children that share a group or have none.
+    public init(children: Vector<Child>, group: Int?, id: Int, text: Data) -> Job {
+        var stops: Vector<SystemSignal?> = []
+        for _ in 0..children.len() { try! stops.push(None) }
+        Job(number: 0, id: id, group: group, children: move children, stops: move stops, status: None, settings: None, is_told: false, turn: 0, text: text)
+    }
+
+    func has_ended(&self) -> Bool { self.children.is_empty() }
+
+    /// The signal that has stopped it, when none of it runs any more.
+    func stopped_by(&self) -> SystemSignal? {
+        if self.children.is_empty() { return None }
+        for i in 0..self.stops.len() { if self.stops[i].is_none() { return None } }
+        self.stops[0]
+    }
+
+    func is_stopped(&self) -> Bool { self.stopped_by().is_some() }
+
+    // How soon `fg` means it, among others.
+    func rank(&self) -> Int { if self.has_ended() { 0 } else if self.is_stopped() { 2 } else { 1 } }
+
+    // Waits until something happens to one of its processes, and notes it. Answers whether
+    // something did.
+    func look(&var self, time: Duration?) -> Bool {
+        if self.children.is_empty() { return false }
+        // Nobody stops one without a group, and an end alone is quicker to wait for.
+        if self.group.is_none() && self.children.len() == 1 && let limit = time {
+            match self.children[0].wait(timeout: limit) {
+                case Ok(answer) -> { match answer { case Value(status) -> { self.note(0, ChildStatus.Ended(status: status)) }, case TimedOut -> { return false } } },
+                case Err(_) -> { self.note(0, ChildStatus.Ended(status: ExitStatus.Exited(code: UNKNOWN as Int32))) }
+            }
+            return true
+        }
+        match Child.wait_first_change(&self.children[..], timeout: time ?? Duration.secs(3600)) {
+            case Ok(answer) -> { match answer { case Value(changed) -> { self.note(changed.index, changed.status) }, case TimedOut -> { return false } } },
+            case Err(_) -> { self.note(0, ChildStatus.Ended(status: ExitStatus.Exited(code: UNKNOWN as Int32))) }
+        }
+        true
+    }
+
+    func note(&var self, at: Int, status: ChildStatus) {
+        match status {
+            case Running -> {
+                self.stops[at] = None
+                self.is_told = false
+            },
+            case Stopped(signal) -> { self.stops[at] = signal },
+            case Ended(ended) -> {
+                if self.children[at].pid() == self.id { self.status = ended }
+                let _ = self.children.remove(at: at)
+                let _ = self.stops.remove(at: at)
+            }
+        }
+    }
+
+    // Lets it go on after a stop.
+    func go_on(&var self) {
+        for i in 0..self.stops.len() { self.stops[i] = None }
+        self.is_told = false
+        if let group = self.group { signal_all(group, "CONT") }
+    }
+
+    func code(&self) -> Int { if let status = self.status { status.shell_code() as Int } else { UNKNOWN } }
+
+    func state(&self) -> String {
+        if self.has_ended() { return state_of(self.status ?? ExitStatus.Exited(code: UNKNOWN as Int32)) }
+        guard let signal = self.stopped_by() else { return "Running" }
+        if signal.number() == signal_number("TSTP") { "Stopped" } else { "Stopped ({signal.name() ?? "signal {signal.number()}"})" }
+    }
+}
+
 extension Shell {
+    /// Whether what is started now gets a group of its own.
+    public func makes_groups(&self, state: &State) -> Bool { self.control.is_some() && not self.is_gathering && state.has_option("m") }
+
+    /// Adds a job, with the number after the last one if it has none yet.
+    public func add_job(&var self, job: Job) {
+        var added = move job
+        let count = self.jobs.len()
+        if added.number == 0 { added.number = if count > 0 { self.jobs[count - 1].number + 1 } else { 1 } }
+        self.turns += 1
+        added.turn = self.turns
+        var at = count
+        while at > 0 && self.jobs[at - 1].number > added.number { at -= 1 }
+        try! self.jobs.insert(at: at, move added)
+    }
+
+    // MARK: In front
+
+    /// Waits for a job that has the terminal, until it ends or is stopped, and then takes
+    /// the terminal back. Its status is that of the line.
+    public func await_front(&var self, job: Job, state: &var State) {
+        var front = move job
+        var lost = 0
+        while not front.has_ended() && not front.is_stopped() {
+            let _ = front.look(None)
+            // One that asked for the terminal before it had it may ask again.
+            if let signal = front.stopped_by() && lost < 10 && (signal.number() == signal_number("TTIN") || signal.number() == signal_number("TTOU")) {
+                lost += 1
+                front.go_on()
+            }
+        }
+        state.status = front.code()
+        let has_exited = if let status = front.status { status.code().is_some() } else { false }
+        let left = if self.control.is_some() { self.control!.take_back(front.has_ended() && has_exited) } else { None }
+        if let signal = front.stopped_by() {
+            front.settings = left
+            front.is_told = true
+            state.status = signal.number() + 128
+            self.suspended = front.id
+            self.add_job(move front)
+            return
+        }
+        // Ctrl-C was for the job alone, and takes one back to the prompt all the same.
+        if state.status == signal_number("INT") + 128 && not has_exited { self.board.mark(INTERRUPT) }
+    }
+
+    /// The line for a job that was just stopped in front, with the command that it is.
+    public func tell_suspended(&var self, command: Data) -> Data {
+        var text = Data()
+        guard let id = self.suspended else { return text }
+        self.suspended = None
+        for i in 0..self.jobs.len() {
+            if self.jobs[i].id != id { continue }
+            if self.jobs[i].text.is_empty() { self.jobs[i].text = command }
+            self.write_job(&var text, i, false)
+        }
+        text
+    }
+
+    /// Whether the shell may end. Somebody with stopped jobs is told of them first, and has
+    /// to ask twice.
+    public func may_leave(&var self, state: &State) -> Bool {
+        if self.control.is_none() || self.warned == self.typed - 1 { return true }
+        self.reap()
+        for i in 0..self.jobs.len() {
+            if not self.jobs[i].is_stopped() { continue }
+            self.warned = self.typed
+            self.complain("there are stopped jobs", &state)
+            return false
+        }
+        true
+    }
+
+    /// Ends what is stopped, which nobody could let go on any more, and gives the terminal
+    /// back.
+    public func leave_terminal(&var self) {
+        guard let control = self.control.take() else { return }
+        for i in 0..self.jobs.len() {
+            if self.jobs[i].is_stopped() && let group = self.jobs[i].group {
+                signal_all(group, "HUP")
+                signal_all(group, "CONT")
+            }
+        }
+        control.leave()
+    }
+
+    // MARK: Beside the shell
+
     /// `wait [JOB | PROCESS]...`: the status is that of the last one, and 0 without any.
     public func wait(&var self, args: &Vector<SystemText>, state: &var State) {
         state.status = 0
         if args.len() == 1 {
             for i in 0..self.jobs.len() {
-                while self.jobs[i].status.is_none() {
+                while not self.jobs[i].has_ended() {
                     if let status = self.trapped() {
                         state.status = status
                         return
@@ -68,62 +230,58 @@ extension Shell {
 
     // Waits for a job, which is then gone from the list. A signal may come first.
     func await_job(&var self, at: Int) -> Int {
-        while self.jobs[at].status.is_none() {
+        while not self.jobs[at].has_ended() {
             if let status = self.trapped() { return status }
             self.wait_a_moment(at)
         }
-        let status = self.jobs[at].status!.shell_code() as Int
+        let status = self.jobs[at].code()
         self.forget(at)
         status
     }
 
     // Waits for the job at `at`, but not long, since a signal may come.
-    func wait_a_moment(&var self, at: Int) { self.look_after(at, Duration.ms(if self.watched == 0 { 10_000 } else { 20 })) }
-
-    // Lets go of the process of a job as soon as that has ended.
-    func look_after(&var self, at: Int, time: Duration) {
-        if self.jobs[at].status.is_some() { return }
-        match self.jobs[at].child!.wait(timeout: time) {
-            case Ok(answer) -> { match answer { case Value(status) -> { self.jobs[at].status = status }, case TimedOut -> { return } } },
-            case Err(_) -> { self.jobs[at].status = ExitStatus.Exited(code: UNKNOWN as Int32) }
-        }
-        self.jobs[at].child = None
-    }
+    func wait_a_moment(&var self, at: Int) { let _ = self.jobs[at].look(Duration.ms(if self.watched == 0 { 10_000 } else { 20 })) }
 
     // Takes a job that has ended from the list, for good but for its status.
     func forget(&var self, at: Int) {
         let job = self.jobs.remove(at: at)
-        try! self.ended.push((job.id, job.status!.shell_code() as Int))
+        try! self.ended.push((job.id, job.code()))
         if self.ended.len() > MOST_ENDED { let _ = self.ended.remove(at: 0) }
     }
 
     /// Lets go of the processes that have ended, or a long loop would leave no room for
-    /// others. Their jobs stay until somebody is told of them.
+    /// others, and notes who was stopped. Jobs stay until somebody is told of their end.
     public func reap(&var self) {
         var count = 0
         for i in 0..self.jobs.len() {
-            self.look_after(i, Duration.ms(0))
-            if self.jobs[i].status.is_some() { count += 1 }
+            while self.jobs[i].look(Duration.ms(0)) {}
+            if self.jobs[i].has_ended() { count += 1 }
         }
         var i = 0
         while count > MOST_ENDED {
-            if self.jobs[i].status.is_some() {
+            if self.jobs[i].has_ended() {
                 self.forget(i)
                 count -= 1
             } else { i += 1 }
         }
     }
 
-    /// A line for each job that has ended, which is then gone from the list.
-    public func tell_ended(&var self) -> Data {
+    /// A line for each job that has ended, which is then gone from the list, or that was
+    /// stopped since the last time.
+    public func tell_changes(&var self) -> Data {
         self.reap()
         var text = Data()
         var told: Vector<Int> = []
         for i in 0..self.jobs.len() {
-            if self.jobs[i].status.is_none() { continue }
-            self.add_job(&var text, i, false)
+            if not self.jobs[i].has_ended() && (self.jobs[i].is_told || not self.jobs[i].is_stopped()) { continue }
+            if not self.jobs[i].has_ended() {
+                self.turns += 1
+                self.jobs[i].turn = self.turns
+                self.jobs[i].is_told = true
+            }
             try! told.push(self.jobs[i].id)
         }
+        for i in 0..self.jobs.len() { if told.contains(&self.jobs[i].id) { self.write_job(&var text, i, false) } }
         self.forget_told(&told)
         text
     }
@@ -131,13 +289,34 @@ extension Shell {
     // Forgets those of `told` that have ended.
     func forget_told(&var self, told: &Vector<Int>) {
         var i = 0
-        while i < self.jobs.len() { if self.jobs[i].status.is_some() && told.contains(&self.jobs[i].id) { self.forget(i) } else { i += 1 } }
+        while i < self.jobs.len() { if self.jobs[i].has_ended() && told.contains(&self.jobs[i].id) { self.forget(i) } else { i += 1 } }
     }
 
-    func add_job(&self, text: &var Data, at: Int, shows_process: Bool) {
-        let mark = if at == self.jobs.len() - 1 { "+" } else if at == self.jobs.len() - 2 { "-" } else { " " }
-        let process = if shows_process { "{self.jobs[at].id} " } else { "" }
-        let state = if let status = self.jobs[at].status { state_of(status) } else { "Running" }
+    // The place of the job that `fg` means, and of the one that it would mean after that.
+    // They are those that something happened to last. Stopped ones come before others, and
+    // what has ended after all that has not.
+    func current(&self) -> (Int, Int) {
+        var first = -1
+        var second = -1
+        for i in 0..self.jobs.len() {
+            if first < 0 || self.comes_before(i, first) {
+                second = first
+                first = i
+            } else if second < 0 || self.comes_before(i, second) { second = i }
+        }
+        (first, second)
+    }
+
+    func comes_before(&self, one: Int, other: Int) -> Bool {
+        let (mine, its) = (self.jobs[one].rank(), self.jobs[other].rank())
+        if mine != its { mine > its } else { self.jobs[one].turn > self.jobs[other].turn }
+    }
+
+    func write_job(&self, text: &var Data, at: Int, shows_process: Bool) {
+        let (first, second) = self.current()
+        let mark = if at == first { "+" } else if at == second { "-" } else { " " }
+        let process = if shows_process { "{self.jobs[at].group ?? self.jobs[at].id} " } else { "" }
+        let state = self.jobs[at].state()
         add(&var text, "[{self.jobs[at].number}]{mark} {process}{state}{try! " ".repeat((STATE_WIDTH - state.len()).max(1))}")
         // A name in it may hold anything, and this goes to a terminal.
         try! text.append(tamed(self.jobs[at].text, keeps_lines: false))
@@ -172,33 +351,59 @@ extension Shell {
         for i in 0..self.jobs.len() {
             if not wanted.contains(&self.jobs[i].id) { continue }
             // The number of a process that has ended may be another's by now.
-            if not only_process { self.add_job(&var text, i, shows_process) } else if self.jobs[i].status.is_none() { add(&var text, "{self.jobs[i].id}\n") }
+            if not only_process {
+                self.write_job(&var text, i, shows_process)
+                if self.jobs[i].is_stopped() { self.jobs[i].is_told = true }
+            } else if not self.jobs[i].has_ended() { add(&var text, "{self.jobs[i].group ?? self.jobs[i].id}\n") }
         }
         // What has ended is told once.
         if not only_process { self.forget_told(&wanted) }
         self.write("jobs", text, &var state)
     }
 
-    /// `fg [JOB]`: waits for a job. `bg [JOB]` has nothing to do, since none can be stopped.
+    /// `fg [JOB]`: gives a job the terminal and waits for it. `bg [JOB]...`: lets stopped
+    /// ones go on beside the shell.
     public func bring_back(&var self, args: &Vector<SystemText>, state: &var State) {
         let name = args[0].shown()
-        let word = if args.len() > 1 { args[1] } else { as_name("%+") }
-        guard let at = self.job_named(word) else {
-            self.complain("{name}: {if args.len() > 1 { "{word.shown()}: {self.why_none(word)}" } else { "there is no job" }}", &state)
-            state.status = 1
-            return
+        state.status = 0
+        self.reap()
+        for i in 1..args.len().max(2) {
+            let word = if args.len() > 1 { args[i] } else { as_name("%+") }
+            guard let at = self.job_named(word) else {
+                self.complain("{name}: {if args.len() > 1 { "{word.shown()}: {self.why_none(word)}" } else { "there is no job" }}", &state)
+                state.status = 1
+                continue
+            }
+            if name == "fg" { return self.bring_to_front(at, &var state) }
+            if self.jobs[at].has_ended() {
+                self.complain("bg: {word.shown()}: it has ended", &state)
+                state.status = 1
+                continue
+            }
+            if not self.jobs[at].is_stopped() { continue }
+            self.jobs[at].go_on()
+            self.turns += 1
+            self.jobs[at].turn = self.turns
+            var text = Data()
+            add(&var text, "[{self.jobs[at].number}] ")
+            try! text.append(tamed(self.jobs[at].text, keeps_lines: false))
+            add(&var text, "\n")
+            self.write("bg", text, &var state)
         }
-        if name == "bg" {
-            self.reap()
-            let has_ended = self.jobs[at].status.is_some()
-            self.complain("bg: {word.shown()}: {if has_ended { "it has ended" } else { "it is running already" }}", &state)
-            state.status = if has_ended { 1 } else { 0 }
-            return
-        }
+    }
+
+    func bring_to_front(&var self, at: Int, state: &var State) {
         var text = tamed(self.jobs[at].text, keeps_lines: false)
         try! text.push(0x0A)
         self.write("fg", text, &var state)
-        state.status = self.await_job(at)
+        guard let group = self.jobs[at].group && self.control.is_some() else {
+            state.status = self.await_job(at)
+            return
+        }
+        var job = self.jobs.remove(at: at)
+        self.control!.give(group, job.settings.take())
+        job.go_on()
+        self.await_front(move job, &var state)
     }
 
     /// The place of the job that a word such as `%2`, `%+` or `%sleep` names. One that two
@@ -213,8 +418,9 @@ extension Shell {
     func places_of(&self, word: SystemText) -> Vector<Int> {
         let count = self.jobs.len()
         let name = if word.starts_with("%") { word.substring(1, word.len()) } else { word }
-        if name.is_empty() || name.is("%") || name.is("+") { return if count > 0 { [count - 1] } else { [] } }
-        if name.is("-") { return if count > 0 { [(count - 2).max(0)] } else { [] } }
+        let (first, second) = self.current()
+        if name.is_empty() || name.is("%") || name.is("+") { return if count > 0 { [first] } else { [] } }
+        if name.is("-") { return if count > 0 { [if second < 0 { first } else { second }] } else { [] } }
         var found: Vector<Int> = []
         if let number = digits(name) {
             for i in 0..count { if self.jobs[i].number == number { try! found.push(i) } }
@@ -229,13 +435,17 @@ extension Shell {
         move found
     }
 
-    /// `args` with the number of its process for each job that `kill` is to reach. `None`
-    /// when there is no such job, which was complained of.
+    // MARK: Signals
+
+    /// `args` with the number of its process, or of its group, for each job that `kill` is to
+    /// reach. `None` when there is no such job, which was complained of.
     public func with_processes(&var self, args: &Vector<SystemText>, state: &var State) -> Vector<SystemText>? {
         var some: Vector<SystemText> = []
+        var ends_options = false
         self.reap()
         for i in 0..args.len() {
             if i == 0 || not args[i].starts_with("%") {
+                if args[i].is("--") { ends_options = true }
                 try! some.push(args[i])
                 continue
             }
@@ -245,15 +455,39 @@ extension Shell {
                 return None
             }
             // Its number may be another's by now.
-            if self.jobs[at].status.is_some() {
+            if self.jobs[at].has_ended() {
                 self.complain("kill: {args[i].shown()}: it has ended", &state)
                 state.status = 1
                 return None
             }
-            try! some.push(as_name("{self.jobs[at].id}"))
+            guard let group = self.jobs[at].group else {
+                try! some.push(as_name("{self.jobs[at].id}"))
+                continue
+            }
+            // A group has a minus before it, which is no option.
+            if not ends_options { try! some.push(as_name("--")) }
+            ends_options = true
+            try! some.push(as_name("-{group}"))
         }
         move some
     }
+
+    /// Lets the stopped jobs go on that `kill` has just told to end, for they can't before.
+    public func wake_killed(&var self, args: &Vector<SystemText>) {
+        let number = read_signal(signal_word(&args)) ?? 0
+        if number != signal_number("TERM") && number != signal_number("HUP") { return }
+        for i in 1..args.len() {
+            if args[i].starts_with("%") && let at = self.job_named(args[i]) && self.jobs[at].is_stopped() && let group = self.jobs[at].group { signal_all(group, "CONT") }
+        }
+    }
+}
+
+// The signal that `kill` is asked for.
+func signal_word(args: &Vector<SystemText>) -> String {
+    if args.len() < 2 || not args[1].starts_with("-") || args[1].is("--") { return "TERM" }
+    let word = args[1].shown().substring(1, args[1].shown().len())
+    if word == "s" { return if args.len() > 2 { args[2].shown() } else { "" } }
+    if word.starts_with("s") && read_signal(word).is_none() { word.substring(1, word.len()) } else { word }
 }
 
 func state_of(status: ExitStatus) -> String {

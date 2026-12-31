@@ -13,7 +13,7 @@ import input.{Input, reason}
 import names.{as_name, joined}
 import patterns.{matches}
 import commands.test.{binary, unary}
-import launching.{pass_ignored}
+import launching.{pass_ignored, stopping_signals}
 import regex.{Regex, Syntax}
 import arithmetic.{evaluate}
 import asking.{find_program, usual_path}
@@ -27,7 +27,7 @@ import expansion.{Substituter, expand, expand_assignment, expand_declared, expan
 import files.{Files}
 import handover.{packed}
 import opening.{document}
-import printer.{printed}
+import printer.{in_a_row, printed}
 import recalling.{editor_of, only_lists}
 import reader.{Reader, assigned}
 import shell.{Job, Shell, Stop, quoted}
@@ -134,8 +134,9 @@ extension Runner {
     func start_aside(&var self, item: &Item, state: &var State) -> Result<Void, Stop> {
         self.shell.reap()
         let outer = self.shell.files.copied()
-        // It has no part in what the shell reads.
-        if let nothing = try? File.open(Path("/dev/null")) { self.shell.files.set(0, try! Arc(value: move nothing)) }
+        let has_group = self.shell.makes_groups(&state)
+        // It has no part in what the shell reads. One with a group is stopped when it tries.
+        if not has_group && let nothing = try? File.open(Path("/dev/null")) { self.shell.files.set(0, try! Arc(value: move nothing)) }
         self.shell.is_background = true
         let is_one = item.parts.len() == 1 && not item.parts[0].pipeline.is_negated && item.parts[0].pipeline.commands.len() == 1
         let started = if is_one { self.start_apart(&item.parts[0].pipeline.commands[0], &var state) } else { self.start_subshell(printed(&item), &var state) }
@@ -146,13 +147,9 @@ extension Runner {
         guard let child = move started_after_all else { return }
         state.background = child.pid()
         state.status = 0
-        let count = self.shell.jobs.len()
-        let number = if count > 0 { self.shell.jobs[count - 1].number + 1 } else { 1 }
-        if self.shell.is_at_prompt { let _ = File.stderr().write(as_name("[{number}] {child.pid()}\n").bytes()) }
-        var text = Data()
-        for byte in printed(&item).iter() { try! text.push(if byte == 0x0A { 0x20 } else { byte as UInt8 }) }
-        while text.len() > 0 && text[text.len() - 1] == 0x20 { let _ = text.pop() }
-        try! self.shell.jobs.push(Job(number: number, id: child.pid(), child: move child, status: None, text: text))
+        let id = child.pid()
+        self.shell.add_job(Job([move child], if has_group { id } else { None }, id, in_a_row(&item)))
+        if self.shell.is_at_prompt { let _ = File.stderr().write(as_name("[{self.shell.jobs[self.shell.jobs.len() - 1].number}] {id}\n").bytes()) }
         return
     }
 
@@ -166,6 +163,13 @@ extension Runner {
 
     func run_pipeline(&var self, pipeline: &Pipeline, state: &var State) -> Result<Void, Stop> {
         if pipeline.commands.len() > 1 { self.run_pipe(&pipeline, &var state) } else { try self.run_command(&pipeline.commands[0], &var state) }
+        if self.shell.suspended.is_some() {
+            // The rest of the line is for the end of what was stopped, and goes.
+            let line = self.shell.tell_suspended(in_a_row(&pipeline))
+            let _ = File.stderr().write(as_name("\n").bytes())
+            let _ = File.stderr().write(line)
+            return Stop.Mistake
+        }
         if pipeline.is_negated { state.status = if state.status == 0 { 1 } else { 0 } }
         return
     }
@@ -684,7 +688,8 @@ extension Runner {
         var reader = Reader(source: move source, line: 1, aliases: self.shell.aliases)
         self.shell.is_at_prompt = true
         while not desk.has_ended() {
-            let ended = self.shell.tell_ended()
+            self.shell.typed += 1
+            let ended = self.shell.tell_changes()
             if not ended.is_empty() { let _ = File.stderr().write(ended) }
             if self.shell.is_interrupted {
                 // What the terminal wrote for the key stands there still.
@@ -719,7 +724,10 @@ extension Runner {
                     reader.drop_line()
                 },
                 case Ok(script) -> {
-                    guard let commands = move script else { return }
+                    guard let commands = move script else {
+                        if self.shell.may_leave(&state) { return }
+                        continue
+                    }
                     if commands.items.is_empty() { continue }
                     if self.is_over(self.run(&commands, &var state)) { return }
                 }
@@ -802,6 +810,10 @@ extension Runner {
     // started, whose status is there already.
     func finish(&var self, started: Child?, state: &var State) {
         guard let child = move started else { return }
+        if self.shell.makes_groups(&state) {
+            let id = child.pid()
+            return self.shell.await_front(Job([move child], id, id, Data()), &var state)
+        }
         self.hold_interrupt()
         self.shell.board.set_running(true)
         let waited = child.wait()
@@ -843,13 +855,13 @@ extension Runner {
         for name in state.names().iter() {
             if let variable = state.variable(&name) && variable.is_exported && let value = variable.value { try! command.env(name, value) }
         }
-        self.pass_signals(&var command)
+        self.pass_signals(&var command, &state)
         try self.shell.files.give(&var command) catch {
             self.shell.complain(error.what, &state)
             state.status = NOT_RUN
             return None
         }
-        try started(&command, replaces) catch {
+        try self.launch(&var command, replaces, &state) catch {
             if error.kind() == SystemErrorKind.NotExecutable && let path = find_program(program ?? args[0], state.value(&as_name("PATH"))) { return self.start_script(path, &args, replaces, &var state) }
             let is_missing = error.kind() == SystemErrorKind.NotFound
             let is_name = is_missing && args[0].index_of("/").is_none()
@@ -859,14 +871,30 @@ extension Runner {
         }
     }
 
+    // Starts a command, or puts it in the place of the shell. At a prompt the first of a
+    // pipeline leads a group, which gets the terminal unless it goes on beside the shell, and
+    // the others join it.
+    func launch(&var self, command: &var process.Command, replaces: Bool, state: &State) -> Result<Child, SystemError> {
+        if replaces { try command.exec() }
+        if not self.shell.makes_groups(&state) { return command.spawn() }
+        if not self.shell.starting.is_empty() { return command.spawn(in_group_of: &self.shell.starting[0]) }
+        command.new_process_group()
+        let child = try command.spawn()
+        if not self.shell.is_background { self.shell.control!.give(child.pid(), None) }
+        move child
+    }
+
     // What the shell ignores its programs ignore. Ctrl-C and its like are not for one
     // that was started with `&`.
-    func pass_signals(&self, command: &var process.Command) {
-        let _ = pass_ignored(&var command)
+    func pass_signals(&self, command: &var process.Command, state: &State) {
+        let _ = pass_ignored(&var command, passes_stops: self.shell.control.is_none())
+        let has_group = self.shell.makes_groups(&state)
+        // One in the group of a shell with jobs is as little stopped as that.
+        if self.shell.control.is_some() && not has_group { for name in stopping_signals().iter() { if let which = SystemSignal.named(name) { let _ = command.ignore_signal(which) } } }
         for i in 1..CONDITIONS {
             if let action = self.shell.traps[i] && action.is_empty() && let which = SystemSignal.named(condition_name(i)) { let _ = command.ignore_signal(which) }
         }
-        if not self.shell.is_background { return }
+        if not self.shell.is_background || has_group { return }
         if let interrupt = SystemSignal.named("INT") { let _ = command.ignore_signal(interrupt) }
         if let quit = SystemSignal.named("QUIT") { let _ = command.ignore_signal(quit) }
     }
@@ -919,7 +947,7 @@ extension Runner {
         let number = self.shell.files.free_number()
         try! command.arg(subshell_argument(number))
         command.clear_env()
-        self.pass_signals(&var command)
+        self.pass_signals(&var command, &state)
         try self.shell.files.give(&var command) catch {
             self.shell.complain(error.what, &state)
             state.status = NOT_RUN
@@ -931,7 +959,7 @@ extension Runner {
             return None
         }
         try! command.pass(move given, number: number)
-        try started(&command, replaces) catch {
+        try self.launch(&var command, replaces, &state) catch {
             self.shell.complain("a subshell: {reason(error)}", &state)
             state.status = NOT_RUN
             return None
@@ -1011,7 +1039,6 @@ extension Runner {
         // Each sees the status from before the pipeline. That of the last one is its own.
         let given = state.status
         var status = given
-        var children: Vector<Child> = []
         var is_last_running = false
         for i in 0..count {
             state.status = given
@@ -1026,7 +1053,7 @@ extension Runner {
             files[i] = outer.copied()
             if i + 1 == count { status = state.status }
             if let child = move started {
-                try! children.push(move child)
+                try! self.shell.starting.push(move child)
                 is_last_running = i + 1 == count
             }
         }
@@ -1040,6 +1067,17 @@ extension Runner {
             self.run_quickly(&args, &pipeline.commands[i], &var state)
             self.shell.files = outer.copied()
             if i + 1 == count { status = state.status }
+        }
+        var children: Vector<Child> = []
+        while not self.shell.starting.is_empty() { try! children.push(self.shell.starting.remove(at: 0)) }
+        if self.shell.makes_groups(&state) && not children.is_empty() {
+            let id = children[children.len() - 1].pid()
+            let group = children[0].pid()
+            self.shell.await_front(Job(move children, group, id, Data()), &var state)
+            // One that was stopped or ended by Ctrl-C is not over with the shell's own part.
+            if is_last_running || self.shell.suspended.is_some() { status = state.status }
+            state.status = status
+            return
         }
         while let child = children.pop() {
             self.finish(move child, &var state)
@@ -1075,22 +1113,23 @@ extension Runner {
             thread.join()
             return borrow let text = read.value().lock() { text }
         }
+        let was_gathering = self.shell.is_gathering
+        self.shell.is_gathering = true
         let started = if is_one_command(&script) { self.start_apart(&script.items[0].parts[0].pipeline.commands[0], &var state) } else { self.start_subshell(printed(&script), &var state) }
         self.shell.files = move outer
         var text = Data()
         while {
-            let piece = try source.read(size: PIECE) catch { return ExpansionError(what: "$(...): {reason(error)}") }
+            let piece = try source.read(size: PIECE) catch {
+                self.shell.is_gathering = was_gathering
+                return ExpansionError(what: "$(...): {reason(error)}")
+            }
             if piece.is_empty() { break }
             try! text.append(piece)
         }
         self.finish(move started, &var state)
+        self.shell.is_gathering = was_gathering
         text
     }
-}
-
-func started(command: &process.Command, replaces: Bool) -> Result<Child, SystemError> {
-    if replaces { try command.exec() }
-    command.spawn()
 }
 
 // Whether `set -e` goes by the status of a pipeline. In a compound command it has gone by

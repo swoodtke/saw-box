@@ -65,6 +65,8 @@ In the repository's root: `blade build`, `blade run ARGS`, `blade test`,
   history and completion, each tested on memory. `vi.saw` has the keys of `set -o vi`,
   and `editor.saw` the usual ones. `src/shell/interactive.saw` joins it to a terminal
   and to the shell.
+- At a prompt a pipeline is a job with a group and the terminal: `control.saw` lends that
+  and takes it back, and `jobs.saw` waits for the job. A test of it needs a terminal.
 - Signals are noted by tasks (`signals.saw`), which run while the shell waits. It
   looks between two commands. So a builtin must not wait where no task can run: a
   file whose name a script gives is opened by `opening.saw`.

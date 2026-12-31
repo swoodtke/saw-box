@@ -73,7 +73,7 @@ Linux takes the two for a newline.
 again and hands over all that the shell knows. In `ps` each is an `sh`. An error in
 one names the line where it began.
 
-`times` and `ulimit` are missing, and so are the options of `set` but for `-aCefnux`.
+`times` and `ulimit` are missing, and so are the options of `set` but for `-aCefmnux`.
 A trap can be for `EXIT`, `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2` and `WINCH`. A
 here-document has to reach its last line, or it is an error.
 
@@ -97,11 +97,12 @@ differ: `@` does nothing, and `~` turns the letters of ASCII alone. The usual ke
 with Ctrl work while text is typed.
 
 `jobs` lists what `&` started, and `%1`, `%+`, `%name` and `%?text` name one for
-`wait`, `kill` and `fg`. Nothing can be stopped yet, so `bg` has nothing to do. A
-subshell doesn't know the jobs of its shell.
-
-A program that ends with the terminal in raw mode leaves it so, until `stty sane`: a
-shell mends that, and `std` can't yet. Ctrl-Z stops the shell with the program.
+`wait`, `kill`, `fg` and `bg`. A subshell doesn't know the jobs of its shell. At a
+prompt each pipeline is a group of its own, Ctrl-Z stops it, and what is left of the
+line goes. `fg` gives it the terminal again, as it had left it. A program that a
+signal ends or stops leaves the terminal as it was before, and one that ends by
+itself as it likes. `exit` tells of stopped jobs first. A script has no such groups:
+`set -m` is for a prompt.
 
 ## What it can't do yet
 

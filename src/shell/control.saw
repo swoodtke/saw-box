@@ -1,0 +1,77 @@
+//! The terminal of a shell that somebody sits at, which it lends to one job after the other.
+
+import std.process.{Process}
+import std.signal.{IgnoredSignal, SystemSignal}
+import std.terminal.{Terminal, TerminalSettings}
+import launching.{stopping_signals}
+
+/// The terminal, and what the shell has done to be the one who gives it.
+public struct Control: NoCopy {
+    private terminal: Terminal,
+    // How the terminal is set up while the shell reads from it.
+    private settings: TerminalSettings,
+    // The group of the shell, and the one that had the terminal before.
+    private group: Int,
+    private before: Int,
+    // What would stop the shell itself.
+    private ignored: Vector<IgnoredSignal>
+}
+
+/// The number of a signal, or 0 on a system that has none of that name.
+public func signal_number(name: String) -> Int { if let which = SystemSignal.named(name) { which.number() } else { 0 } }
+
+/// Sends a signal to a group. One that has gone hears nothing.
+public func signal_all(group: Int, name: String) { if group > 1 && let which = SystemSignal.named(name) { let _ = Process.signal_group(group, which) } }
+
+extension Control {
+    /// Makes the shell the leader of a group that has the terminal. It waits until its own
+    /// starter puts it in front. `None` when the terminal is not that of its session.
+    public static func take(terminal: Terminal) -> Control? {
+        guard var group = own_group() else { return None }
+        var tries = 0
+        while {
+            let front = try terminal.foreground_group() catch { return None }
+            if front == group { break }
+            // This stops it, unless nobody is there who could let it go on.
+            guard let stop = SystemSignal.named("TTIN") else { return None }
+            try Process.signal(Process.id(), stop) catch { return None }
+            tries += 1
+            if tries == 20 { return None }
+            sleep(Duration.ms(5))
+        }
+        // A system that can't do all of this is left as it is.
+        let settings = try terminal.settings() catch { return None }
+        var ignored: Vector<IgnoredSignal> = []
+        for name in stopping_signals().iter() { 
+            guard let which = SystemSignal.named(name) else { return None }
+            try! ignored.push(try IgnoredSignal.ignore(which) catch { return None })
+        }
+        let before = group
+        if group != Process.id() {
+            try Process.lead_group() catch { return None }
+            group = Process.id()
+            try terminal.set_foreground_group(group) catch { return None }
+        }
+        Control(terminal: move terminal, settings: settings, group: group, before: before, ignored: move ignored)
+    }
+
+    /// Gives the terminal to the group of a job, set up as it left it if it had it before.
+    public func give(&self, group: Int, settings: TerminalSettings?) {
+        let _ = self.terminal.set_foreground_group(group)
+        if let known = settings { let _ = self.terminal.apply(&known) }
+    }
+
+    /// Takes the terminal back, and answers how it was left. What a program that ended by
+    /// itself has set up stays, as `stty` means it to.
+    public func take_back(&var self, stays: Bool) -> TerminalSettings? {
+        let _ = self.terminal.set_foreground_group(self.group)
+        let left = try? self.terminal.settings()
+        if stays { if let settings = left { self.settings = settings } } else { let _ = self.terminal.apply(&self.settings) }
+        left
+    }
+
+    /// Gives the terminal to whoever had it before the shell.
+    public func leave(&self) { if self.before != self.group { let _ = self.terminal.set_foreground_group(self.before) } }
+}
+
+func own_group() -> Int? { if let own = try? Process.identity() { own.group } else { None } }

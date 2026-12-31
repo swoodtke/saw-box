@@ -629,6 +629,40 @@ func typing() {
     ]
     check("(exec 2>/dev/null; {start}; {asks}; {set_up}$h/first; echo 'wc -l <$1 | tr -d \" \" >>out; : >$1' >first; chmod +x first; (shown '~ $ '; {more.join("; ")}) | {ends}; cat out); rm -r $b/home",
           "1\none\ntwo\ntwo\nab\n2\nend 3\n")
+    // Ctrl-Z stops what runs, all of a pipeline, and the rest of the line goes. The stopped
+    // one comes before others for `fg`, and goes on where it was.
+    let go = "(echo go >>out; sleep 30)"
+    let stopping: Vector<String> = [
+        "say '{go}; echo no >>out\\r'; lines 1; sleep 0.2; say '\\032'; shown '[1]+ Stopped  '; say '[ $? -gt 128 ] && echo status >>out\\r'; lines 2",
+        "say 'bg; jobs >>out\\r'; lines 3; say 'for i in 1 2; do {go} | cat | cat; done\\r'; lines 4; sleep 0.2; say '\\032'; shown '[2]+ Stopped  '; say 'jobs >>out\\r'; lines 6",
+        "say 'fg\\r'; shown '| cat | cat'; sleep 0.3; say '\\032'; sleep 0.3; say 'fg %%1\\r'; sleep 0.3; say '\\003'; say 'echo $? >>out\\r'; lines 7",
+        // It is told to end, and has to go on for that.
+        "say 'kill %%%%; wait; jobs >>out; echo none >>out\\r'; lines 8",
+        // One that reads beside the shell is stopped, and one before it is not.
+        "say 'cat &\\r'; sleep 0.3; say '\\r'; shown 'Stopped (SIGTTIN)'; say 'kill -9 %%cat; wait; echo x | cat >>out\\r'; lines 9",
+        // One in front that asked for the terminal too early has a second chance.
+        "say 'sh -c \"kill -TTIN \\$\\$; echo on >>out\"\\r'; lines 10",
+        // What has ended is no longer what `fg` means, as long as there is another.
+        "say 'sleep 31 & sleep 32 & kill %%2; sleep 0.3; fg >>out\\r'; lines 11; sleep 0.2; say '\\003'; say 'exit 0\\r'; lines 12"
+    ]
+    check("(exec 2>/dev/null; {start}; (shown '~ $ '; {stopping.join("; ")}) | {ends}; cat out); rm -r $b/home",
+          "go\nstatus\n[1]+ Running                 ( echo go >>out; sleep 30 )\ngo\n[1]- Running                 ( echo go >>out; sleep 30 )\n[2]+ Stopped                 ( echo go >>out; sleep 30 ) | cat | cat\n130\nnone\nx\non\nsleep 31\nend 0\n")
+    // The terminal is as it was after a program that a signal ended or stopped, and what
+    // one that ended by itself has set up stays. A stopped one finds its own again.
+    let settings: Vector<String> = [
+        "say 'm() (stty -a | grep -o -e \"-*icanon\" >>out)\\r'; say 'sh -c \"stty -icanon; kill -9 \\$\\$\"; m\\r'; lines 1",
+        "say 'sh -c \"stty -icanon; kill -STOP \\$\\$; stty -a | grep -o -e -icanon >>out\"\\r'; shown 'Stopped (SIGSTOP)'; say 'm\\r'; lines 2; say 'fg\\r'; lines 3",
+        "say 'stty tostop; stty -a | grep -o -e \"-*tostop\" >>out\\r'; lines 4; say 'stty -tostop icanon\\r'",
+        // Nobody leaves stopped jobs without a word, by Ctrl-D neither.
+        "say 'sleep 30\\r'; sleep 0.3; say '\\032'; shown 'Stopped   '; say '\\004'; shown 'there are stopped jobs'; say 'echo on >>out\\r'; lines 5; say 'sleep 5 & jobs | cut -b 1-12 >>out; (echo $-) >>out\\r'; lines 8; say 'kill %%2; exit\\r'; sleep 0.2; say 'exit 3\\r'; lines 9"
+    ]
+    check("(exec 2>/dev/null; {start}; (shown '~ $ '; {settings.join("; ")}) | {ends}; cat out); rm -r $b/home", "icanon\nicanon\n-icanon\ntostop\non\n[1]+ Stopped\n[2]- Running\ni\nend 3\n")
+    // What writes for the shell is part of it and is not stopped, and `set +m` makes no groups.
+    let others: Vector<String> = [
+        "say 'x=$(echo go >>out; sleep 1; echo in)\\r'; lines 1; sleep 0.2; say '\\032'; sleep 1; say 'echo $x >>out; echo $- >>out\\r'; lines 3",
+        "say 'sleep 5 & /bin/kill -0 -$! && echo group >>out; set +m; sleep 5 & /bin/kill -0 -$! || echo none >>out\\r'; lines 5; say 'kill %%1 %%2; exit\\r'; lines 6"
+    ]
+    check("(exec 2>/dev/null; {start}; (shown '~ $ '; {others.join("; ")}) | {ends}; cat out); rm -r $b/home", "go\nin\nim\ngroup\nnone\nend 0\n")
     // One that can draw nothing gets plain lines, and one without a terminal none.
     check("(exec 2>/dev/null; {start}; echo \"PS1='\\[\\e[1m\\]plain> '\" >env; export TERM=dumb ENV=$h/env; (shown 'plain> '; say 'echo dumb >>out\\n'; lines 1; say 'exit 4\\n'; lines 2) | {ends}; cat out; grep -c '^plain> ' log; grep -c \"$(printf '\\033')\" log); rm -r $b/home", "dumb\nend 4\n2\n0\n", status: 0)
     check("mkdir $b/home; echo 'echo in' | HOME=$b/home $b/sh; ls -A $b/home; rm -r $b/home", "in\n")

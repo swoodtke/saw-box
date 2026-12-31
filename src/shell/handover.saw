@@ -90,7 +90,7 @@ public func unpack(text: Data, shell: &var Shell, state: &var State) -> Data? {
         let value = text.slice(at + 1, end)!
         at = end + 1
         match kind {
-            case 0x6F -> { for i in 0..value.len() { state.set_option(try! value.slice(i, i + 1)!.to_string(), true) } },
+            case 0x6F -> { for i in 0..value.len() { if value[i] != 0x6D { state.set_option(try! value.slice(i, i + 1)!.to_string(), true) } } },
             case 0x6E -> { state.name = try! SystemText(value) },
             case 0x73 -> { state.status = number(value) },
             case 0x70 -> { state.process = if value.len() == 1 && value[0] == 0x30 { Process.id() } else { number(value) } },

@@ -4,10 +4,13 @@ import std.data.{Data}
 import std.mutex.{Mutex}
 import std.path.{SystemText}
 import std.process.{Child, ExitStatus}
+import std.signal.{SystemSignal}
+import std.terminal.{TerminalSettings}
 import input.{reason}
 import streams.{Streams}
 import prompt.history.{History}
 import aliases.{Aliases}
+import control.{Control}
 import files.{Files}
 import signals.{Board, CONDITIONS, INTERRUPT, condition_number, look_out}
 import state.{ExpansionError, Kept, State}
@@ -37,9 +40,26 @@ public enum Outcome {
     case Edit(text: Data, editor: SystemText)
 }
 
-/// Something that was started with `&`, with its number, that of its process, and its text.
-/// It has its child until that has ended, and then a status.
-public struct Job: NoCopy { number: Int, id: Int, child: Child?, status: ExitStatus?, text: Data }
+/// Commands that go on beside the shell, or that a signal has stopped: what was started with
+/// `&`, and what Ctrl-Z was typed for.
+public struct Job: NoCopy {
+    number: Int,
+    /// The process that its status is that of, and its group, if it has one of its own.
+    id: Int,
+    group: Int?,
+    /// Those that have not ended, and whether a signal has stopped each.
+    children: Vector<Child>,
+    stops: Vector<SystemSignal?>,
+    /// How it ended, when all have. Until then it may be known already.
+    status: ExitStatus?,
+    /// How it left the terminal when it was stopped.
+    settings: TerminalSettings?,
+    /// Whether somebody was told that it was stopped, and which of all was the last that
+    /// something happened to.
+    is_told: Bool,
+    turn: Int,
+    text: Data
+}
 
 /// The task that looks out for the signal of a condition.
 public struct Lookout: NoCopy { condition: Int, task: Task<Void> }
@@ -77,6 +97,19 @@ public struct Shell: NoCopy {
     ended: Vector<(Int, Int)>,
     /// Whether this is a subshell of one that has jobs.
     lacks_jobs: Bool,
+    /// The terminal that jobs are given, at a prompt.
+    control: Control?,
+    /// Those of a pipeline that are running already. The first leads its group.
+    starting: Vector<Child>,
+    /// Whether what is run writes for `$( ... )`, and has the shell's own group.
+    is_gathering: Bool,
+    /// The process of a job that was stopped in front, until somebody is told.
+    suspended: Int?,
+    /// How often something has happened to a job, and how many lines were typed.
+    turns: Int,
+    typed: Int,
+    /// The line that was told of stopped jobs, and not obeyed.
+    warned: Int,
     /// The action for each condition of `trap`: none, or an empty one to ignore it.
     traps: Vector<SystemText?>,
     /// Whether they are those of the shell that this is a subshell of, which only `trap`
@@ -103,13 +136,13 @@ public struct Shell: NoCopy {
 extension Shell {
     /// A shell with the program's own streams and nothing defined.
     public init() -> Shell {
-        Shell(functions: {:}, aliases: Aliases(), files: Files(), loops: 0, calls: 0, frames: [], depth: 0, program: "", keeps_line: false, conditions: 0, is_background: false, jobs: [], ended: [], lacks_jobs: false,
+        Shell(functions: {:}, aliases: Aliases(), files: Files(), loops: 0, calls: 0, frames: [], depth: 0, program: "", keeps_line: false, conditions: 0, is_background: false, jobs: [], ended: [], lacks_jobs: false, control: None, starting: [], is_gathering: false, suspended: None, turns: 0, typed: 0, warned: -1,
               traps: [None, None, None, None, None, None, None, None], shows_old_traps: false, board: Board(), watched: 0, lookouts: [], is_interactive: false, is_at_prompt: false, is_interrupted: false, history: try! Arc(value: Mutex(value: History(most: 1))), lacks_lines: false, may_break: false, has_substituted: false)
     }
 
     func deinit(&var self) {
         while let lookout = self.lookouts.pop() { stop(move lookout) }
-        for i in 0..self.jobs.len() { if let child = self.jobs[i].child.take() { (move child).detach() } }
+        for i in 0..self.jobs.len() { while let child = self.jobs[i].children.pop() { (move child).detach() } }
     }
 
     /// What the trap for a condition does, or `None` without one. One that was the trap of

@@ -54,10 +54,15 @@ func prepared(program: SystemText, script: SystemText?, command: &Vector<SystemT
 }
 
 /// Has a command ignore what its caller ignores, as under `nohup`. It would start
-/// with nothing ignored.
-public func pass_ignored(process: &var Command) -> Result<Void, SystemError> {
+/// with nothing ignored. Without `passes_stops` that leaves out what stops a program at a
+/// terminal, which a shell at a prompt ignores for itself alone.
+public func pass_ignored(process: &var Command, passes_stops: Bool = true) -> Result<Void, SystemError> {
+    if passes_stops && Signal.TerminalStop.is_ignored() { for name in stopping_signals().iter() { if let which = SystemSignal.named(name) { try process.ignore_signal(which) } } }
     let kinds: Vector<(Signal, String)> = [(Signal.Hangup, "HUP"), (Signal.Interrupt, "INT"), (Signal.Quit, "QUIT"), (Signal.Terminate, "TERM"),
                                            (Signal.User1, "USR1"), (Signal.User2, "USR2")]
     for (kind, name) in kinds.iter() { if kind.is_ignored() && let which = SystemSignal.named(name) { try process.ignore_signal(which) } }
     return
 }
+
+/// The signals by which a terminal stops who may not use it now.
+public func stopping_signals() -> Vector<String> { ["TSTP", "TTIN", "TTOU"] }

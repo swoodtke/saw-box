@@ -143,6 +143,7 @@ extension Shell {
                 if name == "kill" {
                     guard let some = self.with_processes(&args, &var state) else { return Outcome.Done }
                     state.status = run_command(&some[1..], &var streams)
+                    if state.status == 0 { self.wake_killed(&args) }
                     return Outcome.Done
                 }
                 state.status = run_command(&args[1..], &var streams)
@@ -195,6 +196,10 @@ extension Shell {
         if args.len() > 1 {
             guard let given = digits(args[1]) else { return self.fail(args[0].shown(), "{args[1].shown()}: not a number", &var state) }
             state.status = given & 0xFF
+        }
+        if args[0].is("exit") && not self.may_leave(&state) {
+            state.status = 1
+            return Outcome.Done
         }
         stop
     }
@@ -324,6 +329,7 @@ extension Shell {
                 at += 1
                 if at == args.len() { return self.list_options(is_on, &var state) }
                 let long = args[at].shown()
+                if long == "monitor" && is_on && self.control.is_none() { return self.fail("set", "-o monitor: there is no job control here", &var state) }
                 if not set_by_name(long, is_on, &var state) { return self.fail("set", "-o {long}: not supported", &var state) }
                 at += 1
                 continue
@@ -331,6 +337,7 @@ extension Shell {
             for i in 1..word.len() {
                 let letter = word.substring(i, i + 1)
                 if not is_option(letter) { return self.fail("set", "{word.substring(0, 1)}{letter}: not supported", &var state) }
+                if letter == "m" && is_on && self.control.is_none() { return self.fail("set", "-m: there is no job control here", &var state) }
                 state.set_option(letter, is_on)
             }
             at += 1
@@ -496,11 +503,11 @@ func shortcut(target: SystemText, places: SystemText?) -> SystemText? {
 /// Whether `set` has an option of this letter.
 public func is_option(letter: String) -> Bool { letter != vi_letter() && option_letters().contains(&letter) }
 
-func option_letters() -> Vector<String> { ["a", "C", "e", "f", "n", "u", vi_letter(), "x"] }
+func option_letters() -> Vector<String> { ["a", "C", "e", "f", "m", "n", "u", vi_letter(), "x"] }
 
 func option_name(letter: String) -> String {
     match letter {
-        case "a" -> "allexport", case "C" -> "noclobber", case "e" -> "errexit", case "f" -> "noglob", case "n" -> "noexec", case "u" -> "nounset", case "V" -> "vi",
+        case "a" -> "allexport", case "C" -> "noclobber", case "e" -> "errexit", case "f" -> "noglob", case "m" -> "monitor", case "n" -> "noexec", case "u" -> "nounset", case "V" -> "vi",
         case _ -> "xtrace"
     }
 }

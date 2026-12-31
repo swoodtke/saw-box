@@ -99,6 +99,9 @@ extension Board {
         }
     }
 
+    /// Notes that the signal of a condition came, for one that came to a job alone.
+    public func mark(&self, condition: Int) { borrow var notes = self.notes.value().lock() { notes.arrived = notes.arrived | (1 << condition) } }
+
     /// Says that a program begins or ends that the shell waits for.
     public func set_running(&self, is_running: Bool) { borrow var notes = self.notes.value().lock() { notes.is_program_running = is_running } }
 }
