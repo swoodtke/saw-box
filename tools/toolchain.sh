@@ -7,6 +7,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# A git hook names its own repository in the environment, which each `git` here would take
+# for the one it is run in.
+unset $(git rev-parse --local-env-vars) GIT_TEMPLATE_DIR
+# Nor is what a person has set up for git to change the files that are checked out: their
+# line ends, links and attributes, and what a new repository begins with.
+export GIT_ATTR_NOSYSTEM=1
+git() {
+    command git -c core.autocrlf=false -c core.eol=lf -c core.attributesFile=/dev/null \
+        -c core.symlinks=true -c init.templateDir= -c core.hooksPath=/dev/null "$@"
+}
+
 fail() { echo "tools/toolchain.sh: $*" >&2; exit 1; }
 pin() { sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" sawlang.pin; }
 
