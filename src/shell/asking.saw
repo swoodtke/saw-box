@@ -119,8 +119,7 @@ extension Shell {
             // It is read aside, so that a signal can end it.
             let bell = self.board.bell()
             let is_done = try! Arc(value: Mutex(value: false))
-            let group = TaskGroup()
-            let reading = group.spawn(read_aside(move file, is_raw, is_done, bell))
+            let reading = Task.spawn(read_aside(move file, is_raw, is_done, bell))
             while not is_done.value().get() {
                 if let ended = self.trapped() {
                     status = ended
