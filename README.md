@@ -34,8 +34,7 @@ python3 tools/sawos.py test sawbox-arm64    # the same, for the cases of checks/
 
 Each fetches the sawos of `sawos.pin`, builds an image with every command in `/bin`,
 and boots it. In the shell `exit` ends the emulator, and no file outlives it. It
-needs Python 3.11 and `qemu-system-aarch64`. There are no symbolic links on sawos, so
-`ln -s` says that it can't.
+needs Python 3.11 and `qemu-system-aarch64`.
 
 Another project gets sawbox into an image of its own by naming it in
 `products.toml`, beside its `sawos.pin`:

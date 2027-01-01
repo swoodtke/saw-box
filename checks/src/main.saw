@@ -3,8 +3,8 @@
 //!     checks WORDS DIR
 //!
 //! It finds them on `PATH`, which is their directory alone. WORDS is a copy of
-//! `words.txt`, and DIR the full path of a directory that is not there yet, without
-//! links. It needs no shell, so it can be the first program of a system that has
+//! `words.txt`, and DIR the full path of a directory that is not there yet, with no
+//! link in it. It needs no shell, so it can be the first program of a system that has
 //! nothing else, and it ends with 0 when all is well.
 
 import std.account.{Account}
@@ -93,6 +93,25 @@ func cases() -> Vector<Case> {
         Case("cp -R D/one D/five", "", "", 0),
         Case("rmdir D/five", "", "", 1),
         Case("realpath D/five/two/../new", "", "D/five/new\n", 0),
+        // Links by name: one to a file, one to a directory and one to nothing.
+        Case("ln -s two D/to", "", "", 0),
+        Case("ln -s one D/into", "", "", 0),
+        Case("ln -s none D/lost", "", "", 0),
+        Case("readlink D/to D/lost", "", "two\nnone\n", 0),
+        Case("cat D/to", "", "pear\napple\nfig\napple\n", 0),
+        Case("cat D/lost", "", "", 1),
+        Case("realpath D/into/new", "", "D/one/new\n", 0),
+        Case("test -L D/to", "", "", 0),
+        Case("test -e D/lost", "", "", 1),
+        Case("find D -type l -name to", "", "D/to\n", 0),
+        Case("find D/into -name new", "", "", 0),
+        Case("find -L D/into -name new", "", "D/into/new\n", 0),
+        Case("cp -P D/to D/same", "", "", 0),
+        Case("readlink D/same", "", "two\n", 0),
+        Case("ln -s B/echo D/echo", "", "", 0),
+        Case("D/echo by a link", "", "by a link\n", 0),
+        Case("rm -r D/into D/to", "", "", 0),
+        Case("ls D/one D/two", "", "D/two\n\nD/one:\nnew\ntwo\n", 0),
         Case("rm -r D", "", "", 0),
         Case("test -e D", "", "", 1),
     ]
@@ -120,7 +139,7 @@ func main() -> Int {
 // Runs one, and says what is wrong with it.
 func holds(one: Case, places: &Vector<Place>) -> Bool {
     let parts = try! one.line.split(" ")
-    var command = Command(program: parts[0])
+    var command = Command(program: placed(parts[0], &places))
     for i in 1..parts.len() { if not parts[i].is_empty() { try! command.arg(placed(parts[i], &places)) } }
     let got = try command.output(input: try! one.input.to_data()) catch {
         print("FAILED {one.line}: {error}")

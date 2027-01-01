@@ -1,5 +1,5 @@
 # The sawlang release this repository builds against. `tools/toolchain.sh`
 # checks out `sha`; `version` is what its compiler must say it is. Change the
 # two together.
-version = "0.45.0"
-sha = "91dce6df3c16d846548ab973e733c499e6a2189a"
+version = "0.46.0"
+sha = "9af64b2766176a90d999098b7c67ae3aacd8f1bd"

@@ -83,10 +83,10 @@ Don't write Saw from what you know of Rust or Swift. `LANGUAGE_SPEC.md` is
 authoritative for meaning and `GRAMMAR.md` for spelling.
 
 A program on sawos has a main stack of 1 MB unless its image says more, 8
-threads, no symbolic links, and file names that need not be UTF-8. Each write to
-the terminal is a message to a server. So: no deep recursion over what a user
-hands you, no buffer that grows with a file when a line would do, and output
-gathered before it is written.
+threads, and file names that need not be UTF-8. Each write to the terminal is a
+message to a server. So: no deep recursion over what a user hands you, no buffer
+that grows with a file when a line would do, and output gathered before it is
+written.
 
 **When `std` lacks something:** check `std.md`, then `std/*.saw` at the pin, then
 sawlang's main; look for an issue in the tracker's SL project; report it with a
