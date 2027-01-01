@@ -1,9 +1,11 @@
 //! What goes on beside the shell, or has been stopped: `jobs`, `wait`, `fg` and `bg`.
 
+import std.channel.{Channel}
 import std.data.{Data}
 import std.path.{SystemText}
 import std.process.{Child, ChildStatus, ExitStatus}
 import std.signal.{SystemSignal}
+import std.systemerror.{SystemError, SystemErrorKind}
 import commands.kill.{read_signal}
 import control.{signal_all, signal_number}
 import interactive.{tamed}
@@ -18,6 +20,13 @@ static UNKNOWN: Int = 127
 static STATE_WIDTH: Int = 24
 // How many that have ended are remembered. A script may start any number and ask of none.
 static MOST_ENDED: Int = 1000
+
+// Waits for the end of `child`, and rings.
+func end_of(child: &Child, bell: Channel<Bool>) -> Result<ExitStatus, SystemError> {
+    let end = child.wait()
+    let _ = bell.send(true)
+    end
+}
 
 extension Job {
     /// One that has just begun, of children that share a group or have none.
@@ -58,6 +67,19 @@ extension Job {
             case Err(_) -> { self.note(0, ChildStatus.Ended(status: ExitStatus.Exited(code: UNKNOWN as Int32))) }
         }
         true
+    }
+
+    // Waits for the end of one of its processes, but no longer than until `bell` rings.
+    func await_end(&var self, bell: Channel<Bool>) {
+        let end = Task.spawn(end_of(&self.children[0], bell))
+        let _ = bell.receive()
+        // An end that has come by now is still told.
+        end.cancel()
+        match end.join() {
+            case Ok(status) -> { self.note(0, ChildStatus.Ended(status: status)) },
+            case Err(error) if error.kind() == SystemErrorKind.Interrupted -> {},
+            case Err(_) -> { self.note(0, ChildStatus.Ended(status: ExitStatus.Exited(code: UNKNOWN as Int32))) }
+        }
     }
 
     func note(&var self, at: Int, status: ChildStatus) {
@@ -231,8 +253,17 @@ extension Shell {
         status
     }
 
-    // Waits for the job at `at`, but not long, since a signal may come.
-    func wait_a_moment(&var self, at: Int) { let _ = self.jobs[at].look(Duration.ms(if self.watched == 0 { 10_000 } else { 20 })) }
+    // Waits until something happens to the job at `at`, which has not ended, or a signal
+    // comes that is watched.
+    func wait_a_moment(&var self, at: Int) {
+        if self.watched == 0 {
+            let _ = self.jobs[at].look(Duration.secs(3600))
+            return
+        }
+        let bell = self.board.bell()
+        self.jobs[at].await_end(bell)
+        self.board.hush()
+    }
 
     // Takes a job that has ended from the list, for good but for its status.
     func forget(&var self, at: Int) {

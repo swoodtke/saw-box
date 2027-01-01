@@ -534,6 +534,10 @@ func shells() {
     // `#!` is another shell then, and what was started before is still running.
     check("exec 2>/dev/null; echo 'echo $$ $# $x' >$b/own; chmod +x $b/own; for i in 'exec sh -c \"echo \\$\\$\"' 'exec $0 sh -c \"echo \\$\\$\"' 'exec $1' 'x=5 exec $1 a' '(exec none); exec $0 -u y $1'; do $b/sh -c \"echo \\$\\$; $i\" $b/env $b/own; done | \{ while read a && read b c; do [ $a = $\{b% *} ] && echo same $c; done; }; rm $b/own", "same\nsame\nsame 0\nsame 1 5\nsame 0\n")
     check("$b/sh -c '(sleep 0.2; echo late) & exec sh -c \"echo first; sleep 0.6\"'; $b/sh -c 'exec 3>$0; echo a >&3; exec sh -c \"echo b >&3\"' $b/three; cat $b/three; rm $b/three", "first\nlate\na\nb\n")
+    // A shell that looks out for a signal waits for each process of a job.
+    check("$b/sh -c 'trap : INT; (exit 3) | (sleep 0.1; exit 4) & wait $!; echo $?; (sleep 0.1; echo one) | cat & wait; echo two'", "4\none\ntwo\n")
+    // A signal ends the wait and not the job. It is sent until it has come while the shell waits.
+    check("$b/sh -c 'trap : INT; (until [ -e $0 ]; do sleep 0.05; done; exit 7) & job=$!; (until [ -e $0 ]; do sleep 0.05; kill -INT $$; done) & wait $job; echo $?; : >$0; while wait $job; s=$?; [ $s = 130 ]; do :; done; echo $s; until wait; do :; done' $b/waited; rm $b/waited", "130\n7\n")
     check("exec 2>/dev/null; $b/env sleep 9 & kill $!; wait $!; echo $?; trap '' INT; $b/sh -c 'exec sh -c \"kill -INT \\$\\$; echo on\"'", "143\non\n")
     // One that was sent to the program alone is not for the script.
     check("$b/sh -c 'sh -c \"kill -INT \\$\\$\"; echo $?'", "130\n")
